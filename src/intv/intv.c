@@ -1,0 +1,710 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "intv.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+
+// The Intellivision, a frame at a time. The STIC is the machine's clock: a frame begins with VBLANK, when
+// it raises the CPU's interrupt and lets the CPU reach its registers and graphics memory (bus copy) for
+// the first 3790 cycles. A program enables the display by writing $0020 then; if it does, the STIC
+// takes the bus from the CPU 13 or 14 times during the frame to fetch the next row of BACKTAB, waiting
+// for the end of an interruptible instruction each time, and its registers and graphics memory are
+// closed to the CPU until the next VBLANK. Without the write, the display is blank for the frame and
+// they stay open. The picture is drawn at the frame's end from what the STIC fetched.
+//
+// The timings follow MAME 0.285's Intellivision (mame/mattel/intv*.cpp, stic.cpp), which are
+// approximate: bus copy's length, when the rows are fetched and how long each fetch holds the CPU.
+
+enum {
+	BUS_COPY_END = 3790,
+	// A short bus request before the first row's fetch (and a row's worth more with no vertical delay)
+	FRAME_REQUEST = 3891, FRAME_REQUEST_CYCLES = 42,
+	// The rows' fetches: the first's time, each row's (16 scan lines), and how long each holds the CPU
+	FIRST_FETCH = 3933, ROW_CYCLES = 16 * 57, FETCH_CYCLES = 110,
+};
+
+// The palette MAME 0.285 gives the STIC's 16 colours
+static const uint32_t palette[16] = {
+	0x000000, 0x002dff, 0xff3d10, 0xc9cfab, 0x386b3f, 0x00a756, 0xfaea50, 0xfffcff,
+	0xbdacc8, 0x24b8ff, 0xffb41f, 0x546e00, 0xff4e57, 0xa496ff, 0x75cc80, 0xb51a58,
+};
+
+uint32_t intvColor(int index) {
+	return palette[index & 15];
+}
+
+// --- The hand controllers, as the PSG's ports read them: each key pulls lines low ---
+
+// The keys' codes, in INTV_KEY_* order, and the disc's 16 directions' from north clockwise
+static const uint8_t keyCodes[15] = {
+	0x81, 0x41, 0x21, 0x82, 0x42, 0x22, 0x84, 0x44, 0x24, 0x88, 0x48, 0x28, 0xA0, 0x60, 0xC0,
+};
+static const uint8_t discCodes[16] = {
+	0x04, 0x14, 0x16, 0x06, 0x02, 0x12, 0x13, 0x03, 0x01, 0x11, 0x19, 0x09, 0x08, 0x18, 0x1C, 0x0C,
+};
+
+static uint8_t padLines(const struct IntvPad* pad) {
+	uint8_t held = pad->disc >= 1 && pad->disc <= 16 ? discCodes[pad->disc - 1] : 0;
+	for (int i = 0; i < 15; i++) {
+		if (pad->keys >> i & 1) {
+			held |= keyCodes[i];
+		}
+	}
+	return (uint8_t) ~held;
+}
+
+static struct Intv* machine;
+
+// Port A ($01FE) is the right controller, port B ($01FF) the left
+#define AY8910_NAME(x) intvPsg##x
+#define AY8910_8914 1
+#define AY8910_PORT_IN(s, n) padLines(&machine->pad[(n) ? 0 : 1])
+#include "ay8910.inc"
+
+// --- The bus ---
+
+// Whether the CPU can reach the STIC's registers and graphics memory: in bus copy, or while the display is off
+static inline bool sticOpen(const struct IntvMachine* m) {
+	return m->busCopy || !m->displayOn;
+}
+
+// A STIC register's read: the unused bits read as 1
+static uint16_t sticRead(struct IntvMachine* m, unsigned r) {
+	uint16_t const v = m->stic[r];
+	if (r < 0x08) {
+		return (uint16_t) (0x3800 | (v & 0x07FF));
+	}
+	if (r < 0x10) {
+		return (uint16_t) (0x3000 | (v & 0x0FFF));
+	}
+	if (r < 0x18) {
+		return v & 0x3FFF;
+	}
+	if (r < 0x20) {
+		return (uint16_t) (0x3C00 | (v & 0x03FF));
+	}
+	if (r == 0x21) {
+		// Reading the mode register selects colour stack mode
+		m->colorStack = 1;
+		return 0x3FFF;
+	}
+	if ((r >= 0x28 && r <= 0x2C)) {
+		return (uint16_t) (0x3FF0 | (v & 0x000F));
+	}
+	if (r == 0x30 || r == 0x31) {
+		return (uint16_t) (0x3FF8 | (v & 0x0007));
+	}
+	if (r == 0x32) {
+		return (uint16_t) (0x3FFC | (v & 0x0003));
+	}
+	return 0x3FFF;
+}
+
+static void sticWrite(struct IntvMachine* m, unsigned r, uint16_t v) {
+	if (r >= 0x18 && r < 0x20) {
+		// A MOB never collides with itself: its own bit stays clear
+		v &= (uint16_t) ~(1u << (r & 7));
+	} else if (r == 0x20) {
+		m->handshake = 1;
+	} else if (r == 0x21) {
+		m->colorStack = 0;
+	}
+	m->stic[r] = v;
+}
+
+static uint16_t busRead(struct Intv* v, uint16_t a) {
+	struct IntvMachine* m = &v->m;
+	if (a < 0x1000) {
+		if (a < 0x40) {
+			return sticOpen(m) ? sticRead(m, a) : a;
+		}
+		if (a >= 0x100 && a < 0x1F0) {
+			return m->ram8[a - 0x100];
+		}
+		if (a >= 0x1F0 && a < 0x200) {
+			return intvPsgLoad(&m->psg, intvPsgRegister(a & 15));
+		}
+		if (a >= 0x200 && a < 0x360) {
+			return m->ram16[a - 0x200];
+		}
+		if (a >= 0x400 && a < 0x500) {
+			return v->rom[a];
+		}
+		return 0;
+	}
+	if (a < 0x2000) {
+		return v->exec[a - 0x1000];
+	}
+	if (a >= 0x3000 && a < 0x4000) {
+		if (a < 0x3800) {
+			return v->grom[a - 0x3000];
+		}
+		if (a < 0x3C00) {
+			return sticOpen(m) ? m->gram[a & 0x1FF] : (a & 0x1FF);
+		}
+		return 0;
+	}
+	if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < 0x800) {
+		uint16_t const word = m->cartRam[(a - v->layout.ramAddress) & (v->layout.ramWords - 1)];
+		return v->layout.ramBits == 8 ? word & 0xFF : word;
+	}
+	return v->rom[a];
+}
+
+static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
+	struct IntvMachine* m = &v->m;
+	if (a < 0x40) {
+		if (sticOpen(m)) {
+			sticWrite(m, a, value);
+		}
+	} else if (a >= 0x100 && a < 0x1F0) {
+		m->ram8[a - 0x100] = (uint8_t) value;
+	} else if (a >= 0x1F0 && a < 0x200) {
+		intvPsgStore(&m->psg, intvPsgRegister(a & 15), (uint8_t) value);
+	} else if (a >= 0x200 && a < 0x360) {
+		m->ram16[a - 0x200] = value;
+	} else if (a >= 0x3800 && a < 0x3C00) {
+		if (sticOpen(m)) {
+			m->gram[a & 0x1FF] = (uint8_t) value;
+		}
+	} else if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < 0x800) {
+		m->cartRam[(a - v->layout.ramAddress) & (v->layout.ramWords - 1)] = v->layout.ramBits == 8 ? value & 0xFF : value;
+	}
+}
+
+#define CP1610_NAME(x) intvCpu##x
+#define CP1610_BUS struct Intv
+#define CP1610_RD(m, a) busRead(m, a)
+#define CP1610_WR(m, a, v) busWrite(m, a, v)
+#include "cp1610.inc"
+
+// --- Sound: the PSG steps every 4 CPU cycles; a sample is 5 steps' average, through a DC blocker ---
+
+// Each level's output, in GI's logarithmic steps of 3 dB, for one channel at full scale
+static const int16_t levels[16] = {
+	0, 102, 145, 205, 290, 410, 580, 820, 1159, 1639, 2318, 3278, 4636, 6556, 9272, 13112,
+};
+
+static void soundStep(struct Intv* v) {
+	struct IntvMachine* m = &v->m;
+	uint8_t level[3];
+	intvPsgStep(&m->psg, level);
+	for (int n = 0; n < 3; n++) {
+		if (!(v->muted >> n & 1)) {
+			m->soundSum += levels[level[n]];
+		}
+	}
+	if (++m->soundSteps == INTV_SOUND_DIVIDER / 4) {
+		m->soundSteps = 0;
+		int32_t const sample = m->soundSum / (INTV_SOUND_DIVIDER / 4);
+		m->soundSum = 0;
+		// The DC level follows the output slowly (a high-pass at about 20 Hz), and is taken away
+		m->dcLevel += ((sample << 8) - m->dcLevel) >> 9;
+		int32_t out = sample - (m->dcLevel >> 8);
+		out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
+		if (v->soundFrames < INTV_SOUND_MAX) {
+			v->sound[v->soundFrames * 2] = v->sound[v->soundFrames * 2 + 1] = (int16_t) out;
+			v->soundFrames++;
+		}
+	}
+}
+
+static void advance(struct Intv* v, int cycles) {
+	struct IntvMachine* m = &v->m;
+	m->cycle += cycles;
+	m->psgCycles = (uint8_t) (m->psgCycles + cycles);
+	while (m->psgCycles >= 4) {
+		m->psgCycles -= 4;
+		soundStep(v);
+	}
+}
+
+// --- The picture ---
+
+// A card's row of 8 pixels from GROM or GRAM
+static inline uint8_t cardRow(const struct Intv* v, bool gram, unsigned card, unsigned row) {
+	return gram ? v->m.gram[(card & 0x3F) * 8 + row] : v->grom[(card & 0xFF) * 8 + row];
+}
+
+// The background: each pixel of the display's 160 by 192 lines, its colour and whether it's a card's
+// foreground (which MOBs can collide with and appear behind)
+static uint8_t bgColor[192][160];
+static uint8_t bgOn[192][160];
+
+static void drawBackground(const struct Intv* v) {
+	const struct IntvMachine* m = &v->m;
+	unsigned const hdelay = m->stic[0x30] & 7, vdelay = m->stic[0x31] & 7;
+	unsigned stackIndex = 0;
+	memset(bgOn, 0, sizeof(bgOn));
+	memset(bgColor, m->stic[0x2C] & 15, sizeof(bgColor));
+	for (unsigned row = 0; row < 12; row++) {
+		for (unsigned column = 0; column < 20; column++) {
+			uint16_t const w = m->backtab[row][column];
+			uint8_t bg;
+			bool squares = false;
+			uint8_t squareColor[4] = { 0 };
+			if (m->colorStack) {
+				if ((w & 0x1800) == 0x1000) {
+					// Coloured squares: four 4x4 squares, colour 7 the colour stack's
+					squares = true;
+					uint8_t const stack = m->stic[0x28 + stackIndex] & 15;
+					uint8_t const c[4] = { (uint8_t) (w & 7), (uint8_t) (w >> 3 & 7), (uint8_t) (w >> 6 & 7),
+						(uint8_t) ((w >> 9 & 3) | (w >> 11 & 4)) };
+					for (int i = 0; i < 4; i++) {
+						squareColor[i] = c[i] == 7 ? (uint8_t) (0x80 | stack) : c[i];
+					}
+					bg = stack;
+				} else {
+					if (w & 0x2000) {
+						stackIndex = (stackIndex + 1) & 3;
+					}
+					bg = m->stic[0x28 + stackIndex] & 15;
+				}
+			} else {
+				bg = (uint8_t) ((w >> 9 & 3) | (w >> 11 & 4) | (w >> 9 & 8));
+			}
+			uint8_t const fgColor = m->colorStack ? (uint8_t) ((w & 7) | (w >> 9 & 8)) : (uint8_t) (w & 7);
+			bool const gram = w & 0x800;
+			unsigned const card = m->colorStack ? (w >> 3 & 0xFF) : (w >> 3 & 0x3F);
+			for (unsigned y = 0; y < 8; y++) {
+				unsigned const line = (vdelay + row * 8 + y) * 2;
+				if (line >= 192) {
+					break;
+				}
+				uint8_t const bits = squares ? 0 : cardRow(v, gram, card, y);
+				for (unsigned x = 0; x < 8; x++) {
+					unsigned const px = hdelay + column * 8 + x;
+					if (px >= 160) {
+						break;
+					}
+					uint8_t color;
+					bool on;
+					if (squares) {
+						uint8_t const c = squareColor[(y >= 4) * 2 + (x >= 4)];
+						on = !(c & 0x80);
+						color = c & 15;
+					} else {
+						on = bits >> (7 - x) & 1;
+						color = on ? fgColor : bg;
+					}
+					bgColor[line][px] = bgColor[line + 1][px] = color;
+					bgOn[line][px] = bgOn[line + 1][px] = on;
+				}
+			}
+		}
+	}
+}
+
+// Each MOB's pixels in its own box: up to 16 across and 128 lines down
+static uint8_t mobPixels[8][128][16];
+static int mobWidth[8], mobHeight[8];
+
+static void drawMobs(const struct Intv* v) {
+	const struct IntvMachine* m = &v->m;
+	for (int i = 0; i < 8; i++) {
+		uint16_t const xr = m->stic[i], yr = m->stic[8 + i], ar = m->stic[16 + i];
+		bool const xsize = xr & 0x400, yres = yr & 0x80, xflip = yr & 0x400, yflip = yr & 0x800;
+		// Lines per row: 1, 2, 4 or 8 by YSIZ2 and YSIZ4
+		unsigned const rowLines = 1u << ((yr >> 8) & 3);
+		unsigned const rows = yres ? 16 : 8;
+		bool const gram = ar & 0x800;
+		unsigned card = ar >> 3 & 0xFF;
+		if (!m->colorStack && !gram) {
+			// Foreground/background mode reaches only GROM's first 64 cards
+			card &= 0x3F;
+		}
+		if (yres) {
+			card &= ~1u;
+		}
+		mobWidth[i] = xsize ? 16 : 8;
+		mobHeight[i] = (int) (rows * rowLines);
+		memset(mobPixels[i], 0, sizeof(mobPixels[i]));
+		for (unsigned r = 0; r < rows; r++) {
+			unsigned const source = yflip ? rows - 1 - r : r;
+			uint8_t bits = cardRow(v, gram, card + source / 8, source & 7);
+			for (unsigned line = 0; line < rowLines; line++) {
+				for (int x = 0; x < mobWidth[i]; x++) {
+					int const bit = (xsize ? x / 2 : x);
+					int const column = xflip ? 7 - bit : bit;
+					mobPixels[i][r * rowLines + line][x] = bits >> (7 - column) & 1;
+				}
+			}
+		}
+	}
+}
+
+static void drawPicture(struct Intv* v) {
+	struct IntvMachine* m = &v->m;
+	uint8_t const border = m->stic[0x2C] & 15;
+	memset(v->picture, border, sizeof(v->picture));
+	if (!m->displayOn) {
+		return;
+	}
+	drawBackground(v);
+	drawMobs(v);
+	unsigned const hdelay = m->stic[0x30] & 7, vdelay = m->stic[0x31] & 7;
+	bool const leftEdge = m->stic[0x32] & 1, topEdge = m->stic[0x32] & 2;
+	// The display: the background, and the MOBs from 7 to 0 over it (each behind the cards' foreground
+	// if its priority bit says, as MAME has it)
+	static uint8_t color[192][160], on[192][160];
+	memcpy(color, bgColor, sizeof(color));
+	memcpy(on, bgOn, sizeof(on));
+	uint16_t collisions[8] = { 0 };
+	// Where each MOB is, by display pixel: its x and line of the top left corner
+	int mobX[8], mobY[8];
+	for (int i = 7; i >= 0; i--) {
+		uint16_t const xr = m->stic[i], ar = m->stic[16 + i];
+		unsigned const x = xr & 0xFF;
+		bool const visible = xr & 0x200, interacts = xr & 0x100, behind = ar & 0x2000;
+		uint8_t const fg = (uint8_t) ((ar & 7) | (ar >> 9 & 8));
+		mobX[i] = (int) x - 8 + (int) hdelay;
+		mobY[i] = ((int) (m->stic[8 + i] & 0x7F) - 8 + (int) vdelay) * 2;
+		if (!x || (!visible && !interacts)) {
+			continue;
+		}
+		bool hitBorder = false, hitCard = false;
+		for (int y = 0; y < mobHeight[i]; y++) {
+			int const line = mobY[i] + y;
+			for (int dx = 0; dx < mobWidth[i]; dx++) {
+				if (!mobPixels[i][y][dx]) {
+					continue;
+				}
+				int const px = mobX[i] + dx;
+				if (px < (leftEdge ? 8 : 0) || px > 158 || line < (topEdge ? 16 : 0) || line > 191) {
+					hitBorder = true;
+					continue;
+				}
+				if (on[line][px]) {
+					hitCard = true;
+					if (behind) {
+						continue;
+					}
+				}
+				if (visible) {
+					color[line][px] = fg;
+				}
+			}
+		}
+		if (interacts) {
+			collisions[i] |= (uint16_t) ((hitCard ? 0x100 : 0) | (hitBorder ? 0x200 : 0));
+		}
+	}
+	// MOBs with each other, both interacting, wherever their pixels meet in the object field
+	for (int i = 0; i < 8; i++) {
+		if (!(m->stic[i] & 0xFF) || !(m->stic[i] & 0x100)) {
+			continue;
+		}
+		for (int j = i + 1; j < 8; j++) {
+			if (!(m->stic[j] & 0xFF) || !(m->stic[j] & 0x100)) {
+				continue;
+			}
+			int const x0 = mobX[i] > mobX[j] ? mobX[i] : mobX[j];
+			int const x1 = mobX[i] + mobWidth[i] < mobX[j] + mobWidth[j] ? mobX[i] + mobWidth[i] : mobX[j] + mobWidth[j];
+			int const y0 = mobY[i] > mobY[j] ? mobY[i] : mobY[j];
+			int const y1 = mobY[i] + mobHeight[i] < mobY[j] + mobHeight[j] ? mobY[i] + mobHeight[i] : mobY[j] + mobHeight[j];
+			bool hit = false;
+			for (int y = y0; y < y1 && !hit; y++) {
+				for (int x = x0; x < x1; x++) {
+					if (mobPixels[i][y - mobY[i]][x - mobX[i]] && mobPixels[j][y - mobY[j]][x - mobX[j]]) {
+						hit = true;
+						break;
+					}
+				}
+			}
+			if (hit) {
+				collisions[i] |= (uint16_t) (1u << j);
+				collisions[j] |= (uint16_t) (1u << i);
+			}
+		}
+	}
+	for (int i = 0; i < 8; i++) {
+		m->stic[0x18 + i] |= collisions[i];
+	}
+	// Into the picture, with the border over the left and top where the delays or the edge bits put it
+	unsigned const left = leftEdge ? 8 : hdelay, top = topEdge ? 16 : vdelay * 2;
+	for (unsigned line = top; line < 192; line++) {
+		uint8_t* out = v->picture + (INTV_BORDER_Y + line) * INTV_WIDTH + INTV_BORDER_X;
+		for (unsigned px = left; px < 159; px++) {
+			out[px] = color[line][px];
+		}
+	}
+}
+
+// --- The frame ---
+
+static void fetchRow(struct Intv* v, unsigned row) {
+	struct IntvMachine* m = &v->m;
+	if (row < 12) {
+		memcpy(m->backtab[row], m->ram16 + row * 20, sizeof(m->backtab[row]));
+	}
+}
+
+// When the next bus request comes (cycles into the frame), and how long it holds the CPU; false if
+// none is left this frame. Request 0 is the frame's, 1 to 12 the rows'.
+static bool nextRequest(const struct IntvMachine* m, int32_t* when, int* cycles) {
+	if (!m->displayOn || m->fetchesDone > 12) {
+		return false;
+	}
+	unsigned const vdelay = m->stic[0x31] & 7;
+	if (m->fetchesDone == 0) {
+		*when = FRAME_REQUEST;
+		*cycles = FRAME_REQUEST_CYCLES + (vdelay ? 0 : FETCH_CYCLES);
+	} else {
+		*when = FIRST_FETCH + (int32_t) (114 * vdelay + ROW_CYCLES * (m->fetchesDone - 1u));
+		*cycles = FETCH_CYCLES;
+	}
+	return true;
+}
+
+void intvRunFrame(struct Intv* v) {
+	struct IntvMachine* m = &v->m;
+	machine = v;
+	v->soundFrames = 0;
+	// VBLANK: the interrupt, and bus copy
+	m->busCopy = 1;
+	m->intrm = 1;
+	m->handshake = 0;
+	m->fetchesDone = 0;
+	while (m->cycle < INTV_FRAME_CYCLES) {
+		if (m->busCopy && m->cycle >= BUS_COPY_END) {
+			// Bus copy ends: the interrupt goes if not taken, and the display is on if enabled
+			m->busCopy = 0;
+			m->intrm = 0;
+			m->displayOn = m->handshake;
+			continue;
+		}
+		int32_t when = INT32_MAX;
+		int hold = 0;
+		bool const request = nextRequest(m, &when, &hold);
+		bool const boundary = m->cpu.interruptible || m->cpu.halted;
+		if (request && m->cycle >= when && boundary) {
+			// The STIC holds the CPU and fetches a row
+			if (m->fetchesDone) {
+				fetchRow(v, m->fetchesDone - 1u);
+			}
+			m->fetchesDone++;
+			advance(v, hold);
+			continue;
+		}
+		if (m->cpu.halted) {
+			int32_t until = m->busCopy ? BUS_COPY_END : INTV_FRAME_CYCLES;
+			if (request && when < until) {
+				until = when;
+			}
+			advance(v, until > m->cycle ? until - m->cycle : 1);
+			continue;
+		}
+		if (m->intrm && m->cpu.intr && m->cpu.interruptible) {
+			m->intrm = 0;
+			advance(v, intvCpuInterrupt(v, &m->cpu, 0x1004));
+			continue;
+		}
+		advance(v, intvCpuStep(v, &m->cpu));
+	}
+	m->cycle -= INTV_FRAME_CYCLES;
+	drawPicture(v);
+	m->frames++;
+}
+
+void intvReset(struct Intv* v) {
+	struct IntvMachine* m = &v->m;
+	memset(&m->cpu, 0, sizeof(m->cpu));
+	intvCpuReset(&m->cpu, 0x1000);
+	intvPsgPower(&m->psg);
+	memset(m->stic, 0, sizeof(m->stic));
+	m->cycle = 0;
+	m->busCopy = m->intrm = m->handshake = m->displayOn = 0;
+	m->colorStack = 1;
+	m->fetchesDone = 0;
+	memset(m->backtab, 0, sizeof(m->backtab));
+}
+
+// --- Cartridges ---
+
+struct IntvKnown {
+	uint32_t crc;
+	uint16_t ramAddress, ramWords;
+	int segments;
+	struct IntvSegment segment[4];
+};
+#include "layouts.inc"
+
+// A raw dump with no known layout: of the layouts MAME's list has for cartridges of its size (and the
+// common one), the one that puts the most of its jumps' targets in its own ROM or the EXEC's
+static int jumpsLanding(const uint8_t* data, size_t words, const struct IntvSegment* segment, int segments) {
+	int landed = 0;
+	for (size_t i = 0; i + 2 < words; i++) {
+		uint16_t const w0 = (uint16_t) (data[i * 2] << 8 | data[i * 2 + 1]);
+		uint16_t const w1 = (uint16_t) (data[i * 2 + 2] << 8 | data[i * 2 + 3]);
+		uint16_t const w2 = (uint16_t) (data[i * 2 + 4] << 8 | data[i * 2 + 5]);
+		if ((w0 & 0x3FF) != 0x004 || (w1 & 3) == 3 || (w1 & 0x3FF) != w1 || (w2 & 0x3FF) != w2) {
+			continue;
+		}
+		uint16_t const target = (uint16_t) ((w1 & 0xFC) << 8 | (w2 & 0x3FF));
+		bool inside = target >= 0x1000 && target < 0x2000;
+		for (int s = 0; s < segments && !inside; s++) {
+			inside = (uint16_t) (target - segment[s].address) < segment[s].words;
+		}
+		landed += inside ? 1 : -1;
+	}
+	return landed;
+}
+
+static void guessLayout(const uint8_t* data, size_t words, struct IntvLayout* layout) {
+	// The common layout: 8K words at $5000, then 4K at $D000, 4K at $F000, then $9000 and on
+	static const struct IntvSegment common[] = {
+		{ 0x5000, 0x2000 }, { 0xD000, 0x1000 }, { 0xF000, 0x1000 }, { 0x9000, 0x3000 }, { 0x2000, 0x1000 }, { 0x7000, 0x1000 },
+	};
+	memset(layout, 0, sizeof(*layout));
+	size_t left = words;
+	for (size_t i = 0; i < sizeof(common) / sizeof(*common) && left; i++) {
+		uint16_t const n = (uint16_t) (left < common[i].words ? left : common[i].words);
+		layout->segment[layout->segments++] = (struct IntvSegment) { common[i].address, n };
+		left -= n;
+	}
+	int best = jumpsLanding(data, words, layout->segment, layout->segments);
+	for (size_t k = 0; k < intvKnownCount; k++) {
+		const struct IntvKnown* known = &intvKnownList[k];
+		size_t total = 0;
+		for (int s = 0; s < known->segments; s++) {
+			total += known->segment[s].words;
+		}
+		if (total != words) {
+			continue;
+		}
+		int const score = jumpsLanding(data, words, known->segment, known->segments);
+		if (score > best) {
+			best = score;
+			memset(layout, 0, sizeof(*layout));
+			layout->segments = known->segments;
+			memcpy(layout->segment, known->segment, sizeof(known->segment[0]) * (size_t) known->segments);
+		}
+	}
+}
+
+bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, uint8_t** rom, size_t* romSize) {
+	memset(layout, 0, sizeof(*layout));
+	*rom = NULL;
+	*romSize = 0;
+	// A .rom: $A8 (the Intellicart's; $41 for the Cuttle Cart 3), the segment count and its complement;
+	// then each segment's first and last 256-word pages, its words (big-endian) and a CRC-16; then the
+	// enable tables, which are left aside
+	if (size >= 3 && (data[0] == 0xA8 || data[0] == 0x41) && data[1] && data[1] == (uint8_t) ~data[2]) {
+		size_t at = 3;
+		uint8_t* words = malloc(0x20000);
+		size_t used = 0;
+		if (!words) {
+			return false;
+		}
+		for (int s = 0; s < data[1] && s < 16; s++) {
+			if (at + 2 > size) {
+				free(words);
+				return false;
+			}
+			unsigned const first = data[at], last = data[at + 1];
+			at += 2;
+			if (last < first) {
+				free(words);
+				return false;
+			}
+			size_t const count = (last - first + 1u) * 256u;
+			if (at + count * 2 + 2 > size) {
+				free(words);
+				return false;
+			}
+			memcpy(words + used * 2, data + at, count * 2);
+			layout->segment[layout->segments++] = (struct IntvSegment) { (uint16_t) (first * 256), (uint16_t) count };
+			used += count;
+			at += count * 2 + 2;
+		}
+		*rom = words;
+		*romSize = used * 2;
+		return layout->segments > 0;
+	}
+	if (size < 2 || size > 0x20000) {
+		return false;
+	}
+	size_t const words = size / 2;
+	uint32_t const crc = (uint32_t) crc32(0, data, (uInt) size);
+	bool known = false;
+	for (size_t k = 0; k < intvKnownCount && !known; k++) {
+		if (intvKnownList[k].crc == crc) {
+			const struct IntvKnown* entry = &intvKnownList[k];
+			layout->segments = entry->segments;
+			memcpy(layout->segment, entry->segment, sizeof(entry->segment[0]) * (size_t) entry->segments);
+			if (entry->ramWords) {
+				layout->ramAddress = entry->ramAddress;
+				layout->ramWords = entry->ramWords;
+				layout->ramBits = 8;
+			}
+			known = true;
+		}
+	}
+	if (!known) {
+		guessLayout(data, words, layout);
+	}
+	*rom = malloc(size);
+	if (!*rom) {
+		return false;
+	}
+	memcpy(*rom, data, size);
+	*romSize = words * 2;
+	return true;
+}
+
+bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout) {
+	memset(&v->m, 0, sizeof(v->m));
+	for (int i = 0; i < 0x1000; i++) {
+		v->exec[i] = (uint16_t) (exec[i * 2] << 8 | exec[i * 2 + 1]);
+	}
+	memcpy(v->grom, grom, INTV_GROM_SIZE);
+	free(v->rom);
+	v->rom = malloc(0x10000 * sizeof(uint16_t));
+	if (!v->rom) {
+		return false;
+	}
+	// Where no ROM is, the cartridge port reads all ones
+	for (int i = 0; i < 0x10000; i++) {
+		v->rom[i] = 0xFFFF;
+	}
+	memset(v->romPage, 0, sizeof(v->romPage));
+	v->layout = *layout;
+	if (v->layout.ramWords > 0x1000 || (v->layout.ramWords & (v->layout.ramWords - 1))) {
+		v->layout.ramBits = 0;
+	}
+	size_t at = 0;
+	for (int s = 0; s < layout->segments; s++) {
+		for (unsigned i = 0; i < layout->segment[s].words && (at + 1) * 2 <= size; i++, at++) {
+			uint16_t const a = (uint16_t) (layout->segment[s].address + i);
+			v->rom[a] = (uint16_t) (rom[at * 2] << 8 | rom[at * 2 + 1]);
+			v->romPage[a >> 8] = 1;
+		}
+	}
+	intvReset(v);
+	return true;
+}
+
+void intvUnload(struct Intv* v) {
+	free(v->rom);
+	v->rom = NULL;
+}
+
+size_t intvStateSize(void) {
+	return 8 + sizeof(struct IntvMachine);
+}
+
+void intvSave(const struct Intv* v, void* data) {
+	memcpy(data, "ARQINTV1", 8);
+	memcpy((uint8_t*) data + 8, &v->m, sizeof(v->m));
+}
+
+bool intvLoadState(struct Intv* v, const void* data, size_t size) {
+	if (size < intvStateSize() || memcmp(data, "ARQINTV1", 8)) {
+		return false;
+	}
+	memcpy(&v->m, (const uint8_t*) data + 8, sizeof(v->m));
+	return true;
+}

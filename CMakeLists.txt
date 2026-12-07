@@ -1,0 +1,71 @@
+cmake_minimum_required(VERSION 3.13)
+project(arqCLSC C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_EXTENSIONS ON)
+if(NOT CMAKE_BUILD_TYPE)
+	set(CMAKE_BUILD_TYPE Release)
+endif()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+
+set(CORE_SOURCES
+	src/intv/intv.c
+)
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+	include(CheckCSourceCompiles)
+	check_c_source_compiles("#if !defined(__ARM_ARCH) || __ARM_ARCH < 7 || __ARM_ARCH_PROFILE == 'M'
+#error not ARMv7-A or later
+#endif
+int main(void) { return 0; }" ARQ_CLSC_THUMB2)
+	# Thumb-2's smaller machine code improves i-cache locality and cuts the binary's size by about 20%
+	if(ARQ_CLSC_THUMB2)
+		add_compile_options(-mthumb)
+		add_link_options(-mthumb)
+	endif()
+endif()
+
+# Arqulators, from the arqulators submodule (git submodule update --init): the shared AY-3-8910 PSG,
+# libretro.h and the libretro core's options, RetroArch's archive reading, and the app.
+if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/CMakeLists.txt)
+	message(FATAL_ERROR "arqCLSC builds with the arqulators submodule: git submodule update --init")
+endif()
+add_subdirectory(arqulators)
+
+add_library(arq_clsc STATIC ${CORE_SOURCES})
+target_include_directories(arq_clsc PUBLIC src)
+target_link_libraries(arq_clsc PUBLIC arqulators-ay8910 ZLIB::ZLIB m)
+target_compile_options(arq_clsc PRIVATE -O3 -falign-functions=64)
+include(CheckIPOSupported)
+check_ipo_supported(RESULT ipo)
+if(ipo)
+	set_property(TARGET arq_clsc PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif()
+
+# Headless runner for games and test ROMs
+add_executable(clscrun tests/clscrun.c)
+target_link_libraries(clscrun arq_clsc m)
+
+# The libretro core, with Arqulators' libretro pieces (core options) and RetroArch's archive reading for
+# games in a .zip or .7z (arqulators-archive)
+add_library(arq_clsc_libretro SHARED libretro/libretro.c)
+if(ANDROID)
+	set_target_properties(arq_clsc_libretro PROPERTIES OUTPUT_NAME arq_clsc_libretro_android)
+endif()
+target_link_libraries(arq_clsc_libretro arq_clsc arqulators-libretro arqulators-archive ZLIB::ZLIB m)
+set_target_properties(arq_clsc_libretro PROPERTIES PREFIX "")
+target_link_options(arq_clsc_libretro PRIVATE -Wl,--version-script=${ARQULATORS_LINK_SCRIPT} -Wl,--no-undefined)
+
+# arq_clsc, the standalone app: Arqulators' (arqulators/app) with the core linked in, named by app.cmake
+option(ARQ_CLSC_APP "Build arq_clsc, the standalone SDL2 app" OFF)
+if(ARQ_CLSC_APP)
+	arqulators_app(arq_clsc-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
+		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro
+		LIBS arq_clsc arqulators-libretro)
+endif()
+
+# Drives the libretro core like a frontend and checks save states replay exactly
+add_executable(coretest tests/coretest.c)
+target_include_directories(coretest PRIVATE arqulators/libretro)
+target_link_libraries(coretest ZLIB::ZLIB dl)

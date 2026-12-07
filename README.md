@@ -1,0 +1,151 @@
+# arqCLSC
+
+A libretro core, with its own standalone app, for classic consoles of the late 1970s and early
+1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision; more consoles of its time are to
+follow, one at a time.
+
+## Legal
+
+- **Your own games.** arqCLSC comes with no games and doesn't download any. Play only games you own,
+  dumped from your own cartridges or bought legally. arqCLSC doesn't support or promote piracy.
+- **Nothing is shared in netplay.** Each player needs their own copy of the game and of the BIOS.
+- **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment or
+  Atari. Intellivision is a trademark of its owner, and the Executive ROM and Graphics ROM are its
+  owners' copyright.
+
+## What it runs
+
+- Intellivision games (`.int`, `.bin` or `.rom`), with the BIOS in the system folder:
+  `exec.bin` and `grom.bin` loose, MAME's `intv.zip`, or No-Intro's `[BIOS] Intellivision Executive
+  ROM (World).bin` and `[BIOS] Intellivision Graphic ROM (World).bin` (loose or zipped).
+  - The CP1610 CPU, written from General Instrument's CP-1600 manual, with its cycle counts.
+  - The STIC's background cards in colour stack and foreground/background modes, its 8 moving
+    objects with their sizes, flips and priority, their collisions, the border and its scrolling
+    delays, and the bus it takes from the CPU while it draws.
+  - The AY-3-8914's three channels, noise and envelope (Arqulators' shared `snd/ay8910`), with the two
+    hand controllers on its ports.
+  - Cartridges as a raw dump (`.int` or `.bin`), placed in memory as MAME's software list has the
+    cartridge, found by its CRC, or else where its jumps land; or as an Intellicart `.rom`, which says
+    where its own pieces go. Boards with RAM have it.
+- Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
+  a frontend that hands over the archive itself has it opened by the core.
+- Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
+  Intellivision's.
+
+## Controls
+
+Each of the two hand controllers is a RetroPad: controller 1 is the left hand controller, which most
+games play with, unless Swap Controllers is on.
+
+| Button | What it does |
+| --- | --- |
+| D-pad | The disc, in 8 directions |
+| Left stick | The disc, in all 16 directions |
+| B | The top side buttons |
+| Y, A | The lower left and lower right side buttons |
+| Start, Select | Enter and Clear |
+| L, R, L2, R2 | The keys 1, 2, 3 and 4 |
+| Right stick | The keys 1 to 9, pointed at as they're laid out (up and left is 1, down is 8) |
+| R3, L3 | The keys 5 and 0 |
+| X | The key 0, with Keypad on Right Stick off |
+| Keyboard | The number pad is controller 1's keypad, its Enter Enter and its decimal point Clear |
+
+## Options
+
+| Category | Option | Values (default first) |
+| --- | --- | --- |
+| Input | Swap Controllers | Off, On |
+| | Keypad on Right Stick | On, Off |
+| Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels) |
+
+## Building
+
+    git submodule update --init
+    cmake -S . -B build
+    cmake --build build --target arq_clsc_libretro
+
+This makes `arq_clsc_libretro.so`; `libretro/arq_clsc_libretro.info` goes in RetroArch's info
+directory. Each release carries the core for x86-64 and 64-bit ARM Linux, with the AppImages and the
+APK.
+
+For RetroArch on Android, build with the NDK. The core is then named `arq_clsc_libretro_android.so`:
+
+    cmake -S . -B build-android -DCMAKE_TOOLCHAIN_FILE=<NDK>/build/cmake/android.toolchain.cmake \
+        -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24
+    cmake --build build-android --target arq_clsc_libretro
+
+The test tools are the `clscrun` and `coretest` targets (see Diagnostics).
+
+## Standalone app
+
+`arq_clsc` runs games in a window without RetroArch. It is Arqulators' app (the `arqulators`
+submodule), which the arq emulators share; arqCLSC gives it its names and systems (`app.cmake`) and its
+achievement hook (`app/`):
+
+    git submodule update --init
+    cmake -S . -B build -DARQ_CLSC_APP=ON
+    cmake --build build --target arq_clsc-app
+
+`arqulators/package/appimage/build.sh`, then `package.sh` beside it, make AppImages for x86-64 and
+64-bit ARM Linux in a Debian 11 container (Docker), with SDL2 built in.
+`arqulators/package/android/build.sh` makes the Android APK.
+
+Run `arq_clsc game.int` (or a `.bin`, `.rom`, `.zip` or `.7z` file), or drop a game on the window. Esc,
+a controller's Hotkey + X or a right-click opens the menu. The keyboard plays controller 1 with the
+arrow keys (the disc), Z, A and X (the top, lower left and lower right buttons), Enter and Backspace
+(Enter and Clear), Q, W, E and R (the keys 1 to 4), S and D (0 and 5) and the number pad. The app's
+settings are in `~/.config/arq_clsc/frontend.cfg`, the core's options in `~/.config/arq_clsc/arq_clsc.cfg`;
+the BIOS goes in `~/.config/arq_clsc/system`, and states and screenshots in `~/.local/share/arq_clsc`.
+
+## Diagnostics
+
+`clscrun <exec.bin> <grom.bin> <game> <frames> [picture.ppm] [sound.raw]` runs a game headless and
+prints a CRC of each frame's picture, and the cartridge's layout; it writes the last frame and all the
+sound (16-bit stereo) when asked. `INPUT=<file>` presses buttons by a file of lines "frame pad disc keys"
+(see the top of `tests/clscrun.c`). `coretest <core> <game>` drives any libretro core and checks that a
+save state taken and loaded again replays the same picture and sound; its variables are listed at the
+top of `tests/coretest.c`.
+
+`tools/intvsets.py` makes `src/intv/layouts.inc`, the table of where each cartridge's ROM goes, from
+MAME's software list (`hash/intv.xml`); with `--check` it says which files the table knows.
+
+## Known gaps
+
+- No Entertainment Computer System, Intellivoice, Keyboard Component or other add-ons, so the games
+  that need them don't start.
+- An Intellicart `.rom`'s memory attributes are skipped, so a game that wants RAM from them has none,
+  and there's no JLP or other later cartridge hardware.
+- A raw dump whose layout isn't in MAME's list and can't be told from its jumps starts in the wrong
+  place. `.cfg` files beside a `.bin` aren't read; its `.rom` twin, where there is one, plays.
+- NTSC only.
+- The app's netplay connects only to another arq_clsc, not to RetroArch.
+
+## Credits
+
+Code taken from other projects, each under its own license (see License):
+
+- **RetroArch** (MIT, public domain): libretro-common, the LZMA SDK and rcheevos, in Arqulators'
+  `deps/`.
+- **stb_truetype** (Sean Barrett, public domain or MIT): the app's text, in Arqulators' `app/`.
+- **Inter** (The Inter Project Authors) and **Chakra Petch** (The Chakra Petch Project Authors),
+  OFL-1.1: the app's fonts.
+
+Written from the manufacturers' documents: General Instrument's CP-1600 Microprocessor Users Manual
+(May 1975), its 1978 GIMINI book of TV game circuits, and its AY-3-8910 family data sheet.
+
+Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
+(BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map and
+cartridge boards) and its software list (CC0), from which `tools/intvsets.py` makes the table of
+cartridge layouts; and **jzIntv's documentation** (Joe Zbiciak and others), for the STIC's and the
+hand controllers' details.
+
+## License
+
+Distributed under the GNU General Public License, version 2 or (at your option) any later version
+(`LICENSE`). Each part keeps its own notice:
+
+| Part | License |
+| --- | --- |
+| `src/`, `libretro/`, `tests/`, `tools/`, `app/`, `app.cmake` | GPL-2.0-or-later |
+| `src/intv/layouts.inc` | GPL-2.0-or-later, made from MAME's software list (CC0-1.0) |
+| `arqulators/` | Arqulators' own (see its README) |

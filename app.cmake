@@ -1,0 +1,36 @@
+# What the standalone app (Arqulators' app/) is for this core: its names, Android package, look and the
+# games it opens. CMake writes them into app-info.h for the C code.
+set(APP_ID arq_clsc)
+set(APP_NAME arqCLSC)
+set(APP_WORDMARK ARQCLSC)
+set(APP_ACCENT Orange)
+set(APP_JAVA_PACKAGE org.arq_clsc.app)
+set(APP_JAVA_CLASS Arq_clsc)
+# Its version, and how it's built: the CMake option that turns it on, and its target.
+set(APP_VERSION 1.0)
+set(APP_BUILD_OPTION ARQ_CLSC_APP)
+set(APP_BUILD_TARGET arq_clsc-app)
+# For the desktop: what it is, and the files it opens.
+set(APP_COMMENT "Mattel Intellivision emulator")
+set(APP_MIME application/zip)
+# The console's screen: the window is a multiple of it before a game says its own.
+set(APP_WINDOW 176 224)
+# The game list's files (archives too), and what's looked for inside an archive.
+set(APP_EXTENSIONS int bin rom zip 7z)
+set(APP_ARCHIVED int bin rom)
+# The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
+# found by in the Games folder (its key and these, any case).
+set(APP_SYSTEMS intellivision)
+set(APP_SYSTEM_intellivision "Intellivision" intv "mattel intellivision")
+# The keyboard's default keys, as SDL names them (NONE for none), in libretro's order: B, Y, Select,
+# Start, Up, Down, Left, Right, A, X, L, R, L2, R2, L3, R3. APP_BUTTON_NAMES names them in the menus,
+# - for one the core doesn't use, and APP_BUTTON_ORDER lists them by libretro's numbers.
+# Z, A and X are the top, lower left and lower right buttons; Enter and Backspace Enter and Clear; Q, W,
+# E and R the keys 1 to 4 (the number pad has them all), and S and D the keys 0 and 5.
+set(APP_KEYS Z A BACKSPACE RETURN UP DOWN LEFT RIGHT X NONE Q W E R S D)
+set(APP_BUTTON_NAMES "Top Buttons" "Lower Left Button" Clear Enter "Disc Up" "Disc Down" "Disc Left" "Disc Right"
+	"Lower Right Button" "0 (Stick Off)" 1 2 3 4 0 5)
+# The side buttons, Enter and Clear, the disc, then the keys.
+set(APP_BUTTON_ORDER 0 1 8 3 2 4 5 6 7 10 11 12 13 15 14 9)
+# Help texts that name the console's buttons and what the app draws over its picture.
+set(APP_HELP_SWAP "Off: A is the lower right button and B the top ones. On: A and B swap, and X and Y.")
