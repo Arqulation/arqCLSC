@@ -62,7 +62,11 @@ static inline uint16_t CP1610_NAME(Sub)(struct Cp1610* c, uint16_t a, uint16_t b
 // The status word, S, Z, OV and C in bits 7 to 4 and again in 15 to 12
 static inline uint16_t CP1610_NAME(Status)(const struct Cp1610* c) {
 	unsigned const nibble = (unsigned) (c->s << 3 | c->z << 2 | c->ov << 1 | c->c);
+#ifdef CP1610_SWD_LOW
+	return (uint16_t) (nibble << 4 | nibble << 12 | c->low | c->low << 8);
+#else
 	return (uint16_t) (nibble << 4 | nibble << 12);
+#endif
 }
 
 // The operand of an external reference other than MVO, with the mode's own register changes. *extra
@@ -296,6 +300,9 @@ static int CP1610_NAME(Step)(CP1610_BUS* m, struct Cp1610* c) {
 		c->z = v >> 6 & 1;
 		c->ov = v >> 5 & 1;
 		c->c = v >> 4 & 1;
+#ifdef CP1610_SWD_LOW
+		c->low = v & 15;
+#endif
 		return 6;
 	}
 	if (op < 0x080) {

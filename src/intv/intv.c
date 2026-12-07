@@ -7,6 +7,23 @@
 #include <string.h>
 #include <zlib.h>
 
+#ifndef INTV_GROM_HIGH
+#define INTV_GROM_HIGH 0
+#endif
+
+#ifdef INTV_TRACE
+// A trace build (clsctrace): INTV_TRACE called before each instruction; before each too, INTV_TRACE##Take,
+// which gives 1 to take the interrupt there, 0 not to, -1 to leave it to the machine, and
+// INTV_TRACE##Frame, 1 to end the frame there (VBLANK), 0 not to, -1 to leave it to the machine
+#define INTV_TRACE_TAKE_(name) name##Take
+#define INTV_TRACE_TAKE(name) INTV_TRACE_TAKE_(name)
+#define INTV_TRACE_FRAME_(name) name##Frame
+#define INTV_TRACE_FRAME(name) INTV_TRACE_FRAME_(name)
+void INTV_TRACE(const struct Intv*);
+int INTV_TRACE_TAKE(INTV_TRACE)(const struct Intv*);
+int INTV_TRACE_FRAME(INTV_TRACE)(const struct Intv*);
+#endif
+
 // The Intellivision, a frame at a time. The STIC is the machine's clock: a frame begins with VBLANK, when
 // it raises the CPU's interrupt and lets the CPU reach its registers and graphics memory (bus copy) for
 // the first 3790 cycles. A program enables the display by writing $0020 then; if it does, the STIC
@@ -140,7 +157,9 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 	}
 	if (a >= 0x3000 && a < 0x4000) {
 		if (a < 0x3800) {
-			return v->grom[a - 0x3000];
+			// 8 bits wide, the upper bits pulled low (MAME reads them as 1s: a trace build comparing with it
+			// sets INTV_GROM_HIGH to 0xFF00)
+			return (uint16_t) (INTV_GROM_HIGH | v->grom[a - 0x3000]);
 		}
 		if (a < 0x3C00) {
 			return sticOpen(m) ? m->gram[a & 0x1FF] : (a & 0x1FF);
@@ -468,7 +487,20 @@ void intvRunFrame(struct Intv* v) {
 	m->intrm = 1;
 	m->handshake = 0;
 	m->fetchesDone = 0;
-	while (m->cycle < INTV_FRAME_CYCLES) {
+	for (;;) {
+#ifdef INTV_TRACE
+		int const frameEnd = INTV_TRACE_FRAME(INTV_TRACE)(v);
+		if (frameEnd > 0) {
+			m->cycle = INTV_FRAME_CYCLES;
+		}
+		if (frameEnd >= 0 ? frameEnd > 0 : m->cycle >= INTV_FRAME_CYCLES) {
+			break;
+		}
+#else
+		if (m->cycle >= INTV_FRAME_CYCLES) {
+			break;
+		}
+#endif
 		if (m->busCopy && m->cycle >= BUS_COPY_END) {
 			// Bus copy ends: the interrupt goes if not taken, and the display is on if enabled
 			m->busCopy = 0;
@@ -497,11 +529,20 @@ void intvRunFrame(struct Intv* v) {
 			advance(v, until > m->cycle ? until - m->cycle : 1);
 			continue;
 		}
-		if (m->intrm && m->cpu.intr && m->cpu.interruptible) {
+		bool take = m->intrm && m->cpu.intr && m->cpu.interruptible;
+#ifdef INTV_TRACE
+		// A trace build may take the interrupt where another emulator took it instead
+		int const forced = INTV_TRACE_TAKE(INTV_TRACE)(v);
+		take = forced < 0 ? take : forced;
+#endif
+		if (take) {
 			m->intrm = 0;
 			advance(v, intvCpuInterrupt(v, &m->cpu, 0x1004));
 			continue;
 		}
+#ifdef INTV_TRACE
+		INTV_TRACE(v);
+#endif
 		advance(v, intvCpuStep(v, &m->cpu));
 	}
 	m->cycle -= INTV_FRAME_CYCLES;

@@ -43,9 +43,15 @@ if(ipo)
 	set_property(TARGET arq_clsc PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 endif()
 
-# Headless runner for games and test ROMs
+# Headless runner for games and test ROMs, and the same built to trace each instruction (for comparing
+# with MAME's debugger), its core compiled apart so the library's has no trace in it
 add_executable(clscrun tests/clscrun.c)
 target_link_libraries(clscrun arq_clsc m)
+add_executable(clsctrace tests/clscrun.c ${CORE_SOURCES})
+target_include_directories(clsctrace PRIVATE src)
+target_compile_definitions(clsctrace PRIVATE INTV_TRACE=intvTrace INTV_GROM_HIGH=0xFF00 CP1610_SWD_LOW)
+target_link_libraries(clsctrace arqulators-ay8910 ZLIB::ZLIB m)
+target_compile_options(clsctrace PRIVATE -O2)
 
 # The libretro core, with Arqulators' libretro pieces (core options) and RetroArch's archive reading for
 # games in a .zip or .7z (arqulators-archive)

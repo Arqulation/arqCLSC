@@ -21,4 +21,9 @@ struct Cp1610 {
 	uint8_t interruptible;
 	// HLT: stopped until the machine is reset
 	uint8_t halted;
+#ifdef CP1610_SWD_LOW
+	// A trace build comparing with MAME: the low 4 bits of the word RSWD took, which MAME keeps with the
+	// flags and GSWD gives back in bits 0-3 and 8-11 (by GI's manual those bits read 0)
+	uint8_t low;
+#endif
 };

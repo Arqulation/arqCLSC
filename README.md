@@ -74,7 +74,7 @@ For RetroArch on Android, build with the NDK. The core is then named `arq_clsc_l
         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24
     cmake --build build-android --target arq_clsc_libretro
 
-The test tools are the `clscrun` and `coretest` targets (see Diagnostics).
+The test tools are the `clscrun`, `clsctrace` and `coretest` targets (see Diagnostics).
 
 ## Standalone app
 
@@ -105,6 +105,13 @@ sound (16-bit stereo) when asked. `INPUT=<file>` presses buttons by a file of li
 (see the top of `tests/clscrun.c`). `coretest <core> <game>` drives any libretro core and checks that a
 save state taken and loaded again replays the same picture and sound; its variables are listed at the
 top of `tests/coretest.c`.
+
+`clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
+`tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
+presses the controllers; `tools/intvtrace.py schedule` takes from its trace where MAME took each
+interrupt and input and ended each frame, which `clsctrace` then does at the same instructions, and
+`tools/intvtrace.py compare` gives the first instruction whose registers differ and the instructions
+whose cycles do (see the top of `tests/clscrun.c`).
 
 `tools/intvsets.py` makes `src/intv/layouts.inc`, the table of where each cartridge's ROM goes, from
 MAME's software list (`hash/intv.xml`); with `--check` it says which files the table knows.
