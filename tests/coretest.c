@@ -15,6 +15,10 @@
 // coretest <core.so> <rom>: loads the game through the libretro API, runs it, and checks that a
 // save state taken and loaded again replays the same picture and sound.
 
+// CORETEST_BENCH running: the callbacks do as little as a frontend would, so only the core is timed
+static bool benching;
+static const char* benchHold;
+
 static uint32_t videoHash, audioHash;
 static enum retro_pixel_format pixelFormat = RETRO_PIXEL_FORMAT_0RGB1555;
 static unsigned frameWidth, frameHeight;
@@ -173,7 +177,7 @@ static void video(const void* data, unsigned width, unsigned height, size_t pitc
 	frameWidth = width;
 	frameHeight = height;
 	// A repeat of the last picture
-	if (!data) {
+	if (!data || benching) {
 		return;
 	}
 	for (unsigned y = 0; y < height; y++) {
@@ -190,6 +194,9 @@ static size_t audioBatch(const int16_t* data, size_t frames) {
 	if (!opened) {
 		opened = true;
 		pcm = getenv("CORETEST_PCM") ? fopen(getenv("CORETEST_PCM"), "wb") : NULL;
+	}
+	if (benching) {
+		return frames;
 	}
 	if (pcm && dumpingSound) {
 		fwrite(data, 4, frames, pcm);
@@ -215,12 +222,15 @@ static void inputPoll(void) {
 // one frame to before the other
 // CORETEST_LEFT="x,y[,from,to]": the left stick held there, from one frame to before the other
 static int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id) {
-	const char* hold = getenv("CORETEST_HOLD");
+	const char* hold = benching ? benchHold : getenv("CORETEST_HOLD");
 	for (; hold && port == 0 && device == RETRO_DEVICE_JOYPAD; hold = strchr(hold, ';') ? strchr(hold, ';') + 1 : NULL) {
 		unsigned button = 0, from = 0, to = 0;
 		if (sscanf(hold, "%u,%u,%u", &button, &from, &to) == 3 && id == button && frame >= from && frame < to) {
 			return 1;
 		}
+	}
+	if (benching) {
+		return 0;
 	}
 	if (getenv("CORETEST_LEFT") && device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
 		int x = 0, y = 0;
@@ -365,9 +375,12 @@ int main(int argc, char** argv) {
 	}
 	struct retro_system_av_info av;
 	p_retro_get_system_av_info(&av);
-	// CORETEST_BENCH=frames: just the time retro_run takes for that many frames
+	// CORETEST_BENCH=frames: just the time retro_run takes for that many frames (the picture and sound
+	// not hashed, the controller only as CORETEST_HOLD says)
 	if (getenv("CORETEST_BENCH")) {
 		int frames = atoi(getenv("CORETEST_BENCH"));
+		benching = true;
+		benchHold = getenv("CORETEST_HOLD");
 		struct timespec t0, t1;
 		clock_gettime(CLOCK_MONOTONIC, &t0);
 		for (frame = 0; frame < (unsigned) frames; frame++) {
