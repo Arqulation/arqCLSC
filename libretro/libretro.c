@@ -13,6 +13,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#endif
 
 // The libretro core: the Mattel Intellivision, with its two hand controllers on the pads. Each
 // controller's disc is the D-pad (8 directions) or the left stick (all 16); its side buttons are B (the
@@ -30,6 +35,8 @@ static retro_input_state_t input_state_cb;
 static struct Intv intv;
 static bool loaded;
 static uint16_t colors[16];
+// The 16 colours' low and high bytes, for looking 16 pixels up at once
+static uint8_t colorLow[16], colorHigh[16];
 static uint16_t video[INTV_WIDTH * INTV_HEIGHT];
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad
@@ -334,6 +341,55 @@ static void refreshAchievementMemory(void) {
 	}
 }
 
+// The picture's colours (0 to 15) as RGB565: a table lookup of 16 pixels at a time, the colours' low
+// bytes and high bytes looked up apart and interleaved (64-bit ARM's TBL, SSSE3's PSHUFB), else one at
+// a time
+#if defined(__aarch64__)
+static void toRgb565(const uint8_t* in, uint16_t* out, size_t n) {
+	uint8x16_t const low = vld1q_u8(colorLow), high = vld1q_u8(colorHigh);
+	size_t i = 0;
+	for (; i + 16 <= n; i += 16) {
+		uint8x16_t const index = vld1q_u8(in + i);
+		uint8x16x2_t const pixels = { { vqtbl1q_u8(low, index), vqtbl1q_u8(high, index) } };
+		vst2q_u8((uint8_t*) (out + i), pixels);
+	}
+	for (; i < n; i++) {
+		out[i] = colors[in[i]];
+	}
+}
+#else
+static void toRgb565Scalar(const uint8_t* in, uint16_t* out, size_t n) {
+	for (size_t i = 0; i < n; i++) {
+		out[i] = colors[in[i]];
+	}
+}
+#if defined(__x86_64__) || defined(__i386__)
+__attribute__((target("ssse3"))) static void toRgb565Ssse3(const uint8_t* in, uint16_t* out, size_t n) {
+	__m128i const low = _mm_loadu_si128((const __m128i*) colorLow);
+	__m128i const high = _mm_loadu_si128((const __m128i*) colorHigh);
+	size_t i = 0;
+	for (; i + 16 <= n; i += 16) {
+		__m128i const index = _mm_loadu_si128((const __m128i*) (in + i));
+		__m128i const l = _mm_shuffle_epi8(low, index), h = _mm_shuffle_epi8(high, index);
+		_mm_storeu_si128((__m128i*) (out + i), _mm_unpacklo_epi8(l, h));
+		_mm_storeu_si128((__m128i*) (out + i + 8), _mm_unpackhi_epi8(l, h));
+	}
+	toRgb565Scalar(in + i, out + i, n - i);
+}
+
+static void toRgb565(const uint8_t* in, uint16_t* out, size_t n) {
+	static int ssse3 = -1;
+	if (ssse3 < 0) {
+		__builtin_cpu_init();
+		ssse3 = __builtin_cpu_supports("ssse3");
+	}
+	(ssse3 ? toRgb565Ssse3 : toRgb565Scalar)(in, out, n);
+}
+#else
+#define toRgb565 toRgb565Scalar
+#endif
+#endif
+
 void retro_run(void) {
 	input_poll_cb();
 	bool updated = false;
@@ -356,9 +412,7 @@ void retro_run(void) {
 		video_cb(NULL, INTV_WIDTH, INTV_HEIGHT, INTV_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	for (int i = 0; i < INTV_WIDTH * INTV_HEIGHT; i++) {
-		video[i] = colors[intv.picture[i]];
-	}
+	toRgb565(intv.picture, video, INTV_WIDTH * INTV_HEIGHT);
 	video_cb(video, INTV_WIDTH, INTV_HEIGHT, INTV_WIDTH * sizeof(uint16_t));
 }
 
@@ -492,6 +546,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	for (int i = 0; i < 16; i++) {
 		uint32_t const c = intvColor(i);
 		colors[i] = (uint16_t) ((c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x001F));
+		colorLow[i] = (uint8_t) colors[i];
+		colorHigh[i] = (uint8_t) (colors[i] >> 8);
 	}
 	loaded = true;
 	readOptions();

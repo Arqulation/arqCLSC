@@ -242,23 +242,91 @@ static void advance(struct Intv* v, int cycles) {
 }
 
 // --- The picture ---
+//
+// Drawn 8 pixels at a time. A card's row of 8 bits becomes 8 bytes of colour through spread[], and which
+// of a line's pixels are cards' foreground is kept as bits (bit n the pixel n - FG_LEFT across), for the
+// MOBs to be drawn behind and to collide with; each MOB line is 16 bits, so its collisions are ANDs.
+// Bits here run from the left: bit 0 is the leftmost pixel.
+
+// Each of a byte's bits as a byte of 0xFF, bit n the nth byte in memory
+static uint64_t spread[256];
+// A byte's bits in the other order (a card row's leftmost pixel is its bit 7)
+static uint8_t reversed[256];
+// Each of a byte's bits twice over, for a MOB twice as wide
+static uint16_t widened[256];
+
+static void makeTables(void) {
+	if (spread[1]) {
+		return;
+	}
+	for (unsigned b = 0; b < 256; b++) {
+		uint8_t bytes[8];
+		unsigned r = 0, w = 0;
+		for (unsigned k = 0; k < 8; k++) {
+			bytes[k] = (b >> k & 1) ? 0xFF : 0;
+			r |= (b >> k & 1) << (7 - k);
+			w |= (b >> k & 1) * (3u << (2 * k));
+		}
+		memcpy(&spread[b], bytes, 8);
+		reversed[b] = (uint8_t) r;
+		widened[b] = (uint16_t) w;
+	}
+}
+
+// Cards' foreground by line: bit FG_LEFT + x for the display's pixel x, from x = -FG_LEFT, so that a
+// MOB anywhere it can be (x from -7 to 262, 16 wide) has room
+enum { FG_LEFT = 32, FG_WORDS = 6 };
+static uint64_t fgBits[192][FG_WORDS];
+
+static inline void fgSet(unsigned line, int x, unsigned bits) {
+	unsigned const at = (unsigned) (x + FG_LEFT), word = at >> 6, shift = at & 63;
+	fgBits[line][word] |= (uint64_t) bits << shift;
+	if (shift > 56) {
+		fgBits[line][word + 1] |= (uint64_t) bits >> (64 - shift);
+	}
+}
+
+// The 16 bits of foreground from pixel x on
+static inline unsigned fgAt(unsigned line, int x) {
+	unsigned const at = (unsigned) (x + FG_LEFT), word = at >> 6, shift = at & 63;
+	uint64_t v = fgBits[line][word] >> shift;
+	if (shift > 48) {
+		v |= fgBits[line][word + 1] << (64 - shift);
+	}
+	return (unsigned) v & 0xFFFF;
+}
+
+static inline uint8_t* pictureAt(struct Intv* v, unsigned line, int x) {
+	return v->picture + (INTV_BORDER_Y + line) * INTV_WIDTH + INTV_BORDER_X + x;
+}
+
+// 8 pixels of colour where bits says (the leftmost bit 0)
+static inline void paint8(uint8_t* p, unsigned bits, uint64_t color) {
+	if (bits) {
+		uint64_t const mask = spread[bits];
+		uint64_t now;
+		memcpy(&now, p, 8);
+		now = (now & ~mask) | (color & mask);
+		memcpy(p, &now, 8);
+	}
+}
 
 // A card's row of 8 pixels from GROM or GRAM
 static inline uint8_t cardRow(const struct Intv* v, bool gram, unsigned card, unsigned row) {
 	return gram ? v->m.gram[(card & 0x3F) * 8 + row] : v->grom[(card & 0xFF) * 8 + row];
 }
 
-// The background: each pixel of the display's 160 by 192 lines, its colour and whether it's a card's
-// foreground (which MOBs can collide with and appear behind)
-static uint8_t bgColor[192][160];
-static uint8_t bgOn[192][160];
+static inline uint64_t bytes8(uint8_t c) {
+	return c * 0x0101010101010101ull;
+}
 
-static void drawBackground(const struct Intv* v) {
+// The background cards into the picture (where the delays uncover none it stays the border's colour),
+// and their foreground into fgBits
+static void drawBackground(struct Intv* v) {
 	const struct IntvMachine* m = &v->m;
 	unsigned const hdelay = m->stic[0x30] & 7, vdelay = m->stic[0x31] & 7;
 	unsigned stackIndex = 0;
-	memset(bgOn, 0, sizeof(bgOn));
-	memset(bgColor, m->stic[0x2C] & 15, sizeof(bgColor));
+	memset(fgBits, 0, sizeof(fgBits));
 	for (unsigned row = 0; row < 12; row++) {
 		for (unsigned column = 0; column < 20; column++) {
 			uint16_t const w = m->backtab[row][column];
@@ -288,38 +356,40 @@ static void drawBackground(const struct Intv* v) {
 			uint8_t const fgColor = m->colorStack ? (uint8_t) ((w & 7) | (w >> 9 & 8)) : (uint8_t) (w & 7);
 			bool const gram = w & 0x800;
 			unsigned const card = m->colorStack ? (w >> 3 & 0xFF) : (w >> 3 & 0x3F);
+			int const x = (int) (hdelay + column * 8);
+			uint64_t const bg8 = bytes8(bg), flip8 = bytes8(bg ^ fgColor);
 			for (unsigned y = 0; y < 8; y++) {
 				unsigned const line = (vdelay + row * 8 + y) * 2;
 				if (line >= 192) {
 					break;
 				}
-				uint8_t const bits = squares ? 0 : cardRow(v, gram, card, y);
-				for (unsigned x = 0; x < 8; x++) {
-					unsigned const px = hdelay + column * 8 + x;
-					if (px >= 160) {
-						break;
-					}
-					uint8_t color;
-					bool on;
-					if (squares) {
-						uint8_t const c = squareColor[(y >= 4) * 2 + (x >= 4)];
-						on = !(c & 0x80);
-						color = c & 15;
-					} else {
-						on = bits >> (7 - x) & 1;
-						color = on ? fgColor : bg;
-					}
-					bgColor[line][px] = bgColor[line + 1][px] = color;
-					bgOn[line][px] = bgOn[line + 1][px] = on;
+				unsigned bits;
+				uint64_t color;
+				if (squares) {
+					// Left half the first or third square's, right half the second's or fourth's
+					uint8_t const l = squareColor[(y >= 4) * 2], r = squareColor[(y >= 4) * 2 + 1];
+					uint8_t pixels[8];
+					memset(pixels, l & 15, 4);
+					memset(pixels + 4, r & 15, 4);
+					memcpy(&color, pixels, 8);
+					bits = (l & 0x80 ? 0 : 0x0F) | (r & 0x80 ? 0 : 0xF0);
+				} else {
+					bits = reversed[cardRow(v, gram, card, y)];
+					color = bg8 ^ (flip8 & spread[bits]);
 				}
+				// Past the display's right edge they land in the border, which is put back after
+				memcpy(pictureAt(v, line, x), &color, 8);
+				memcpy(pictureAt(v, line + 1, x), &color, 8);
+				fgSet(line, x, bits);
+				fgSet(line + 1, x, bits);
 			}
 		}
 	}
 }
 
-// Each MOB's pixels in its own box: up to 16 across and 128 lines down
-static uint8_t mobPixels[8][128][16];
-static int mobWidth[8], mobHeight[8];
+// Each MOB's lines in its own box, 16 bits across (bit 0 the left) and up to 128 lines down
+static uint16_t mobBits[8][128];
+static int mobHeight[8];
 
 static void drawMobs(const struct Intv* v) {
 	const struct IntvMachine* m = &v->m;
@@ -338,18 +408,15 @@ static void drawMobs(const struct Intv* v) {
 		if (yres) {
 			card &= ~1u;
 		}
-		mobWidth[i] = xsize ? 16 : 8;
 		mobHeight[i] = (int) (rows * rowLines);
-		memset(mobPixels[i], 0, sizeof(mobPixels[i]));
 		for (unsigned r = 0; r < rows; r++) {
 			unsigned const source = yflip ? rows - 1 - r : r;
-			uint8_t bits = cardRow(v, gram, card + source / 8, source & 7);
-			for (unsigned line = 0; line < rowLines; line++) {
-				for (int x = 0; x < mobWidth[i]; x++) {
-					int const bit = (xsize ? x / 2 : x);
-					int const column = xflip ? 7 - bit : bit;
-					mobPixels[i][r * rowLines + line][x] = bits >> (7 - column) & 1;
-				}
+			uint8_t const bits = cardRow(v, gram, card + source / 8, source & 7);
+			// Flipped, the card's bit 0 is the left
+			unsigned const row = xflip ? bits : reversed[bits];
+			uint16_t const line = xsize ? widened[row] : (uint16_t) row;
+			for (unsigned k = 0; k < rowLines; k++) {
+				mobBits[i][r * rowLines + k] = line;
 			}
 		}
 	}
@@ -362,15 +429,15 @@ static void drawPicture(struct Intv* v) {
 	if (!m->displayOn) {
 		return;
 	}
+	makeTables();
 	drawBackground(v);
 	drawMobs(v);
 	unsigned const hdelay = m->stic[0x30] & 7, vdelay = m->stic[0x31] & 7;
 	bool const leftEdge = m->stic[0x32] & 1, topEdge = m->stic[0x32] & 2;
-	// The display: the background, and the MOBs from 7 to 0 over it (each behind the cards' foreground
-	// if its priority bit says, as MAME has it)
-	static uint8_t color[192][160], on[192][160];
-	memcpy(color, bgColor, sizeof(color));
-	memcpy(on, bgOn, sizeof(on));
+	int const firstX = leftEdge ? 8 : 0, firstLine = topEdge ? 16 : 0;
+	// The MOBs from 7 to 0 over the background (each behind the cards' foreground if its priority bit
+	// says, as MAME has it). A MOB's pixel outside the display (left of firstX, right of 158, above
+	// firstLine, below 191) hits the border.
 	uint16_t collisions[8] = { 0 };
 	// Where each MOB is, by display pixel: its x and line of the top left corner
 	int mobX[8], mobY[8];
@@ -378,33 +445,39 @@ static void drawPicture(struct Intv* v) {
 		uint16_t const xr = m->stic[i], ar = m->stic[16 + i];
 		unsigned const x = xr & 0xFF;
 		bool const visible = xr & 0x200, interacts = xr & 0x100, behind = ar & 0x2000;
-		uint8_t const fg = (uint8_t) ((ar & 7) | (ar >> 9 & 8));
+		uint64_t const fg = bytes8((uint8_t) ((ar & 7) | (ar >> 9 & 8)));
 		mobX[i] = (int) x - 8 + (int) hdelay;
 		mobY[i] = ((int) (m->stic[8 + i] & 0x7F) - 8 + (int) vdelay) * 2;
 		if (!x || (!visible && !interacts)) {
 			continue;
 		}
+		// Which of its 16 columns are inside the display
+		unsigned inside = 0;
+		for (int dx = 0; dx < 16; dx++) {
+			int const px = mobX[i] + dx;
+			inside |= (unsigned) (px >= firstX && px <= 158) << dx;
+		}
 		bool hitBorder = false, hitCard = false;
 		for (int y = 0; y < mobHeight[i]; y++) {
+			unsigned const bits = mobBits[i][y];
 			int const line = mobY[i] + y;
-			for (int dx = 0; dx < mobWidth[i]; dx++) {
-				if (!mobPixels[i][y][dx]) {
+			if (!bits) {
+				continue;
+			}
+			if (line < firstLine || line > 191 || (bits & ~inside)) {
+				hitBorder = true;
+				if (line < firstLine || line > 191) {
 					continue;
 				}
-				int const px = mobX[i] + dx;
-				if (px < (leftEdge ? 8 : 0) || px > 158 || line < (topEdge ? 16 : 0) || line > 191) {
-					hitBorder = true;
-					continue;
-				}
-				if (on[line][px]) {
-					hitCard = true;
-					if (behind) {
-						continue;
-					}
-				}
-				if (visible) {
-					color[line][px] = fg;
-				}
+			}
+			unsigned const shown = bits & inside;
+			unsigned const under = fgAt((unsigned) line, mobX[i]) & shown;
+			hitCard |= under != 0;
+			if (visible) {
+				unsigned const paint = behind ? shown & ~under : shown;
+				uint8_t* const p = pictureAt(v, (unsigned) line, mobX[i]);
+				paint8(p, paint & 0xFF, fg);
+				paint8(p + 8, paint >> 8, fg);
 			}
 		}
 		if (interacts) {
@@ -420,18 +493,16 @@ static void drawPicture(struct Intv* v) {
 			if (!(m->stic[j] & 0xFF) || !(m->stic[j] & 0x100)) {
 				continue;
 			}
-			int const x0 = mobX[i] > mobX[j] ? mobX[i] : mobX[j];
-			int const x1 = mobX[i] + mobWidth[i] < mobX[j] + mobWidth[j] ? mobX[i] + mobWidth[i] : mobX[j] + mobWidth[j];
+			int const dx = mobX[j] - mobX[i];
 			int const y0 = mobY[i] > mobY[j] ? mobY[i] : mobY[j];
 			int const y1 = mobY[i] + mobHeight[i] < mobY[j] + mobHeight[j] ? mobY[i] + mobHeight[i] : mobY[j] + mobHeight[j];
+			if (dx >= 16 || dx <= -16) {
+				continue;
+			}
 			bool hit = false;
 			for (int y = y0; y < y1 && !hit; y++) {
-				for (int x = x0; x < x1; x++) {
-					if (mobPixels[i][y - mobY[i]][x - mobX[i]] && mobPixels[j][y - mobY[j]][x - mobX[j]]) {
-						hit = true;
-						break;
-					}
-				}
+				uint32_t const a = mobBits[i][y - mobY[i]], b = mobBits[j][y - mobY[j]];
+				hit = dx >= 0 ? (a & (b << dx)) != 0 : ((a << -dx) & b) != 0;
 			}
 			if (hit) {
 				collisions[i] |= (uint16_t) (1u << j);
@@ -442,12 +513,16 @@ static void drawPicture(struct Intv* v) {
 	for (int i = 0; i < 8; i++) {
 		m->stic[0x18 + i] |= collisions[i];
 	}
-	// Into the picture, with the border over the left and top where the delays or the edge bits put it
+	// The border back over the left and top where the delays or the edge bits put it, and over the
+	// display's last column and whatever was drawn past it
 	unsigned const left = leftEdge ? 8 : hdelay, top = topEdge ? 16 : vdelay * 2;
-	for (unsigned line = top; line < 192; line++) {
-		uint8_t* out = v->picture + (INTV_BORDER_Y + line) * INTV_WIDTH + INTV_BORDER_X;
-		for (unsigned px = left; px < 159; px++) {
-			out[px] = color[line][px];
+	for (unsigned line = 0; line < 192; line++) {
+		uint8_t* const p = pictureAt(v, line, 0);
+		if (line < top) {
+			memset(p - INTV_BORDER_X, border, INTV_WIDTH);
+		} else {
+			memset(p, border, left);
+			memset(p + 159, border, INTV_WIDTH - INTV_BORDER_X - 159);
 		}
 	}
 }
