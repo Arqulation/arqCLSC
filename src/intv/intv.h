@@ -107,6 +107,9 @@ struct Intv {
 	int soundFrames;
 	// Channels muted (bit n channel n)
 	uint8_t muted;
+	// The CPU cycles the PSG has still to step through: it catches up when it's written and at the
+	// frame's end, so none between frames
+	int32_t psgPending;
 };
 
 // The 16 colours as 0xRRGGBB

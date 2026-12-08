@@ -81,6 +81,72 @@ static struct Intv* machine;
 #define AY8910_PORT_IN(s, n) padLines(&machine->pad[(n) ? 0 : 1])
 #include "ay8910.inc"
 
+// --- Sound: the PSG steps every 4 CPU cycles; a sample is 5 steps' average, through a DC blocker ---
+
+// Each level's output, in GI's logarithmic steps of 3 dB, for one channel at full scale
+static const int16_t levels[16] = {
+	0, 102, 145, 205, 290, 410, 580, 820, 1159, 1639, 2318, 3278, 4636, 6556, 9272, 13112,
+};
+
+// The output of the channels heard at these levels
+static int32_t levelSum(const struct Intv* v, const uint8_t level[3]) {
+	int32_t sum = 0;
+	for (int n = 0; n < 3; n++) {
+		if (!(v->muted >> n & 1)) {
+			sum += levels[level[n]];
+		}
+	}
+	return sum;
+}
+
+// The steps the PSG owes: in runs of steps that leave the levels heard as they are (Skip), each run's
+// output added once to the samples it falls in
+static void soundRun(struct Intv* v) {
+	struct IntvMachine* m = &v->m;
+	unsigned steps = (unsigned) v->psgPending >> 2;
+	v->psgPending &= 3;
+	if (!steps) {
+		return;
+	}
+	uint8_t level[3];
+	intvPsgLevels(&m->psg, level);
+	int32_t sum = levelSum(v, level);
+	while (steps) {
+		unsigned run = intvPsgSkip(&m->psg, steps, ~v->muted & 7u);
+		if (!run) {
+			intvPsgStep(&m->psg, level);
+			sum = levelSum(v, level);
+			run = 1;
+		}
+		steps -= run;
+		while (run) {
+			unsigned const room = INTV_SOUND_DIVIDER / 4 - m->soundSteps;
+			unsigned const take = run < room ? run : room;
+			m->soundSum += sum * (int32_t) take;
+			m->soundSteps = (uint8_t) (m->soundSteps + take);
+			run -= take;
+			if (m->soundSteps == INTV_SOUND_DIVIDER / 4) {
+				m->soundSteps = 0;
+				int32_t const sample = m->soundSum / (INTV_SOUND_DIVIDER / 4);
+				m->soundSum = 0;
+				// The DC level follows the output slowly (a high-pass at about 20 Hz), and is taken away
+				m->dcLevel += ((sample << 8) - m->dcLevel) >> 9;
+				int32_t out = sample - (m->dcLevel >> 8);
+				out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
+				if (v->soundFrames < INTV_SOUND_MAX) {
+					v->sound[v->soundFrames * 2] = v->sound[v->soundFrames * 2 + 1] = (int16_t) out;
+					v->soundFrames++;
+				}
+			}
+		}
+	}
+}
+
+static void advance(struct Intv* v, int cycles) {
+	v->m.cycle += cycles;
+	v->psgPending += cycles;
+}
+
 // --- The bus ---
 
 // Whether the CPU can reach the STIC's registers and graphics memory: in bus copy, or while the display is off
@@ -182,6 +248,7 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 	} else if (a >= 0x100 && a < 0x1F0) {
 		m->ram8[a - 0x100] = (uint8_t) value;
 	} else if (a >= 0x1F0 && a < 0x200) {
+		soundRun(v);
 		intvPsgStore(&m->psg, intvPsgRegister(a & 15), (uint8_t) value);
 	} else if (a >= 0x200 && a < 0x360) {
 		m->ram16[a - 0x200] = value;
@@ -199,47 +266,6 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 #define CP1610_RD(m, a) busRead(m, a)
 #define CP1610_WR(m, a, v) busWrite(m, a, v)
 #include "cp1610.inc"
-
-// --- Sound: the PSG steps every 4 CPU cycles; a sample is 5 steps' average, through a DC blocker ---
-
-// Each level's output, in GI's logarithmic steps of 3 dB, for one channel at full scale
-static const int16_t levels[16] = {
-	0, 102, 145, 205, 290, 410, 580, 820, 1159, 1639, 2318, 3278, 4636, 6556, 9272, 13112,
-};
-
-static void soundStep(struct Intv* v) {
-	struct IntvMachine* m = &v->m;
-	uint8_t level[3];
-	intvPsgStep(&m->psg, level);
-	for (int n = 0; n < 3; n++) {
-		if (!(v->muted >> n & 1)) {
-			m->soundSum += levels[level[n]];
-		}
-	}
-	if (++m->soundSteps == INTV_SOUND_DIVIDER / 4) {
-		m->soundSteps = 0;
-		int32_t const sample = m->soundSum / (INTV_SOUND_DIVIDER / 4);
-		m->soundSum = 0;
-		// The DC level follows the output slowly (a high-pass at about 20 Hz), and is taken away
-		m->dcLevel += ((sample << 8) - m->dcLevel) >> 9;
-		int32_t out = sample - (m->dcLevel >> 8);
-		out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
-		if (v->soundFrames < INTV_SOUND_MAX) {
-			v->sound[v->soundFrames * 2] = v->sound[v->soundFrames * 2 + 1] = (int16_t) out;
-			v->soundFrames++;
-		}
-	}
-}
-
-static void advance(struct Intv* v, int cycles) {
-	struct IntvMachine* m = &v->m;
-	m->cycle += cycles;
-	m->psgCycles = (uint8_t) (m->psgCycles + cycles);
-	while (m->psgCycles >= 4) {
-		m->psgCycles -= 4;
-		soundStep(v);
-	}
-}
 
 // --- The picture ---
 //
@@ -557,6 +583,7 @@ void intvRunFrame(struct Intv* v) {
 	struct IntvMachine* m = &v->m;
 	machine = v;
 	v->soundFrames = 0;
+	v->psgPending = m->psgCycles;
 	// VBLANK: the interrupt, and bus copy
 	m->busCopy = 1;
 	m->intrm = 1;
@@ -620,6 +647,8 @@ void intvRunFrame(struct Intv* v) {
 #endif
 		advance(v, intvCpuStep(v, &m->cpu));
 	}
+	soundRun(v);
+	m->psgCycles = (uint8_t) v->psgPending;
 	m->cycle -= INTV_FRAME_CYCLES;
 	drawPicture(v);
 	m->frames++;
