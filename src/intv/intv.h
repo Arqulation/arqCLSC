@@ -58,8 +58,9 @@ struct IntvSegment {
 struct IntvLayout {
 	struct IntvSegment segment[16];
 	int segments;
-	// RAM on the cartridge: its address, words and width in bits (8 or 16), or none
-	uint16_t ramAddress, ramWords;
+	// RAM on the cartridge: its address, the words it answers through from there (its own repeated if
+	// fewer), its words and its width in bits (8 or 16), or none
+	uint16_t ramAddress, ramSpan, ramWords;
 	uint8_t ramBits;
 };
 

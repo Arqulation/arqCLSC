@@ -166,7 +166,7 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 		}
 		return 0;
 	}
-	if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < 0x800) {
+	if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < v->layout.ramSpan) {
 		uint16_t const word = m->cartRam[(a - v->layout.ramAddress) & (v->layout.ramWords - 1)];
 		return v->layout.ramBits == 8 ? word & 0xFF : word;
 	}
@@ -189,7 +189,7 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 		if (sticOpen(m)) {
 			m->gram[a & 0x1FF] = (uint8_t) value;
 		}
-	} else if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < 0x800) {
+	} else if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < v->layout.ramSpan) {
 		m->cartRam[(a - v->layout.ramAddress) & (v->layout.ramWords - 1)] = v->layout.ramBits == 8 ? value & 0xFF : value;
 	}
 }
@@ -632,7 +632,7 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 	*romSize = 0;
 	// A .rom: $A8 (the Intellicart's; $41 for the Cuttle Cart 3), the segment count and its complement;
 	// then each segment's first and last 256-word pages, its words (big-endian) and a CRC-16; then the
-	// enable tables, which are left aside
+	// enable tables and their CRC-16
 	if (size >= 3 && (data[0] == 0xA8 || data[0] == 0x41) && data[1] && data[1] == (uint8_t) ~data[2]) {
 		size_t at = 3;
 		uint8_t* words = malloc(0x20000);
@@ -661,6 +661,39 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 			used += count;
 			at += count * 2 + 2;
 		}
+		// The access table, a nibble for each 2K words (bit 0 reads, bit 1 writes, bit 3 bank-switched),
+		// then the fine table, a byte for each 2K words with the first and last 256-word pages answered
+		// (the 2Ks at $x000 first, then those at $x800). The cartridge's RAM is where it takes writes: the
+		// first run of them, 16 bits wide and up to 4K words
+		if (at + 48 <= size) {
+			const uint8_t* const access = data + at;
+			const uint8_t* const fine = data + at + 16;
+			unsigned start = 0, end = 0;
+			for (unsigned w = 0; w < 32; w++) {
+				unsigned const bits = (access[w >> 1] >> (w & 1) * 4) & 15;
+				unsigned const pages = fine[(w & 1) * 16 + (w >> 1)];
+				unsigned const first = w * 0x800 + ((pages >> 4) & 7) * 0x100;
+				unsigned const last = w * 0x800 + ((pages & 7) + 1) * 0x100;
+				if (!(bits & 2) || last <= first) {
+					continue;
+				}
+				if (end == 0) {
+					start = first;
+				} else if (first != end) {
+					break;
+				}
+				end = last - start > 0x1000 ? start + 0x1000 : last;
+			}
+			if (end > start) {
+				layout->ramAddress = (uint16_t) start;
+				layout->ramSpan = (uint16_t) (end - start);
+				layout->ramWords = 1;
+				while (layout->ramWords < layout->ramSpan) {
+					layout->ramWords = (uint16_t) (layout->ramWords << 1);
+				}
+				layout->ramBits = 16;
+			}
+		}
 		*rom = words;
 		*romSize = used * 2;
 		return layout->segments > 0;
@@ -677,7 +710,9 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 			layout->segments = entry->segments;
 			memcpy(layout->segment, entry->segment, sizeof(entry->segment[0]) * (size_t) entry->segments);
 			if (entry->ramWords) {
+				// 8 bits wide, through a 2K-word window
 				layout->ramAddress = entry->ramAddress;
+				layout->ramSpan = 0x800;
 				layout->ramWords = entry->ramWords;
 				layout->ramBits = 8;
 			}
@@ -713,7 +748,7 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 	}
 	memset(v->romPage, 0, sizeof(v->romPage));
 	v->layout = *layout;
-	if (v->layout.ramWords > 0x1000 || (v->layout.ramWords & (v->layout.ramWords - 1))) {
+	if (!v->layout.ramSpan || v->layout.ramWords > 0x1000 || (v->layout.ramWords & (v->layout.ramWords - 1))) {
 		v->layout.ramBits = 0;
 	}
 	size_t at = 0;
@@ -722,6 +757,13 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 			uint16_t const a = (uint16_t) (layout->segment[s].address + i);
 			v->rom[a] = (uint16_t) (rom[at * 2] << 8 | rom[at * 2 + 1]);
 			v->romPage[a >> 8] = 1;
+		}
+	}
+	// RAM a .rom's segments fill begins with their words
+	for (unsigned i = 0; v->layout.ramBits == 16 && i < v->layout.ramSpan; i++) {
+		uint16_t const a = (uint16_t) (v->layout.ramAddress + i);
+		if (v->romPage[a >> 8]) {
+			v->m.cartRam[i] = v->rom[a];
 		}
 	}
 	intvReset(v);

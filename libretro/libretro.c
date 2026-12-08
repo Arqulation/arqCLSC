@@ -326,7 +326,7 @@ static void refreshAchievementMemory(void) {
 	for (unsigned i = 0; i < sizeof(intv.m.ram16) / sizeof(*intv.m.ram16); i++) {
 		putWord(0x200 + i, intv.m.ram16[i]);
 	}
-	for (unsigned i = 0; intv.layout.ramBits && i < intv.layout.ramWords; i++) {
+	for (unsigned i = 0; intv.layout.ramBits && i < intv.layout.ramWords && i < intv.layout.ramSpan; i++) {
 		putWord(intv.layout.ramAddress + i, intv.m.cartRam[i]);
 	}
 	for (unsigned i = 0; i < sizeof(intv.m.gram); i++) {

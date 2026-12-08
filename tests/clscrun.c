@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, " %04x:%x", layout.segment[s].address, layout.segment[s].words);
 	}
 	if (layout.ramBits) {
-		fprintf(stderr, " ram %04x:%x/%d", layout.ramAddress, layout.ramWords, layout.ramBits);
+		fprintf(stderr, " ram %04x:%x/%d", layout.ramAddress, layout.ramSpan, layout.ramBits);
 	}
 	fprintf(stderr, "\n");
 	static struct Intv intv;

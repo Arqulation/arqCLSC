@@ -26,7 +26,7 @@ follow, one at a time.
     hand controllers on its ports.
   - Cartridges as a raw dump (`.int` or `.bin`), placed in memory as MAME's software list or its hash
     file for loose dumps has the cartridge, found by its CRC, or else where its jumps land; or as an
-    Intellicart `.rom`, which says where its own pieces go. Boards with RAM have it.
+    Intellicart `.rom`, which says where its own pieces and its RAM go. Boards with RAM have it.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
@@ -121,8 +121,8 @@ MAME's software list (`hash/intv.xml`) and its hash file for loose dumps (`hash/
 
 - No Entertainment Computer System, Intellivoice, Keyboard Component or other add-ons, so the games
   that need them don't start.
-- An Intellicart `.rom`'s memory attributes are skipped, so a game that wants RAM from them has none,
-  and there's no JLP or other later cartridge hardware.
+- An Intellicart `.rom` gets its RAM (one block of it) but not its bank switching, and there's no JLP
+  or other later cartridge hardware.
 - A raw dump whose layout MAME doesn't list and can't be told from its jumps starts in the wrong
   place. `.cfg` files beside a `.bin` aren't read; its `.rom` twin, where there is one, plays.
 - NTSC only.
