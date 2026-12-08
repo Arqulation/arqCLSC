@@ -25,9 +25,10 @@ set(APP_SYSTEM_intellivision "Intellivision" intv "mattel intellivision")
 # The keyboard's default keys, as SDL names them (NONE for none), in libretro's order: B, Y, Select,
 # Start, Up, Down, Left, Right, A, X, L, R, L2, R2, L3, R3. APP_BUTTON_NAMES names them in the menus,
 # - for one the core doesn't use, and APP_BUTTON_ORDER lists them by libretro's numbers.
-# Z, A and X are the top, lower left and lower right buttons; Enter and Backspace Enter and Clear; Q, W,
-# E and R the keys 1 to 4 (the number pad has them all), and S and D the keys 0 and 5.
-set(APP_KEYS Z A BACKSPACE RETURN UP DOWN LEFT RIGHT X NONE Q W E R S D)
+# Z, A and X are the top, lower left and lower right buttons; Enter and Backspace Enter and Clear; 1 to 4,
+# 0 and 5 the keys they name (the core takes the whole row of digits and the number pad as the keypad
+# too). None is one of the app's own keys (R is Rewind, P Pause, Tab Fast-Forward).
+set(APP_KEYS Z A BACKSPACE RETURN UP DOWN LEFT RIGHT X NONE 1 2 3 4 0 5)
 set(APP_BUTTON_NAMES "Top Buttons" "Lower Left Button" Clear Enter "Disc Up" "Disc Down" "Disc Left" "Disc Right"
 	"Lower Right Button" "0 (Stick Off)" 1 2 3 4 0 5)
 # The side buttons, Enter and Clear, the disc, then the keys.

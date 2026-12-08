@@ -48,7 +48,7 @@ games play with, unless Swap Controllers is on.
 | Right stick | The keys 1 to 9, pointed at as they're laid out (up and left is 1, down is 8) |
 | R3, L3 | The keys 5 and 0 |
 | X | The key 0, with Keypad on Right Stick off |
-| Keyboard | The number pad is controller 1's keypad, its Enter Enter and its decimal point Clear |
+| Keyboard | The number pad and the row of digits are controller 1's keypad, the number pad's Enter Enter and its decimal point Clear |
 
 ## Options
 
@@ -93,9 +93,9 @@ achievement hook (`app/`):
 Run `arq_clsc game.int` (or a `.bin`, `.rom`, `.zip` or `.7z` file), or drop a game on the window. Esc,
 a controller's Hotkey + X or a right-click opens the menu. The keyboard plays controller 1 with the
 arrow keys (the disc), Z, A and X (the top, lower left and lower right buttons), Enter and Backspace
-(Enter and Clear), Q, W, E and R (the keys 1 to 4), S and D (0 and 5) and the number pad. The app's
-settings are in `~/.config/arq_clsc/frontend.cfg`, the core's options in `~/.config/arq_clsc/arq_clsc.cfg`;
-the BIOS goes in `~/.config/arq_clsc/system`, and states and screenshots in `~/.local/share/arq_clsc`.
+(Enter and Clear), and the row of digits and the number pad (the keypad). The app's settings are in
+`~/.config/arq_clsc/frontend.cfg`, the core's options in `~/.config/arq_clsc/arq_clsc.cfg`; the BIOS
+goes in `~/.config/arq_clsc/system`, and states and screenshots in `~/.local/share/arq_clsc`.
 
 ## Diagnostics
 

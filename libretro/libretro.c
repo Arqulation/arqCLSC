@@ -23,8 +23,8 @@
 // controller's disc is the D-pad (8 directions) or the left stick (all 16); its side buttons are B (the
 // top ones), Y (lower left) and A (lower right); its keypad is Start (Enter), Select (Clear), L, R, L2
 // and R2 (1 to 4) and the right stick, which points at the keys 1 to 9 as they're laid out, with R3 for
-// 5 and L3 for 0 (X for 0 when the stick is off). The keyboard's number pad is the first controller's
-// keypad too.
+// 5 and L3 for 0 (X for 0 when the stick is off). The keyboard's number pad and its row of digits are the
+// first controller's keypad too.
 
 static retro_environment_t environ_cb;
 static retro_video_refresh_t video_cb;
@@ -292,7 +292,8 @@ static struct IntvPad readPad(unsigned port) {
 		pad.keys |= INTV_KEY_0;
 	}
 	if (port == 0) {
-		// The number pad: its digits, Enter, and the decimal point as Clear
+		// The number pad: its digits, Enter, and the decimal point as Clear; and the row of digits, for a
+		// keyboard without a number pad
 		static const struct {
 			unsigned key;
 			uint16_t intvKey;
@@ -301,6 +302,9 @@ static struct IntvPad readPad(unsigned port) {
 			{ RETROK_KP4, INTV_KEY_4 }, { RETROK_KP5, INTV_KEY_5 }, { RETROK_KP6, INTV_KEY_6 }, { RETROK_KP7, INTV_KEY_7 },
 			{ RETROK_KP8, INTV_KEY_8 }, { RETROK_KP9, INTV_KEY_9 }, { RETROK_KP_ENTER, INTV_KEY_ENTER },
 			{ RETROK_KP_PERIOD, INTV_KEY_CLEAR },
+			{ RETROK_0, INTV_KEY_0 }, { RETROK_1, INTV_KEY_1 }, { RETROK_2, INTV_KEY_2 }, { RETROK_3, INTV_KEY_3 },
+			{ RETROK_4, INTV_KEY_4 }, { RETROK_5, INTV_KEY_5 }, { RETROK_6, INTV_KEY_6 }, { RETROK_7, INTV_KEY_7 },
+			{ RETROK_8, INTV_KEY_8 }, { RETROK_9, INTV_KEY_9 },
 		};
 		for (size_t i = 0; i < sizeof(numberPad) / sizeof(*numberPad); i++) {
 			if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, numberPad[i].key)) {
