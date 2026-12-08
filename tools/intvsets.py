@@ -2,11 +2,13 @@
 # Copyright (c) 2026 Magnominus
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# intvsets.py <MAME's hash/intv.xml> > src/intv/layouts.inc: where each Intellivision cartridge in MAME's
-# software list puts its ROM, by the CRC-32 of its ROM's areas joined in the list's order (as a raw dump,
-# an .int or .bin, holds them), with any RAM on the board. No names.
+# intvsets.py <MAME's hash/intv.xml> <hash/intv.hsi> > src/intv/layouts.inc: where each Intellivision
+# cartridge in MAME's software list puts its ROM, by the CRC-32 of its ROM's areas joined in the list's
+# order (as a raw dump, an .int or .bin, holds them), with any RAM on the board; then, for dumps the list
+# doesn't have, where MAME puts them by its hash file for loose dumps (intv.hsi, by CRC-32). No names.
 #
-# intvsets.py --check <intv.xml> <file>...: which files (or files inside .zips) the table knows.
+# intvsets.py --check <intv.xml> <intv.hsi> <file>...: which files (or files inside .zips) the table
+# knows.
 import sys
 import zipfile
 import zlib
@@ -85,10 +87,49 @@ def layouts(path):
     return found
 
 
+def loose(path, found):
+    # intv.hsi's extrainfo, as MAME reads it for a loose dump: a mapper, four ROM pieces and the RAM,
+    # each a byte of a start (its high nibble, in 4K words; 4 meaning $4800) and a length (its low, in 2K
+    # words), then the add-ons. MAME takes only RAM at $D000 or $8800, of 2K.
+    added = 0
+    for entry in ET.parse(path).getroot().findall('hash'):
+        info = entry.find('extrainfo')
+        if info is None or not info.text or not entry.get("crc32"):
+            continue
+        crc = int(entry.get('crc32'), 16)
+        if crc in found:
+            continue
+        fields = [int(x) for x in info.text.split()]
+        if len(fields) != 7:
+            continue
+        segments = []
+        for piece in fields[1:5]:
+            address, words = (piece >> 4) * 0x1000, (piece & 15) * 0x800
+            if address == 0x4000:
+                address = 0x4800
+            if words:
+                segments.append((address, words))
+        ram = None
+        if fields[5]:
+            address, words = (fields[5] >> 4) * 0x1000, (fields[5] & 15) * 0x800
+            if (address, words) in ((0xD000, 0x800), (0x8800, 0x800)):
+                ram = (address, words)
+        if segments:
+            found[crc] = (segments, ram, None)
+            added += 1
+    return added
+
+
+def table(xml, hsi):
+    found = layouts(xml)
+    loose(hsi, found)
+    return found
+
+
 def main():
     if sys.argv[1] == '--check':
-        table = layouts(sys.argv[2])
-        for name in sys.argv[3:]:
+        known = table(sys.argv[2], sys.argv[3])
+        for name in sys.argv[4:]:
             datas = []
             if name.lower().endswith('.zip'):
                 with zipfile.ZipFile(name) as z:
@@ -99,15 +140,16 @@ def main():
                 datas.append(open(name, 'rb').read())
             for data in datas:
                 crc = zlib.crc32(data)
-                print('%s %08x %d %s' % ('known' if crc in table else 'unknown', crc, len(data), name))
+                print('%s %08x %d %s' % ('known' if crc in known else 'unknown', crc, len(data), name))
         return
-    table = layouts(sys.argv[1])
-    print("// Made by tools/intvsets.py from MAME's software list (hash/intv.xml): where each cartridge's ROM")
-    print("// goes, by the CRC-32 of its raw dump. Each: the CRC, the RAM on its board (address, words, 0 for")
-    print("// none; all 8 bits wide), and its segments (address and words).")
+    known = table(sys.argv[1], sys.argv[2])
+    print("// Made by tools/intvsets.py from MAME's software list (hash/intv.xml) and its hash file for loose")
+    print("// dumps (hash/intv.hsi): where each cartridge's ROM goes, by the CRC-32 of its raw dump. Each: the")
+    print("// CRC, the RAM on its board (address, words, 0 for none; all 8 bits wide), and its segments (address")
+    print("// and words).")
     print('const struct IntvKnown intvKnownList[] = {')
-    for crc in sorted(table):
-        segments, ram, slot = table[crc]
+    for crc in sorted(known):
+        segments, ram, slot = known[crc]
         pieces = ', '.join('{ 0x%04x, 0x%04x }' % s for s in segments)
         ramText = '0x%04x, 0x%04x' % (ram[0], ram[1]) if ram else '0, 0'
         print('\t{ 0x%08x, %s, %d, { %s } },' % (crc, ramText, len(segments), pieces))

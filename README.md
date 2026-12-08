@@ -24,9 +24,9 @@ follow, one at a time.
     delays, and the bus it takes from the CPU while it draws.
   - The AY-3-8914's three channels, noise and envelope (Arqulators' shared `snd/ay8910`), with the two
     hand controllers on its ports.
-  - Cartridges as a raw dump (`.int` or `.bin`), placed in memory as MAME's software list has the
-    cartridge, found by its CRC, or else where its jumps land; or as an Intellicart `.rom`, which says
-    where its own pieces go. Boards with RAM have it.
+  - Cartridges as a raw dump (`.int` or `.bin`), placed in memory as MAME's software list or its hash
+    file for loose dumps has the cartridge, found by its CRC, or else where its jumps land; or as an
+    Intellicart `.rom`, which says where its own pieces go. Boards with RAM have it.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
@@ -114,7 +114,8 @@ interrupt and input and ended each frame, which `clsctrace` then does at the sam
 whose cycles do (see the top of `tests/clscrun.c`).
 
 `tools/intvsets.py` makes `src/intv/layouts.inc`, the table of where each cartridge's ROM goes, from
-MAME's software list (`hash/intv.xml`); with `--check` it says which files the table knows.
+MAME's software list (`hash/intv.xml`) and its hash file for loose dumps (`hash/intv.hsi`); with
+`--check` it says which files the table knows.
 
 ## Known gaps
 
@@ -122,7 +123,7 @@ MAME's software list (`hash/intv.xml`); with `--check` it says which files the t
   that need them don't start.
 - An Intellicart `.rom`'s memory attributes are skipped, so a game that wants RAM from them has none,
   and there's no JLP or other later cartridge hardware.
-- A raw dump whose layout isn't in MAME's list and can't be told from its jumps starts in the wrong
+- A raw dump whose layout MAME doesn't list and can't be told from its jumps starts in the wrong
   place. `.cfg` files beside a `.bin` aren't read; its `.rom` twin, where there is one, plays.
 - NTSC only.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
@@ -142,9 +143,9 @@ Written from the manufacturers' documents: General Instrument's CP-1600 Micropro
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map and
-cartridge boards) and its software list (CC0), from which `tools/intvsets.py` makes the table of
-cartridge layouts; and **jzIntv's documentation** (Joe Zbiciak and others), for the STIC's and the
-hand controllers' details.
+cartridge boards) and its software list and hash file (CC0), from which `tools/intvsets.py` makes the
+table of cartridge layouts; and **jzIntv's documentation** (Joe Zbiciak and others), for the STIC's
+and the hand controllers' details.
 
 ## License
 
@@ -154,5 +155,5 @@ Distributed under the GNU General Public License, version 2 or (at your option) 
 | Part | License |
 | --- | --- |
 | `src/`, `libretro/`, `tests/`, `tools/`, `app/`, `app.cmake` | GPL-2.0-or-later |
-| `src/intv/layouts.inc` | GPL-2.0-or-later, made from MAME's software list (CC0-1.0) |
+| `src/intv/layouts.inc` | GPL-2.0-or-later, made from MAME's software list and hash file (CC0-1.0) |
 | `arqulators/` | Arqulators' own (see its README) |
