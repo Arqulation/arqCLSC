@@ -13,6 +13,7 @@ set(CORE_SOURCES
 	src/intv/intv.c
 	src/o2/o2.c
 	src/o2/chess.c
+	src/av/av.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
@@ -46,13 +47,19 @@ if(ipo)
 	set_property(TARGET arq_clsc PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 endif()
 
-# Headless runners for games and test ROMs, the Intellivision's (clscrun) and the Odyssey²'s (o2run), and
+# Headless runners for games and test ROMs, the Intellivision's (clscrun), the Odyssey²'s (o2run) and the
+# Adventure Vision's (avrun), and
 # clscrun built to trace each instruction (for comparing with MAME's debugger), its core compiled apart
 # so the library's has no trace in it
 add_executable(clscrun tests/clscrun.c)
 target_link_libraries(clscrun arq_clsc m)
 add_executable(o2run tests/o2run.c)
 target_link_libraries(o2run arq_clsc m)
+add_executable(avrun tests/avrun.c)
+target_link_libraries(avrun arq_clsc m)
+# The COP411L's instructions against National's data sheet
+add_executable(coptest tests/coptest.c)
+target_include_directories(coptest PRIVATE src)
 add_executable(clsctrace tests/clscrun.c ${CORE_SOURCES})
 target_include_directories(clsctrace PRIVATE src)
 target_compile_definitions(clsctrace PRIVATE INTV_TRACE=intvTrace INTV_GROM_HIGH=0xFF00 CP1610_SWD_LOW)

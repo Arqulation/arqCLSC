@@ -1,9 +1,9 @@
 # arqCLSC
 
 A libretro core, with its own standalone app, for classic consoles of the late 1970s and early
-1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, and the Magnavox Odyssey² (Philips
-Videopac G7000) and the Philips Videopac+ (G7400); more consoles of its time are to follow, one at a
-time.
+1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, the Magnavox Odyssey² (Philips
+Videopac G7000) and the Philips Videopac+ (G7400), and the Entex Adventure Vision; more consoles of its
+time are to follow, one at a time.
 
 ## Legal
 
@@ -11,8 +11,9 @@ time.
   dumped from your own cartridges or bought legally. arqCLSC doesn't support or promote piracy.
 - **Nothing is shared in netplay.** Each player needs their own copy of the game and of the BIOS.
 - **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment,
-  Atari, Magnavox or Philips. Intellivision, Odyssey² and Videopac are trademarks of their owners, and
-  the consoles' BIOS ROMs and character sets are their owners' copyright.
+  Atari, Magnavox, Philips or Entex. Intellivision, Odyssey², Videopac and Adventure Vision are
+  trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
+  copyright.
 
 ## What it runs
 
@@ -82,6 +83,16 @@ time.
     the cursor, boxing, concealing and underlining, and its 2K of extended characters; the 8243 whose
     ports pick which of each chip's colours show and which collide with the 8245's objects; the
     cartridge's B pin; and the larger keyboard.
+- Adventure Vision games (`.bin`, known by MAME's list's CRCs, or by a folder or name that says
+  `advision` or `Adventure Vision`), with MAME's `advision.zip` (the 8048's and the COP411L's ROMs)
+  in the system folder:
+  - The 8048 at 11 MHz (Arqulators' `cpu/mcs48`) with the BIOS in its own 1K or the cartridge's
+    whole 4K (as P12 holds EA), and 1K of RAM in four banks.
+  - The display: the column of 40 LEDs, lit from five latches, drawn as the mirror sweeps it across
+    a half turn (14 a second; a frame is a quarter of one, 56 a second), each LED as bright as the
+    time it was lit in each 20-microsecond column, so a game's own column timing shows as it would.
+  - The sound: the COP411L (written from National's data sheet) playing its program on the speaker,
+    reset and told which sound by the 8048.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
@@ -128,6 +139,14 @@ with Swap Joysticks on.
 
 The Videopac+'s larger keyboard adds Ret (the number pad's Enter), Lock (Caps Lock), Shift, Cntl
 (Ctrl), Esc, Break (End), and `: | ] ¨ , <` on the keys for `; \ ] ' , [`.
+
+On the Adventure Vision, controller 1 is the console's controls (the buttons on its two sides are
+wired together).
+
+| Button | What it does |
+| --- | --- |
+| D-pad, left stick | The joystick (4 ways) |
+| B, A, Y, X | Buttons 1, 2, 3 and 4 |
 
 ## Options
 
@@ -198,6 +217,10 @@ frame, `VOICE=`, `VOICE_ROM=` and `VOICE_EXTRA=` plug The Voice in, `CHESS=` the
 `PLUS=` names the EF9340/41's character set to run the Videopac+ (with its BIOS as `bios`; see the
 top of `tests/o2run.c`).
 
+`avrun <bios> <sound> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Adventure
+Vision (`INPUT=`, `SHOTS=` and `DUMP=` as `o2run`'s; see the top of `tests/avrun.c`), and `coptest`
+checks the COP411L's instructions against National's data sheet.
+
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
 presses the controllers; `tools/intvtrace.py schedule` takes from its trace where MAME took each
@@ -223,11 +246,15 @@ says which files the table knows.
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
 - Odyssey²: the PAL console's character height and sound aren't checked against one; the Chess
-  Module is known only from MAME's description of it. The Voice's speech isn't checked against a real module, only
-  against MAME's.
+  Module is known only from MAME's description of it. The Voice's speech isn't checked against a real
+  module, only against MAME's.
 - Videopac+: the EF9340 draws each line as the 8245 does, at its HBLANK, and takes each transfer at
   once (busy never reads set); the French Jopac and the American Odyssey³ prototype, with their other
   clocks, aren't there. One of the 16K board's games stops at times, as MAME notes it does there too.
+- Adventure Vision: the mirror turns at one speed, 14 half turns a second, as MAME has it (a real one's
+  differs a little from console to console), and the picture is each half turn's light held still,
+  without the flicker of the real thing. The wiring, the mirror's sync pulse and how soon the LEDs go
+  dark are known only from MAME's driver.
 
 ## Credits
 
@@ -252,6 +279,11 @@ how the hardware behaves where those are silent, without code taken, **MAME 0.28
 timing, its palette, the boards, The Voice's and the Chess Module's wiring, and the Videopac+'s
 wiring and colour mixing) and
 its **EF9340/41** (BSD-3-Clause: Wilbert Pol, hap), and its software list (CC0).
+
+For the Adventure Vision: National's COP410L/COP411L data sheet (March 1992), and the same 8048. Read
+for how the hardware behaves, without code taken, **MAME 0.289's Adventure Vision driver**
+(BSD-3-Clause: Dan Boris, hap; the console's wiring, the LEDs' latches and timing, the mirror's sync,
+the controller and the sound's volume) and its software list (CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,

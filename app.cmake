@@ -11,7 +11,7 @@ set(APP_VERSION 1.0)
 set(APP_BUILD_OPTION ARQ_CLSC_APP)
 set(APP_BUILD_TARGET arq_clsc-app)
 # For the desktop: what it is, and the files it opens.
-set(APP_COMMENT "Mattel Intellivision and Magnavox Odyssey2 emulator")
+set(APP_COMMENT "Mattel Intellivision, Magnavox Odyssey2 and Entex Adventure Vision emulator")
 set(APP_MIME application/zip)
 # The console's screen: the window is a multiple of it before a game says its own.
 set(APP_WINDOW 176 224)
@@ -20,10 +20,11 @@ set(APP_EXTENSIONS int bin rom zip 7z)
 set(APP_ARCHIVED int bin rom)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case).
-set(APP_SYSTEMS intellivision odyssey2)
+set(APP_SYSTEMS intellivision odyssey2 advision)
 set(APP_SYSTEM_intellivision "Intellivision" intv "mattel intellivision")
 set(APP_SYSTEM_odyssey2 "Odyssey2" o2 videopac "magnavox odyssey2" "philips videopac" "odyssey 2" "videopac+"
 	videopacplus "philips videopac+" g7400)
+set(APP_SYSTEM_advision "Adventure Vision" av "entex adventure vision" "adventure vision")
 # The keyboard's default keys, as SDL names them (NONE for none), in libretro's order: B, Y, Select,
 # Start, Up, Down, Left, Right, A, X, L, R, L2, R2, L3, R3. APP_BUTTON_NAMES names them in the menus,
 # - for one the core doesn't use, and APP_BUTTON_ORDER lists them by libretro's numbers.

@@ -5,11 +5,13 @@
 #include "options.h"
 #include "intv/intv.h"
 #include "o2/o2.h"
+#include "av/av.h"
 
 #include <file/archive_file.h>
 #include <file/file_path.h>
 #include <lists/string_list.h>
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,13 +48,15 @@ static retro_input_state_t input_state_cb;
 
 static struct Intv intv;
 static struct O2 o2;
-// The game is the Odyssey²'s
-static bool isO2;
+static struct Av av;
+// The console the game is for
+static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV } machine;
 static bool loaded;
 static uint16_t colors[16];
 // The 16 colours' low and high bytes, for looking 16 pixels up at once
 static uint8_t colorLow[16], colorHigh[16];
-static uint16_t video[INTV_WIDTH * INTV_HEIGHT > O2_WIDTH * O2_HEIGHT ? INTV_WIDTH * INTV_HEIGHT : O2_WIDTH * O2_HEIGHT];
+#define MOST(a, b) ((a) > (b) ? (a) : (b))
+static uint16_t video[MOST(MOST(INTV_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT)];
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
 // controller 1 plays the Odyssey²'s other joystick
@@ -114,9 +118,10 @@ static struct retro_core_options_v2 options = { categories, optionDefinitions };
 static bool showOptions(void) {
 	bool const channels = optionIs(environ_cb, "arq_clsc_channel_selection", "On");
 	for (const struct retro_core_option_v2_definition* d = optionDefinitions; d->key; d++) {
-		bool show = strncmp(d->key, "arq_clsc_channel_intv_", 22) || (channels && !isO2);
-		if (loaded && ((isO2 && !strncmp(d->key, "arq_clsc_intv_", 14)) || (!isO2 && !strncmp(d->key, "arq_clsc_o2_", 12)) ||
-			(isO2 && !strcmp(d->key, "arq_clsc_channel_selection")))) {
+		bool show = strncmp(d->key, "arq_clsc_channel_intv_", 22) || (channels && machine == MACHINE_INTV);
+		// The channel switches are the Intellivision's PSG's
+		bool const intvOnes = !strncmp(d->key, "arq_clsc_intv_", 14) || !strncmp(d->key, "arq_clsc_channel_", 17);
+		if (loaded && ((intvOnes && machine != MACHINE_INTV) || (!strncmp(d->key, "arq_clsc_o2_", 12) && machine != MACHINE_O2))) {
 			show = false;
 		}
 		struct retro_core_option_display display = { d->key, show };
@@ -184,7 +189,14 @@ void retro_get_system_info(struct retro_system_info* info) {
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
 	memset(info, 0, sizeof(*info));
-	if (isO2) {
+	if (machine == MACHINE_AV) {
+		// Three times as wide as high, as MAME shows it
+		info->geometry = (struct retro_game_geometry) { AV_WIDTH, AV_HEIGHT, AV_WIDTH, AV_HEIGHT, 3.0f };
+		info->timing.fps = AV_FPS;
+		info->timing.sample_rate = AV_SOUND_HZ;
+		return;
+	}
+	if (machine == MACHINE_O2) {
 		info->geometry = (struct retro_game_geometry) { O2_WIDTH, O2_HEIGHT, O2_WIDTH, O2_HEIGHT, 4.0f / 3.0f };
 		info->timing.fps = o2Fps(&o2);
 		info->timing.sample_rate = o2SoundRate(&o2);
@@ -201,7 +213,9 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 }
 
 void retro_reset(void) {
-	if (loaded && isO2) {
+	if (loaded && machine == MACHINE_AV) {
+		avReset(&av);
+	} else if (loaded && machine == MACHINE_O2) {
 		o2Reset(&o2);
 	} else if (loaded) {
 		intvReset(&intv);
@@ -224,7 +238,29 @@ static void giveDescriptors(void) {
 	static struct retro_input_descriptor descriptors[4 * 20 + 1];
 	_Static_assert(2 * (14 + 2) <= 4 * 20, "room for the Odyssey²'s descriptors");
 	unsigned count = 0;
-	if (isO2) {
+	if (machine == MACHINE_AV) {
+		// The four buttons (both sides' are wired together) in libretro's order
+		static const struct {
+			unsigned id;
+			const char* name;
+		} avButtons[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_UP, "Up" }, { RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },
+			{ RETRO_DEVICE_ID_JOYPAD_B, "Button 1" }, { RETRO_DEVICE_ID_JOYPAD_A, "Button 2" },
+			{ RETRO_DEVICE_ID_JOYPAD_Y, "Button 3" }, { RETRO_DEVICE_ID_JOYPAD_X, "Button 4" },
+		};
+		for (size_t i = 0; i < sizeof(avButtons) / sizeof(*avButtons); i++) {
+			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, avButtons[i].id, avButtons[i].name };
+		}
+		descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+			RETRO_DEVICE_ID_ANALOG_X, "Joystick" };
+		descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+			RETRO_DEVICE_ID_ANALOG_Y, "Joystick" };
+		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		return;
+	}
+	if (machine == MACHINE_O2) {
 		static const struct {
 			unsigned id;
 			const char* name;
@@ -737,13 +773,74 @@ static void runO2(void) {
 	video_cb(video, O2_WIDTH, O2_HEIGHT, O2_WIDTH * sizeof(uint16_t));
 }
 
+// The Adventure Vision's controller: the joystick (or the left stick) and its four buttons
+static uint8_t readAvPad(void) {
+	static const struct {
+		unsigned id;
+		uint8_t bit;
+	} bits[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_UP, AV_UP }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, AV_RIGHT },
+		{ RETRO_DEVICE_ID_JOYPAD_DOWN, AV_DOWN }, { RETRO_DEVICE_ID_JOYPAD_LEFT, AV_LEFT },
+		{ RETRO_DEVICE_ID_JOYPAD_B, AV_BUTTON_1 }, { RETRO_DEVICE_ID_JOYPAD_A, AV_BUTTON_2 },
+		{ RETRO_DEVICE_ID_JOYPAD_Y, AV_BUTTON_3 }, { RETRO_DEVICE_ID_JOYPAD_X, AV_BUTTON_4 },
+	};
+	uint8_t pad = 0;
+	for (size_t i = 0; i < sizeof(bits) / sizeof(*bits); i++) {
+		if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, bits[i].id)) {
+			pad |= bits[i].bit;
+		}
+	}
+	// The stick's 4 ways, the nearer axis
+	int const x = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+	int const y = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+	if (pushed(x, y)) {
+		pad |= abs(x) > abs(y) ? (x < 0 ? AV_LEFT : AV_RIGHT) : (y < 0 ? AV_UP : AV_DOWN);
+	}
+	return pad;
+}
+
+// For achievements: the 8048's 64 bytes, then the 1K of RAM
+static uint8_t avMemory[0x40 + 0x400];
+
+static void runAv(void) {
+	av.pad = readAvPad();
+	avRunFrame(&av);
+	memcpy(avMemory, av.m.cpu.ram, 0x40);
+	memcpy(avMemory + 0x40, av.m.ram, 0x400);
+	if (av.soundFrames) {
+		audio_batch_cb(av.samples, (size_t) av.soundFrames);
+	}
+	int enabled = RETRO_AV_ENABLE_VIDEO;
+	bool dupe = false;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && !(enabled & RETRO_AV_ENABLE_VIDEO) &&
+		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
+		video_cb(NULL, AV_WIDTH, AV_HEIGHT, AV_WIDTH * sizeof(uint16_t));
+		return;
+	}
+	// Red LEDs: each pixel's brightness, red with a touch of green and blue (as MAME has them)
+	static uint16_t red[256];
+	if (!red[255]) {
+		for (int v = 0; v < 256; v++) {
+			red[v] = (uint16_t) ((v >> 3) << 11 | ((v / 16) >> 2) << 5 | ((v / 12) >> 3));
+		}
+	}
+	for (int i = 0; i < AV_WIDTH * AV_HEIGHT; i++) {
+		video[i] = red[av.picture[i]];
+	}
+	video_cb(video, AV_WIDTH, AV_HEIGHT, AV_WIDTH * sizeof(uint16_t));
+}
+
 void retro_run(void) {
 	input_poll_cb();
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
 		readOptions();
 	}
-	if (isO2) {
+	if (machine == MACHINE_AV) {
+		runAv();
+		return;
+	}
+	if (machine == MACHINE_O2) {
 		runO2();
 		return;
 	}
@@ -1071,9 +1168,44 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 	return true;
 }
 
+// Whether a game's path names the Adventure Vision (MAME's list's name for it, or the console's)
+static bool avPath(const char* path) {
+	char lower[4096];
+	size_t n = 0;
+	for (; path && path[n] && n < sizeof(lower) - 1; n++) {
+		lower[n] = (char) tolower((unsigned char) path[n]);
+	}
+	lower[n] = 0;
+	return strstr(lower, "advision") || strstr(lower, "adventure vision");
+}
+
+// One of the Adventure Vision's ROMs from MAME's advision.zip (named as MAME names it now, or as older
+// sets did), or loose
+static uint8_t* avRom(const char* name, const char* older, size_t wanted) {
+	uint8_t* const rom = biosIn("advision.zip", name, name, name, wanted);
+	return rom ? rom : biosIn("advision.zip", older, older, older, wanted);
+}
+
+static bool loadAv(const uint8_t* data, size_t size) {
+	uint8_t* const bios = avRom("ins8048-11kdp_n.u5", "b225__ins8048-11kdp_n.u5", 0x400);
+	uint8_t* const sound = avRom("cop411l-kcn_n.u8", "b8223__cop411l-kcn_n.u8", 0x200);
+	bool const ok = bios && sound && avLoad(&av, bios, sound, data, size);
+	if (!bios || !sound) {
+		struct retro_message message = { "arqCLSC: the Adventure Vision needs MAME's advision.zip (its 8048's and COP411L's "
+			"ROMs) in the system folder", 480 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+	} else if (!ok) {
+		struct retro_message message = { "arqCLSC: this Adventure Vision game couldn't be loaded (4K at most)", 360 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+	}
+	free(bios);
+	free(sound);
+	return ok;
+}
+
 bool retro_load_game(const struct retro_game_info* game) {
 	loaded = false;
-	isO2 = false;
+	machine = MACHINE_INTV;
 	if (!game || (!game->data && !game->path)) {
 		return false;
 	}
@@ -1084,13 +1216,32 @@ bool retro_load_game(const struct retro_game_info* game) {
 	const uint8_t* data = NULL;
 	size_t size = 0;
 	bool ok = unpack(game, &data, &size);
+	// The Adventure Vision's games, by MAME's list or by a path that names it (its 4K would pass for the
+	// Odyssey²'s)
+	if (ok && (avKnows(data, size) || (size <= 0x1000 && avPath(game->path)))) {
+		machine = MACHINE_AV;
+		ok = loadAv(data, size);
+		free(unpacked);
+		unpacked = NULL;
+		free(unpackedCfg);
+		unpackedCfg = NULL;
+		if (!ok) {
+			machine = MACHINE_INTV;
+			return false;
+		}
+		loaded = true;
+		readOptions();
+		giveDescriptors();
+		showOptions();
+		return true;
+	}
 	if (ok && looksLikeO2(data, size)) {
-		isO2 = true;
+		machine = MACHINE_O2;
 		ok = loadO2(game, data, size);
 		free(unpacked);
 		unpacked = NULL;
 		if (!ok) {
-			isO2 = false;
+			machine = MACHINE_INTV;
 			return false;
 		}
 		loaded = true;
@@ -1174,28 +1325,31 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 }
 
 void retro_unload_game(void) {
-	if (loaded && isO2) {
+	if (loaded && machine == MACHINE_O2) {
 		o2Unload(&o2);
-	} else if (loaded) {
+	} else if (loaded && machine == MACHINE_INTV) {
 		intvUnload(&intv);
 	}
 	loaded = false;
-	isO2 = false;
+	machine = MACHINE_INTV;
 }
 
 unsigned retro_get_region(void) {
-	return (isO2 ? o2.pal : intv.pal) ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
+	bool const pal = machine == MACHINE_O2 ? o2.pal : machine == MACHINE_INTV && intv.pal;
+	return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
 size_t retro_serialize_size(void) {
-	return !loaded ? 0 : isO2 ? o2StateSize(&o2) : intvStateSize(&intv);
+	return !loaded ? 0 : machine == MACHINE_AV ? avStateSize(&av) : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
 }
 
 bool retro_serialize(void* data, size_t size) {
 	if (!loaded || size < retro_serialize_size()) {
 		return false;
 	}
-	if (isO2) {
+	if (machine == MACHINE_AV) {
+		avSaveState(&av, data);
+	} else if (machine == MACHINE_O2) {
 		o2SaveState(&o2, data);
 	} else {
 		intvSave(&intv, data);
@@ -1207,7 +1361,15 @@ bool retro_unserialize(const void* data, size_t size) {
 	if (!loaded) {
 		return false;
 	}
-	if (isO2) {
+	if (machine == MACHINE_AV) {
+		if (!avLoadState(&av, data, size)) {
+			return false;
+		}
+		memcpy(avMemory, av.m.cpu.ram, 0x40);
+		memcpy(avMemory + 0x40, av.m.ram, 0x400);
+		return true;
+	}
+	if (machine == MACHINE_O2) {
 		if (!o2LoadState(&o2, data, size)) {
 			return false;
 		}
@@ -1235,7 +1397,10 @@ void* retro_get_memory_data(unsigned id) {
 	if (!loaded) {
 		return NULL;
 	}
-	if (isO2) {
+	if (machine == MACHINE_AV) {
+		return id == RETRO_MEMORY_SYSTEM_RAM ? avMemory : NULL;
+	}
+	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? o2Memory : NULL;
 	}
 	if (id == RETRO_MEMORY_SAVE_RAM) {
@@ -1249,7 +1414,10 @@ size_t retro_get_memory_size(unsigned id) {
 	if (!loaded) {
 		return 0;
 	}
-	if (isO2) {
+	if (machine == MACHINE_AV) {
+		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(avMemory) : 0;
+	}
+	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(o2Memory) : 0;
 	}
 	if (id == RETRO_MEMORY_SAVE_RAM) {
