@@ -64,6 +64,10 @@ Videopac G7000); more consoles of its time are to follow, one at a time.
     whose name says it's European only, or as Region says.
   - Cartridges up to 8K, switched in 2K banks by P10 and P11; and the board of two of Philips' games
     with a fixed program and its ROM read as data.
+  - The Voice, Magnavox's speech module, plugged in whenever MAME's `voice.zip` (or its two ROMs,
+    `sp0256b-019.bin` and `spr128-003.bin`) is in the system folder: its SP0256B speaks for the ten
+    games made for it, through the same chip as the Intellivoice's. The one game that speaks only
+    through it has its own speech ROM too, `spr128-004.bin` in MAME's `sidspell.zip`.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
@@ -172,7 +176,8 @@ the same picture and sound; its variables are listed at the top of `tests/corete
 `o2run <bios> <charset> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Odyssey²:
 `INPUT=<file>` holds lines "frame joy n bits" or "frame key n 1|0", `PAL=1` runs the Videopac,
 `SHOTS=n` writes a picture every n frames and `DUMP=<file>` the CPU's and the 8244's registers each
-frame (see the top of `tests/o2run.c`).
+frame, and `VOICE=`, `VOICE_ROM=` and `VOICE_EXTRA=` plug The Voice in (see the top of
+`tests/o2run.c`).
 
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
@@ -198,9 +203,9 @@ says which files the table knows.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
-- Odyssey²: no Voice (the speech module some games talk through, and one needs), no Chess Module (its
-  own processor and ROM), no Videopac+ (G7400) and its games, no 12K or 16K boards, and the PAL
-  console's character height and sound aren't checked against one.
+- Odyssey²: no Chess Module (its own processor and ROM), no Videopac+ (G7400) and its games, no 12K
+  or 16K boards, and the PAL console's character height and sound aren't checked against one. The
+  Voice's speech isn't checked against a real module, only against MAME's.
 
 ## Credits
 
@@ -221,7 +226,7 @@ For the Odyssey²: Intel's MCS-48 manuals (the 8048), Dan Boris's Odyssey 2 Tech
 registers, the console's wiring and timing) and Paul Robson's disassembly of its BIOS; read for how
 the 8244 behaves where those are silent, without code taken, **MAME 0.289's Odyssey² driver**
 (BSD-3-Clause: Peter Trauner, Wilbert Pol, hap; the 8244's drawing, collisions, beam, sound and PAL
-timing, its palette, and the boards), and its software list (CC0).
+timing, its palette, the boards and The Voice's wiring), and its software list (CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,

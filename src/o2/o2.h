@@ -5,6 +5,7 @@
 #define ARQCLSC_O2_H
 
 #include "mcs48.h"
+#include "sp0256.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -63,6 +64,19 @@ struct O2Vdc {
 	bool irq;
 };
 
+// The Voice, Magnavox's speech module in the cartridge slot: an SP0256B-019 whose ALD a MOVX write to
+// $80-$FF with P14 low loads (A0-A6 on its A1-A7, D5 low holding it reset) and whose LRQ is T0
+struct O2Voice {
+	struct Sp0256 chip;
+	// The last write held the chip reset
+	bool reset;
+	// The dot the chip has run to, how far into its next sample (in 1/add dots, below the region's
+	// threshold), and its last two samples
+	int32_t dot;
+	uint32_t phase;
+	int16_t last, now;
+};
+
 // What's saved: everything but the ROMs
 struct O2Machine {
 	struct Mcs48 cpu;
@@ -74,6 +88,7 @@ struct O2Machine {
 	// Dots since the frame began (line 0, dot 0), and the lines drawn so far in it
 	int32_t dot;
 	int16_t drawn;
+	struct O2Voice voice;
 };
 
 struct O2 {
@@ -88,6 +103,9 @@ struct O2 {
 	uint8_t* cart;
 	uint32_t cartSize, cartMask;
 	uint8_t board;
+	// The Voice's speech memory (64K: the SP0256B-019's own ROM at $1000, the module's at $4000, a
+	// game's own at $8000), NULL without The Voice
+	uint8_t* speech;
 	// The PAL console (8245) rather than the NTSC one: set before o2Reset
 	bool pal;
 	// Held: the keyboard's keys (a bit for each column, by row) and the joysticks' bits (O2_*), the one
@@ -118,6 +136,12 @@ uint32_t o2Color(int);
 // Takes the cartridge (copied), its board known by its CRC (MAME's list); false if it isn't a size it
 // can be
 bool o2Load(struct O2*, const uint8_t* cart, size_t size);
+// Plugs The Voice in (before o2Power): the SP0256B-019's 2K, the module's 16K speech ROM and a game's own
+// speech ROM (up to 16K; NULL for none). False if it can't be (the board of Videopac 31 and 40, whose
+// pins the module takes, or no memory).
+bool o2PlugVoice(struct O2*, const uint8_t* chip, const uint8_t* rom, const uint8_t* extra, size_t extraSize);
+// Whether a game (by its ROM) can't do without The Voice, and the CRC of its own speech ROM if it has one
+bool o2NeedsVoice(const uint8_t* cart, size_t size, uint32_t* extraCrc);
 void o2Unload(struct O2*);
 // Power on (RAM and registers cleared) and the console's reset button (the 8048 alone)
 void o2Power(struct O2*);

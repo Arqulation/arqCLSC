@@ -996,6 +996,23 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 	if (!o2Load(&o2, data, size)) {
 		return false;
 	}
+	// The Voice, plugged in when its ROMs are in the system folder (MAME's voice.zip, or the two loose),
+	// with a game's own speech ROM if it has one (in MAME's zip of the game, or loose)
+	uint32_t extraCrc = 0;
+	bool const needsVoice = o2NeedsVoice(data, size, &extraCrc);
+	uint8_t* const chip = biosIn("voice.zip", "sp0256b-019.bin", "sp0256b-019.bin", "sp0256b-019.bin", 0x800);
+	uint8_t* const speech = chip ? biosIn("voice.zip", "spr128-003.bin", "spr128-003.bin", "spr128-003.bin", 0x4000) : NULL;
+	uint8_t* const extra = speech && extraCrc == 0xE79DFB75 ?
+		biosIn("sidspell.zip", "spr128-004.bin", "spr128-004.bin", "spr128-004.bin", 0x4000) : NULL;
+	bool const plugged = chip && speech && (!extraCrc || extra) && o2PlugVoice(&o2, chip, speech, extra, 0x4000);
+	free(chip);
+	free(speech);
+	free(extra);
+	if (needsVoice && !plugged) {
+		struct retro_message message = { "arqCLSC: this game speaks only through The Voice: MAME's voice.zip in the system "
+			"folder, and its own speech ROM, spr128-004.bin from MAME's sidspell.zip", 480 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+	}
 	o2Power(&o2);
 	giveColors(o2Color);
 	return true;

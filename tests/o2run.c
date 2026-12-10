@@ -10,7 +10,8 @@
 // first; value the O2_* bits in hex) or "key" (n an O2_KEY_*, value 1 held or 0). PAL=1 runs the
 // Videopac (8245). DUMP names a file to get a line a frame: the frame's number, the 8048's PC, A, PSW and
 // P1, its 64 bytes of RAM, then the 8244's 256 registers. SHOTS=n keeps every nth frame's picture too, as
-// picture.ppm.<frame>.
+// picture.ppm.<frame>. VOICE and VOICE_ROM plug The Voice in (its SP0256B-019's 2K and its 16K speech
+// ROM, sp0256b-019.bin and spr128-003.bin in MAME's voice.zip); VOICE_EXTRA adds a game's own speech ROM.
 #include "o2/o2.h"
 
 #include <stdio.h>
@@ -84,6 +85,18 @@ int main(int argc, char** argv) {
 	if (!loaded) {
 		fprintf(stderr, "can't load the game\n");
 		return 1;
+	}
+	// The Voice: VOICE names the SP0256B-019's 2K, VOICE_ROM the module's 16K, VOICE_EXTRA a game's own
+	if (getenv("VOICE") && getenv("VOICE_ROM")) {
+		size_t chipSize = 0, romSize = 0, extraSize = 0;
+		uint8_t* const chip = readFile(getenv("VOICE"), &chipSize);
+		uint8_t* const rom = readFile(getenv("VOICE_ROM"), &romSize);
+		uint8_t* const extra = getenv("VOICE_EXTRA") ? readFile(getenv("VOICE_EXTRA"), &extraSize) : NULL;
+		bool const plugged = chip && chipSize == 0x800 && rom && romSize == 0x4000 && o2PlugVoice(&o2, chip, rom, extra, extraSize);
+		fprintf(stderr, "the voice: %s\n", plugged ? "plugged in" : "not plugged in");
+		free(chip);
+		free(rom);
+		free(extra);
 	}
 	fprintf(stderr, "cart: %zu bytes%s\n", gameSize, o2.pal ? " pal" : "");
 	o2Power(&o2);

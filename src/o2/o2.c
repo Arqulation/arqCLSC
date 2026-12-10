@@ -322,6 +322,64 @@ static void catchUp(struct O2* o) {
 	}
 }
 
+// --- The Voice ---
+
+// The SP0256B-019 and the speech ROMs beside it
+#define SP0256_NAME(x) o2Voice##x
+#define SP0256_BUS const struct O2
+#define SP0256_ROM(o, a) ((o)->speech[(a) & 0xFFFF])
+#include "sp0256.inc"
+
+// The chip's samples come every 312 cycles of its 3.12 MHz crystal (10,000 a second): one each time
+// the dots, counted add apiece, reach the threshold (the dot clock times 10,000, both times 5 for PAL's)
+static inline void voiceRate(const struct O2* o, uint32_t* add, uint32_t* threshold) {
+	*add = o->pal ? 50000u : 10000u;
+	*threshold = o->pal ? 35468952u : 7159090u;
+}
+
+// Runs the chip up to a dot of the frame
+static void voiceRun(struct O2* o, int32_t dot) {
+	struct O2Voice* const v = &o->m.voice;
+	if (dot <= v->dot) {
+		return;
+	}
+	uint32_t add, threshold;
+	voiceRate(o, &add, &threshold);
+	uint64_t phase = v->phase + (uint64_t) (dot - v->dot) * add;
+	v->dot = dot;
+	while (phase >= threshold) {
+		phase -= threshold;
+		int16_t sample = 0;
+		o2VoiceRun(o, &v->chip, &sample, 1);
+		v->last = v->now;
+		v->now = sample;
+	}
+	v->phase = (uint32_t) phase;
+}
+
+// T0: the chip's LRQ (high while an address it was given waits), low without The Voice
+static int voiceT0(struct O2* o) {
+	if (!o->speech) {
+		return 0;
+	}
+	voiceRun(o, o->m.dot);
+	return o2VoiceLrq(&o->m.voice.chip);
+}
+
+// A MOVX write (P16 low) to $80-$FF with P14 low: D5 low holds the chip reset; high, it loads A0-A6 as
+// an address on its A1-A7 (A8 low), unless the write before held it reset
+static void voiceWrite(struct O2* o, unsigned a, uint8_t value) {
+	struct O2Voice* const v = &o->m.voice;
+	voiceRun(o, o->m.dot);
+	bool const reset = !(value & 0x20);
+	if (reset) {
+		o2VoiceReset(&v->chip);
+	} else if (!v->reset) {
+		o2VoiceAld(&v->chip, (uint8_t) (a & 0x7F));
+	}
+	v->reset = reset;
+}
+
 // --- Sound ---
 
 // At each line's HBLANK: a sample of the line gone, then every 4th line (16th, for the slower of the two
@@ -332,8 +390,18 @@ static void soundLine(struct O2* o) {
 	struct O2Vdc* const v = &o->m.vdc;
 	uint8_t const control = v->reg[SOUND];
 	if (o->soundFrames < O2_SOUND_MAX) {
-		int16_t const sample = (int16_t) ((v->soundBit && (control & 0x80)) ? (control & 15) * 1024 : 0);
-		o->sound[o->soundFrames * 2] = o->sound[o->soundFrames * 2 + 1] = sample;
+		int32_t sample = (v->soundBit && (control & 0x80)) ? (control & 15) * 1024 : 0;
+		// The Voice's speech, between its last two samples, at half its full swing
+		if (o->speech) {
+			struct O2Voice* const voice = &o->m.voice;
+			voiceRun(o, o->m.dot);
+			uint32_t add, threshold;
+			voiceRate(o, &add, &threshold);
+			int32_t const speech = voice->last + (int32_t) ((int64_t) (voice->now - voice->last) * voice->phase / threshold);
+			sample += speech / 2;
+			sample = sample > 32767 ? 32767 : sample < -32768 ? -32768 : sample;
+		}
+		o->sound[o->soundFrames * 2] = o->sound[o->soundFrames * 2 + 1] = (int16_t) sample;
 		o->soundFrames++;
 	}
 	v->soundLines++;
@@ -501,6 +569,9 @@ static void externalWrite(struct O2* o, unsigned a, uint8_t value) {
 	if (!(p1 & 0x40) && !(p1 & 0x10) && a < 0x80) {
 		o->m.ram[a] = value;
 	}
+	if (o->speech && !(p1 & 0x40) && !(p1 & 0x10) && (a & 0x80)) {
+		voiceWrite(o, a, value);
+	}
 	if (!(p1 & 0x08)) {
 		vdcWrite(o, a, value);
 	}
@@ -548,7 +619,7 @@ static void portOut(struct O2* o, unsigned port, uint8_t value) {
 #define MCS48_XWR(m, a, v) externalWrite(m, a, v)
 #define MCS48_IN(m, p) portIn(m, p)
 #define MCS48_OUT(m, p, v) portOut(m, p, v)
-#define MCS48_T0(m) 0
+#define MCS48_T0(m) voiceT0(m)
 #define MCS48_T1(m) blanking(m)
 #define MCS48_INT(m) (!(m)->m.vdc.irq)
 #define MCS48_EXPANDER(m, op, p, v) ((void) (op), (void) (p), (void) (v), 0x0F)
@@ -588,17 +659,50 @@ void o2Unload(struct O2* o) {
 	free(o->cart);
 	o->cart = NULL;
 	o->cartSize = 0;
+	free(o->speech);
+	o->speech = NULL;
+}
+
+bool o2PlugVoice(struct O2* o, const uint8_t* chip, const uint8_t* rom, const uint8_t* extra, size_t extraSize) {
+	if (o->board == O2_BOARD_DATA) {
+		return false;
+	}
+	free(o->speech);
+	o->speech = calloc(0x10000, 1);
+	if (!o->speech) {
+		return false;
+	}
+	memcpy(o->speech + 0x1000, chip, 0x800);
+	memcpy(o->speech + 0x4000, rom, 0x4000);
+	if (extra) {
+		memcpy(o->speech + 0x8000, extra, extraSize < 0x4000 ? extraSize : 0x4000);
+	}
+	return true;
+}
+
+bool o2NeedsVoice(const uint8_t* cart, size_t size, uint32_t* extraCrc) {
+	// The one game that talks only through The Voice, with its own speech ROM beside its program
+	*extraCrc = 0;
+	if (size == 0x1000 && crc32(0, cart, 0x1000) == 0x1B9F2F16) {
+		*extraCrc = 0xE79DFB75;
+		return true;
+	}
+	return false;
 }
 
 void o2Power(struct O2* o) {
 	memset(&o->m, 0, sizeof(o->m));
 	o2CpuReset(&o->m.cpu);
 	o->m.p1 = o->m.cpu.p1;
+	o2VoiceReset(&o->m.voice.chip);
 }
 
+// The reset button: the 8048 and The Voice's chip start again
 void o2Reset(struct O2* o) {
 	o2CpuReset(&o->m.cpu);
 	o->m.p1 = o->m.cpu.p1;
+	o2VoiceReset(&o->m.voice.chip);
+	o->m.voice.reset = false;
 }
 
 void o2RunFrame(struct O2* o) {
@@ -626,12 +730,16 @@ void o2RunFrame(struct O2* o) {
 	while (m->dot < frame) {
 		m->dot += o2CpuStep(o, &m->cpu) * t->cycleDots;
 	}
+	if (o->speech) {
+		voiceRun(o, frame);
+	}
 	m->dot -= frame;
+	m->voice.dot -= frame;
 }
 
 // --- States ---
 
-static const char stateMagic[8] = { 'A', 'R', 'Q', 'O', '2', 'S', 'T', '1' };
+static const char stateMagic[8] = { 'A', 'R', 'Q', 'O', '2', 'S', 'T', '2' };
 
 size_t o2StateSize(const struct O2* o) {
 	(void) o;
@@ -649,10 +757,17 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 	}
 	memcpy(&o->m, in + sizeof(stateMagic), sizeof(o->m));
 	o2CpuLoaded(&o->m.cpu);
+	o2VoiceLoaded(&o->m.voice.chip);
 	int32_t const frame = o2FrameDots(o);
 	if (o->m.dot < 0 || o->m.dot >= frame) {
 		o->m.dot = 0;
 	}
+	uint32_t add, threshold;
+	voiceRate(o, &add, &threshold);
+	if (o->m.voice.dot > o->m.dot || o->m.voice.dot < -frame) {
+		o->m.voice.dot = o->m.dot;
+	}
+	o->m.voice.phase %= threshold;
 	return true;
 }
 
