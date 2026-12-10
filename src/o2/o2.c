@@ -269,6 +269,308 @@ static void drawSprites(struct O2* o, int line, uint8_t* row) {
 	}
 }
 
+// --- The Videopac+'s EF9340 and EF9341 ---
+
+// Where in the RAMs a row and column are: rows 0-23 and the service row (31), columns 0-39; columns 32-39
+// of rows 0-23, and rows 24-31, fill the gaps between
+static unsigned plusAddress(unsigned x, unsigned y) {
+	if ((y & 0x18) == 0x18) {
+		return 0x318 | (x & 0x38) << 2 | (x & 7);
+	}
+	if (x & 0x20) {
+		return 0x300 | (y & 7) << 5 | (y & 0x18) | (x & 7);
+	}
+	return ((y & 0x1F) << 5 | (x & 0x1F)) & 0x3FF;
+}
+
+// The cursor to the next column, and to the next row's first after column 39 (and the gaps' 47, 55, 63),
+// row 23 followed by row 0
+static void plusNext(struct O2Plus* p) {
+	p->x++;
+	if (p->x == 40 || p->x == 48 || p->x == 56 || p->x == 64) {
+		p->x = 0;
+		p->y = (p->y + 1) & 0x1F;
+		if (p->y == 24) {
+			p->y = 0;
+		}
+	}
+}
+
+// An extended character's row: the Videopac+ wires the RAM's address from the character's attributes'
+// bit 7, its code's low 7 bits and the row (0-9) so that each 2K holds 10 rows of 128 characters, odd and
+// even rows apart
+static unsigned plusExtended(uint8_t a, uint8_t b, unsigned row) {
+	unsigned const code = (a & 0x80) | (b & 0x7F);
+	unsigned address = (code & 0x1F) | (row & 1) << 9 | (code & 0x80) << 3;
+	if (row & 8) {
+		address |= code & 0x60;
+	} else {
+		address |= (row & 6) << 4 | (code & 0x60) << 2;
+	}
+	return address;
+}
+
+// The EF9341's two registers by its pins: C/T (1 for the command register pair) and B/A (1 for TB); a
+// write to TB starts what it asks for: a command, or a transfer to or from the RAMs by the mode
+static void plusWrite(struct O2* o, unsigned command, unsigned b, uint8_t value) {
+	struct O2Plus* const p = &o->m.plus;
+	if (!b) {
+		p->ta = value;
+		return;
+	}
+	p->tb = value;
+	if (command) {
+		switch (value & 0xE0) {
+		case 0x00: // Begin row: column 0 of TA's row
+			p->x = 0;
+			p->y = p->ta & 0x1F;
+			break;
+		case 0x20: // Load Y
+			p->y = p->ta & 0x1F;
+			break;
+		case 0x40: // Load X
+			p->x = p->ta & 0x3F;
+			break;
+		case 0x60: // Next column
+			plusNext(p);
+			break;
+		case 0x80: // Load M
+			p->mode = p->ta;
+			break;
+		case 0xA0: // Load R
+			p->r = p->ta;
+			break;
+		case 0xC0: // Load Y0
+			p->y0 = p->ta & 0x3F;
+			break;
+		}
+		return;
+	}
+	unsigned const at = plusAddress(p->x, p->y);
+	switch (p->mode & 0xE0) {
+	case 0x00: // Write, then the next column
+	case 0x40: // Write, staying
+		p->a[at] = p->ta;
+		p->b[at] = p->tb;
+		if (!(p->mode & 0x40)) {
+			plusNext(p);
+		}
+		break;
+	case 0x80: { // Write a row (the mode's low 4 bits) of the extended character there
+		unsigned const row = p->mode & 0x0F;
+		if (p->b[at] >= 0xA0) {
+			p->extended[plusExtended(p->a[at], p->b[at], row)] = p->ta;
+		}
+		p->mode = (uint8_t) ((p->mode & 0xF0) | (row + 1) % 10);
+		break;
+	}
+	}
+}
+
+// Reads: TA, TB, the status (bit 7 busy, never here: each transfer is done at once) and 0; a read of TB
+// gives it and then starts a read from the RAMs by the mode, into TA and TB
+static uint8_t plusRead(struct O2* o, unsigned command, unsigned b) {
+	struct O2Plus* const p = &o->m.plus;
+	if (command) {
+		return 0;
+	}
+	if (!b) {
+		return p->ta;
+	}
+	uint8_t const value = p->tb;
+	unsigned const at = plusAddress(p->x, p->y);
+	switch (p->mode & 0xE0) {
+	case 0x20: // Read, then the next column
+	case 0x60: // Read, staying
+		p->ta = p->a[at];
+		p->tb = p->b[at];
+		if (!(p->mode & 0x40)) {
+			plusNext(p);
+		}
+		break;
+	case 0xA0: { // Read a row (the mode's low 4 bits) of the character there, extended or built in
+		unsigned const row = p->mode & 0x0F;
+		uint8_t const ca = p->a[at], cb = p->b[at];
+		p->ta = p->tb = 0xFF;
+		if (cb >= 0xA0) {
+			p->ta = p->extended[plusExtended(ca, cb, row)];
+		} else if (cb < 0x80 && row < 10) {
+			p->ta = o->plusCharset[((ca & 0x80) | (cb & 0x7F)) * 10 + row];
+		}
+		p->mode = (uint8_t) ((p->mode & 0xF0) | (row + 1) % 10);
+		break;
+	}
+	}
+	return value;
+}
+
+// The EF9340's line (0 the service row's first) into out (320 dots: colour 0-7, plus 8 where it isn't
+// boxed off): the service row, then 24 rows of 10 lines (20 when Y0's bit 5 zooms them) from Y0's row,
+// each character 8 dots wide. Attributes run serially along a row: a delimiter (an alphanumeric code
+// $80-$9F) sets the background and whether what follows is concealed, boxed or underlined.
+static void plusLine(struct O2* o, int line, uint8_t* out) {
+	struct O2Plus* const p = &o->m.plus;
+	int const zoom = (p->y0 & 0x20) && line >= 10 ? 2 : 1;
+	int const slice = zoom == 2 ? (line - 10) % 20 / 2 : line % 10;
+	bool doubleHeight = false;
+	if (line == 0) {
+		p->lowerHalf = false;
+	}
+	memset(out, 0, 320);
+	if ((p->r & 0x01) && line < ((p->r & 0x40) ? 250 : 210)) {
+		int row;
+		if (line < 10) {
+			if (!(p->r & 0x08)) {
+				memset(out, 8, 320);
+				return;
+			}
+			row = 31;
+		} else {
+			row = ((p->y0 & 0x1F) + (line - 10) / (10 * zoom)) % 24;
+		}
+		bool conceal = false, box = (p->r & 0x02) != 0, underline = false, secondHalf = false;
+		uint8_t fg = 0, bg = 0;
+		unsigned bits = 0;
+		for (int x = 0; x < 40; x++) {
+			int s = slice;
+			unsigned const at = plusAddress((unsigned) x, (unsigned) row);
+			uint8_t const a = p->a[at], b = p->b[at];
+			bool const delimiter = (b & 0xE0) == 0x80;
+			bool blink = (p->r & 0x80) && p->blink;
+			bool const cursor = (p->r & 0x10) && x == p->x && row == p->y;
+			bool invert = cursor && !blink, doubleWidth = false;
+			if (a & 0x80) {
+				// A mosaic, or an extended character, with its own colours (a code $80-$9F is illegal)
+				if (!delimiter) {
+					fg = a & 7;
+					bg = a >> 4 & 7;
+					bits = (b & 0x80) ? p->extended[plusExtended(a, b, (unsigned) s)] : o->plusCharset[(b | 0x80) * 10 + s];
+				} else {
+					bits = 0xFF;
+				}
+			} else if (!delimiter) {
+				// A character: its colour, double height (bit 4: the upper half of its rows on the first
+				// row, the lower on the next), double width (bit 5), inverted (bit 6)
+				if (a & 0x10) {
+					doubleHeight = true;
+					if (p->lowerHalf) {
+						s += 10;
+					}
+					if (s > 0) {
+						s = (s - 1) / 2;
+					}
+				}
+				fg = a & 7;
+				unsigned c;
+				if (s == 9 && underline) {
+					c = 0xFF;
+				} else if (b & 0x80) {
+					c = p->extended[plusExtended(a, b, (unsigned) s)];
+				} else {
+					c = o->plusCharset[(b & 0x7F) * 10 + s];
+				}
+				doubleWidth = (a & 0x20) != 0;
+				if (!doubleWidth) {
+					bits = c;
+				} else if (!secondHalf) {
+					// Each dot twice: the first 8 now, the rest in the next column
+					bits = 0;
+					for (int i = 0; i < 8; i++) {
+						bits |= (c >> i & 1) * 3u << (i * 2);
+					}
+				}
+				if (a & 0x40) {
+					invert = !invert;
+					blink = (p->r & 0x80) && !p->blink;
+				}
+			} else {
+				// A delimiter: a space in its colours
+				fg = a & 7;
+				bg = a >> 4 & 7;
+				bits = 0xFF;
+			}
+			if (blink && !cursor && !delimiter && !(a & 0x08)) {
+				bits &= ~0xFFu;
+			}
+			if (invert) {
+				bits ^= 0xFF;
+			}
+			secondHalf = doubleWidth && !secondHalf;
+			// A delimiter that starts or ends a boxing zone has its second half on the zone's new side
+			bool const realDelimiter = delimiter && !(a & 0x80);
+			bool const boxAfter = realDelimiter ? !(b & 0x02) && (p->r & 0x02) : box;
+			for (int i = 0; i < 8; i++) {
+				bool const boxed = i < 4 ? box : boxAfter;
+				uint8_t const colour = (conceal || boxed) ? 0 : (bits & 1) ? fg : bg;
+				out[x * 8 + i] = (uint8_t) (colour | (boxed ? 0 : 8));
+				bits >>= 1;
+			}
+			if (realDelimiter) {
+				conceal = (b & 0x01) && (p->r & 0x04);
+				box = boxAfter;
+				underline = (b & 0x04) != 0;
+			}
+		}
+	}
+	// After a row's last line, whether the next row is the lower half of the double-height characters
+	if (line >= 10 && (line & 1) && slice == 9) {
+		p->lowerHalf = doubleHeight && !p->lowerHalf;
+	}
+}
+
+// The blink: its phase turns every 32 frames (25 with R's bit 6)
+static void plusFrame(struct O2Plus* p) {
+	p->blinkCount = (uint8_t) ((p->blinkCount + 1) & 0x1F);
+	if ((p->r & 0x40) && p->blinkCount == 24) {
+		p->blinkCount = 0;
+	}
+	if (!p->blinkCount) {
+		p->blink = !p->blink;
+	}
+}
+
+// The 8245's line mixed with the EF9340's, which starts 5 lines down and 15 dots in. The EF9340's
+// colour picks, by the 8243's ports 4 and 5, whether CX is high (an object the 8245 collides with); the
+// 8245's colour picks, by ports 6 and 7, whether it shows in front, unless the B pin keeps it to where
+// the EF9340 shows a character (not boxed off). The EF9340's colours are bright where CX is low.
+static void plusMix(struct O2* o, int line, uint8_t* row, bool lum) {
+	struct O2Vdc* const v = &o->m.vdc;
+	struct O2Plus* const p = &o->m.plus;
+	uint8_t plus[O2_WIDTH];
+	memset(plus, 0, sizeof(plus));
+	if (line >= 5) {
+		plusLine(o, line - 5, plus + 15);
+	}
+	uint8_t const asked = v->reg[COLLISION];
+	for (int x = 0; x < O2_WIDTH; x++) {
+		uint8_t const e = plus[x] & 7;
+		bool const shown = (plus[x] & 8) || !o->bPin;
+		bool const cx = !(p->mixPlus >> e & 1);
+		if (cx) {
+			uint8_t const there = (uint8_t) o->lineObjects[x];
+			if (there) {
+				if (v->reg[CONTROL] & 0x10) {
+					v->status |= 0x40;
+					v->irq = true;
+				}
+				if (there & asked) {
+					v->collisions |= 0x40;
+				}
+			}
+			if (asked & 0x40) {
+				v->collisions |= there;
+			}
+		}
+		if (shown && (p->mix8245 >> (row[x] & 7) & 1)) {
+			row[x] = (uint8_t) (row[x] | (lum ? 8 : 0));
+		} else {
+			row[x] = (uint8_t) (e | (cx ? 8 : 0));
+		}
+	}
+}
+
+// --- A line ---
+
 static void drawLine(struct O2* o, int line) {
 	struct O2Vdc* const v = &o->m.vdc;
 	const uint8_t* const r = v->reg;
@@ -305,8 +607,10 @@ static void drawLine(struct O2* o, int line) {
 			v->collisions |= (uint8_t) (left & 0x30);
 		}
 	}
-	// P17 low brightens every colour
-	if (!(o->m.p1 & 0x80)) {
+	// P17 low brightens every colour (the 8245's, on the Videopac+)
+	if (o->plus) {
+		plusMix(o, line, row, !(o->m.p1 & 0x80));
+	} else if (!(o->m.p1 & 0x80)) {
 		for (int x = 0; x < O2_WIDTH; x++) {
 			row[x] |= 8;
 		}
@@ -568,6 +872,16 @@ static uint8_t externalRead(struct O2* o, unsigned a) {
 	if (o->board == O2_BOARD_DATA && (p1 & 0x02)) {
 		value &= o->cart[((unsigned) o->m.cpu.p2 << 8 | a) & 0xFFF];
 	}
+	// The Videopac+'s EF9341, with P15 low: A2 its R/W pin (so a read with A2 low writes it what the
+	// bus holds), A1 C/T, A0 B/A
+	if (o->plus && !(p1 & 0x20)) {
+		catchUp(o);
+		if (a & 4) {
+			value &= plusRead(o, a & 2, a & 1);
+		} else {
+			plusWrite(o, a & 2, a & 1, value);
+		}
+	}
 	return value;
 }
 
@@ -581,6 +895,14 @@ static void externalWrite(struct O2* o, unsigned a, uint8_t value) {
 	}
 	if (o->board == O2_BOARD_LATCH && !(p1 & 0x40) && !(p1 & 0x10) && (a & 0x80)) {
 		o->m.latch = value;
+	}
+	if (o->plus && !(p1 & 0x20)) {
+		catchUp(o);
+		if (a & 4) {
+			(void) plusRead(o, a & 2, a & 1);
+		} else {
+			plusWrite(o, a & 2, a & 1, value);
+		}
 	}
 	if (!(p1 & 0x08)) {
 		vdcWrite(o, a, value);
@@ -622,6 +944,26 @@ static void portOut(struct O2* o, unsigned port, uint8_t value) {
 	}
 }
 
+// The Videopac+'s 8243: ports 4 and 5 the EF9340's colours that put CX high, 6 and 7 the 8245's that
+// show in front (each port a nibble, 4 and 6 the high ones); a read gives what the port's latch holds.
+// Without it, the expander's lines read high.
+static uint8_t expander(struct O2* o, unsigned op, unsigned port, uint8_t value) {
+	if (!o->plus) {
+		return 0x0F;
+	}
+	struct O2Plus* const p = &o->m.plus;
+	uint8_t* const mix = port < 6 ? &p->mixPlus : &p->mix8245;
+	unsigned const shift = (port & 1) ? 0 : 4;
+	uint8_t nibble = (uint8_t) (*mix >> shift & 0x0F);
+	if (op == 0) {
+		return nibble;
+	}
+	nibble = op == 1 ? value : op == 2 ? (uint8_t) (nibble | value) : (uint8_t) (nibble & value);
+	catchUp(o);
+	*mix = (uint8_t) ((*mix & ~(0x0F << shift)) | (nibble & 0x0F) << shift);
+	return 0x0F;
+}
+
 #define MCS48_NAME(x) o2Cpu##x
 #define MCS48_BUS struct O2
 #define MCS48_ROM(m, a) programRead(m, a)
@@ -632,7 +974,7 @@ static void portOut(struct O2* o, unsigned port, uint8_t value) {
 #define MCS48_T0(m) voiceT0(m)
 #define MCS48_T1(m) blanking(m)
 #define MCS48_INT(m) (!(m)->m.vdc.irq)
-#define MCS48_EXPANDER(m, op, p, v) ((void) (op), (void) (p), (void) (v), 0x0F)
+#define MCS48_EXPANDER(m, op, p, v) expander(m, op, p, v)
 #define MCS48_RAM_MASK 0x3F
 #include "mcs48.inc"
 
@@ -696,6 +1038,7 @@ void o2Unload(struct O2* o) {
 	o->cartSize = 0;
 	free(o->speech);
 	o->speech = NULL;
+	o->plus = o->bPin = false;
 }
 
 bool o2PlugVoice(struct O2* o, const uint8_t* chip, const uint8_t* rom, const uint8_t* extra, size_t extraSize) {
@@ -725,11 +1068,40 @@ bool o2NeedsVoice(const uint8_t* cart, size_t size, uint32_t* extraCrc) {
 	return false;
 }
 
+bool o2ForPlus(const uint8_t* cart, size_t size) {
+	// The ROMs MAME's software list (0.289) sets the B pin for
+	static const uint32_t bPin[] = {
+		0x02743352, 0x06861A9C, 0x0D2D721D, 0x0E039F31, 0x105231F8, 0x1931F5C5, 0x1C750349,
+		0x20E2F7BE, 0x2391C2FB, 0x26B0FF5B, 0x2FCE9245, 0x3026E732, 0x3150A9BF, 0x38269D8B,
+		0x3C949A57, 0x4CEC1404, 0x4E2CC6D3, 0x50AF9D45, 0x5987097E, 0x68560DC7, 0x6FABCB7E,
+		0x764894A1, 0x7C989567, 0x8E824B98, 0x9585D511, 0x9BC04EBB, 0x9D2C45DC, 0x9D72D4E9,
+		0x9E42E766, 0xA75C42F8, 0xA8DBED92, 0xAC5C74E6, 0xB2F0F0B4, 0xB2FFB353, 0xB4735E6B,
+		0xB5FB1416, 0xB72B1494, 0xB932D584, 0xBE11157C, 0xC4134DF8, 0xCFCA6F39, 0xD94D4109,
+		0xDEE70B33, 0xE5D2CF23, 0xE5FB4260, 0xE8E985D4, 0xEE3EE642,
+	};
+	uLong const crc = crc32(0, cart, (uInt) size);
+	for (size_t i = 0; i < sizeof(bPin) / sizeof(*bPin); i++) {
+		if (crc == bPin[i]) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void o2PlugPlus(struct O2* o, const uint8_t* charset, bool bPin) {
+	memcpy(o->plusCharset, charset, sizeof(o->plusCharset));
+	o->plus = true;
+	o->bPin = bPin;
+	o->pal = true;
+}
+
 void o2Power(struct O2* o) {
 	memset(&o->m, 0, sizeof(o->m));
 	o2CpuReset(&o->m.cpu);
 	o->m.p1 = o->m.cpu.p1;
 	o2VoiceReset(&o->m.voice.chip);
+	// The 8243's ports start high
+	o->m.plus.mixPlus = o->m.plus.mix8245 = 0xFF;
 }
 
 // The reset button: the 8048 and The Voice's chip start again
@@ -747,6 +1119,9 @@ void o2RunFrame(struct O2* o) {
 	int32_t const vblank = t->vblankStart * t->lineDots + t->hblankStart - 1;
 	o->soundFrames = 0;
 	m->drawn = 0;
+	if (o->plus) {
+		plusFrame(&m->plus);
+	}
 	for (int line = 0; line < t->lines; line++) {
 		int32_t const hblank = line * t->lineDots + t->hblankStart;
 		if (line == t->vblankStart) {
@@ -815,6 +1190,14 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 //   player 1 differs from game to game; that one is read by 77 of the 132 games No-Intro lists, the
 //   other alone by 12.
 // - Boris has the 74148 give the column; it gives it inverted (as MAME has it), the BIOS reading it so.
+// - The EF9340 and EF9341 follow Thomson-EFCIS's data sheet (Advance Information, 1981) and application
+//   note NA-006A; MAME's ef9340_1.cpp for what they leave out, and the Videopac+'s wiring (the 8243's
+//   ports, the colour mixing, the extended RAM's address) from MAME's odyssey2.cpp alone. Where they
+//   differ: the data sheet has a delimiter at a boxing zone's border show half of itself and underline
+//   every alphanumeric character, extended ones too; MAME shows all or none of it and underlines only
+//   the built-in ones: as the data sheet. It has the blink at "0.5 Hz"; MAME turns its phase every 25
+//   frames at 50 Hz (a 1 Hz cycle): as MAME, the figure being unclear. A transfer is done at once
+//   (MAME too), so busy never reads set.
 // - The board of Videopac 31 and 40 (O2_BOARD_DATA) is known only from MAME's 4in1.cpp: no document
 //   or other source has it. So are the 16K board (rally.cpp), with how the 12K dumps sit on it (MAME's
 //   software list loads them at $0000 and again at $1000), and the 12K homebrew's (ktaa.cpp).

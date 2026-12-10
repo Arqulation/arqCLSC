@@ -12,6 +12,7 @@
 // P1, its 64 bytes of RAM, then the 8244's 256 registers. SHOTS=n keeps every nth frame's picture too, as
 // picture.ppm.<frame>. VOICE and VOICE_ROM plug The Voice in (its SP0256B-019's 2K and its 16K speech
 // ROM, sp0256b-019.bin and spr128-003.bin in MAME's voice.zip); VOICE_EXTRA adds a game's own speech ROM.
+// PLUS runs the Videopac+ (bios its g7400.bin), naming the EF9340/41's character set.
 #include "o2/o2.h"
 
 #include <stdio.h>
@@ -81,6 +82,19 @@ int main(int argc, char** argv) {
 	free(charset);
 	o2.pal = getenv("PAL") && getenv("PAL")[0] && strcmp(getenv("PAL"), "0");
 	bool const loaded = o2Load(&o2, game, gameSize);
+	// The Videopac+: PLUS names the EF9340/41's character set (charset_ef9340_1.rom in MAME's
+	// ef9340_1.zip), bios being its BIOS; the B pin is set for the games MAME's list sets it for
+	if (loaded && getenv("PLUS")) {
+		size_t plusSize = 0;
+		uint8_t* const plusCharset = readFile(getenv("PLUS"), &plusSize);
+		if (!plusCharset || plusSize != 0xA00) {
+			fprintf(stderr, "can't read the EF9340/41's character set\n");
+			return 1;
+		}
+		o2PlugPlus(&o2, plusCharset, o2ForPlus(game, gameSize));
+		fprintf(stderr, "videopac+%s\n", o2.bPin ? ", B pin" : "");
+		free(plusCharset);
+	}
 	free(game);
 	if (!loaded) {
 		fprintf(stderr, "can't load the game\n");

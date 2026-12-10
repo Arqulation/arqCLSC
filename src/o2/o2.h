@@ -14,7 +14,9 @@
 // The Magnavox Odyssey² (Philips Videopac G7000): Intel's 8048 running the BIOS in its own 1K of ROM and
 // the cartridge, 128 bytes of RAM beside it, and Intel's 8244 drawing the picture (its grid, 12 characters
 // and 4 quads of them from its own character set, and 4 sprites) and making the sound; the European
-// Videopac's 8245 is its PAL twin.
+// Videopac's 8245 is its PAL twin. The Videopac+ (G7400) adds Thomson's EF9340 and EF9341, a teletext
+// display of 40 characters by 24 rows (and a service row) behind or in front of the 8245's picture, and
+// an Intel 8243 whose ports pick which colours of each show.
 //
 // Time is counted in dots, the 8244's pixel clock (its clock times 2: the NTSC console's 7.159 MHz
 // crystal, the PAL one's 17.734 MHz over 5 times 2): 455 a line, 263 lines a frame (the 8245, 456 and
@@ -35,7 +37,8 @@ enum { O2_SOUND_MAX = 320 };
 // the button
 enum { O2_UP = 1, O2_RIGHT = 2, O2_DOWN = 4, O2_LEFT = 8, O2_FIRE = 16 };
 
-// The keyboard's keys: row (0-5, P20-P22 pulling one low) times 8 plus column (0-7, the 74148's input)
+// The keyboard's keys: row (0-5, P20-P22 pulling one low; 6 and 7 too on the Videopac+'s larger keyboard)
+// times 8 plus column (0-7, the 74148's input)
 enum {
 	O2_KEY_0 = 0, O2_KEY_1, O2_KEY_2, O2_KEY_3, O2_KEY_4, O2_KEY_5, O2_KEY_6, O2_KEY_7,
 	O2_KEY_8 = 8, O2_KEY_9, O2_KEY_SPACE = 12, O2_KEY_QUESTION, O2_KEY_L, O2_KEY_P,
@@ -44,7 +47,10 @@ enum {
 	O2_KEY_A = 32, O2_KEY_Z, O2_KEY_X, O2_KEY_C, O2_KEY_V, O2_KEY_B, O2_KEY_M, O2_KEY_PERIOD,
 	O2_KEY_MINUS = 40, O2_KEY_TIMES, O2_KEY_DIVIDE, O2_KEY_EQUALS, O2_KEY_YES, O2_KEY_NO, O2_KEY_CLEAR,
 	O2_KEY_ENTER,
-	O2_KEYS = 48,
+	O2_KEY_RETURN = 48, O2_KEY_LOCK, O2_KEY_COLON, O2_KEY_BAR, O2_KEY_BRACKET, O2_KEY_UMLAUT, O2_KEY_COMMA,
+	O2_KEY_LESS,
+	O2_KEY_SHIFT = 56, O2_KEY_BREAK, O2_KEY_CONTROL, O2_KEY_ESCAPE = 63,
+	O2_KEYS = 64,
 };
 
 // The 8244: its registers ($00-$FF as the 8048 reaches them through MOVX with P13 low), and what it keeps
@@ -77,6 +83,27 @@ struct O2Voice {
 	int16_t last, now;
 };
 
+// The Videopac+'s EF9340 (VIN) and EF9341 (GEN), their two 1K RAMs and the extended character RAM, and
+// the 8243's ports
+struct O2Plus {
+	// The RAMs: each character's attributes (A) and code (B), by the EF9340's address of its row and
+	// column; and the 2K of extended characters (10 rows each) a code from $A0 up draws
+	uint8_t a[0x400], b[0x400];
+	uint8_t extended[0x800];
+	// The EF9341's registers, TA and TB, through which the 8048 reaches the EF9340
+	uint8_t ta, tb;
+	// The EF9340's: the cursor's column (X) and row (Y), the display's first row and zoom (Y0), its
+	// display register (R) and its mode for the RAMs (M)
+	uint8_t x, y, y0, r, mode;
+	// Frames toward the next blink, the blink's phase, and whether the line before was the lower half
+	// of double-height characters
+	uint8_t blinkCount;
+	bool blink, lowerHalf;
+	// The 8243's ports 4 and 5 (high and low nibbles): the EF9340's colours that put CX high, which the
+	// 8245 sees as an object; 6 and 7: the 8245's colours that show in front of the EF9340's
+	uint8_t mixPlus, mix8245;
+};
+
 // What's saved: everything but the ROMs
 struct O2Machine {
 	struct Mcs48 cpu;
@@ -91,6 +118,7 @@ struct O2Machine {
 	struct O2Voice voice;
 	// The 16K board's bank latch (O2_BOARD_LATCH)
 	uint8_t latch;
+	struct O2Plus plus;
 };
 
 struct O2 {
@@ -113,6 +141,11 @@ struct O2 {
 	uint8_t* speech;
 	// The PAL console (8245) rather than the NTSC one: set before o2Reset
 	bool pal;
+	// The Videopac+ (set by o2PlugPlus) with the EF9340/41's character set (128 characters, then 128
+	// mosaics, of 10 rows); and the cartridge's B pin (set for the games made for the Videopac+), which
+	// keeps the 8245's colours to where the EF9340 shows a character
+	bool plus, bPin;
+	uint8_t plusCharset[0xA00];
 	// Held: the keyboard's keys (a bit for each column, by row) and the joysticks' bits (O2_*), the one
 	// P20-P22 = 0 picks first, which MAME calls left
 	uint8_t keys[8];
@@ -147,6 +180,11 @@ bool o2Load(struct O2*, const uint8_t* cart, size_t size);
 bool o2PlugVoice(struct O2*, const uint8_t* chip, const uint8_t* rom, const uint8_t* extra, size_t extraSize);
 // Whether a game (by its ROM) can't do without The Voice, and the CRC of its own speech ROM if it has one
 bool o2NeedsVoice(const uint8_t* cart, size_t size, uint32_t* extraCrc);
+// Whether a game (by its ROM) was made for the Videopac+: its B pin is set, MAME's list says
+bool o2ForPlus(const uint8_t* cart, size_t size);
+// Makes the console a Videopac+ (before o2Power; the PAL one, its BIOS in bios): the EF9340/41's 2.5K
+// character set, and the cartridge's B pin
+void o2PlugPlus(struct O2*, const uint8_t* charset, bool bPin);
 void o2Unload(struct O2*);
 // Power on (RAM and registers cleared) and the console's reset button (the 8048 alone)
 void o2Power(struct O2*);

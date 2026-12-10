@@ -1,8 +1,9 @@
 # arqCLSC
 
 A libretro core, with its own standalone app, for classic consoles of the late 1970s and early
-1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision and the Magnavox Odyssey² (Philips
-Videopac G7000); more consoles of its time are to follow, one at a time.
+1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, and the Magnavox Odyssey² (Philips
+Videopac G7000) and the Philips Videopac+ (G7400); more consoles of its time are to follow, one at a
+time.
 
 ## Legal
 
@@ -70,6 +71,14 @@ Videopac G7000); more consoles of its time are to follow, one at a time.
     `sp0256b-019.bin` and `spr128-003.bin`) is in the system folder: its SP0256B speaks for the ten
     games made for it, through the same chip as the Intellivoice's. The one game that speaks only
     through it has its own speech ROM too, `spr128-004.bin` in MAME's `sidspell.zip`.
+  - The Videopac+ (G7400), for the games made for it (by their CRC, as MAME's list marks them) or
+    every game, as Console says, with its BIOS in the system folder (`g7400.bin`, in MAME's
+    `videopacp.zip`, or No-Intro's `[BIOS] Philips Videopac+ (Europe).bin`) and the EF9340/41's
+    character set (MAME's `ef9340_1.zip`): Thomson's EF9340 and EF9341, a teletext display of 40
+    characters by 24 rows and a service row, with its mosaics, double height and width, blinking,
+    the cursor, boxing, concealing and underlining, and its 2K of extended characters; the 8243 whose
+    ports pick which of each chip's colours show and which collide with the 8245's objects; the
+    cartridge's B pin; and the larger keyboard.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
@@ -114,12 +123,16 @@ with Swap Joysticks on.
 | X, Y | Yes and No |
 | Keyboard | The console's keyboard: letters (Y and N are Yes and No), digits, Space, Return (Enter), Backspace and Delete (Clear), and `? . + - * / =`; while a key is down the pads' keys are left alone |
 
+The Videopac+'s larger keyboard adds Ret (the number pad's Enter), Lock (Caps Lock), Shift, Cntl
+(Ctrl), Esc, Break (End), and `: | ] ¨ , <` on the keys for `; \ ] ' , [`.
+
 ## Options
 
 | Category | Option | Values (default first) |
 | --- | --- | --- |
 | System | Region (Intellivision) | NTSC, PAL (the European console; applies on restart) |
-| | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; applies on restart) |
+| | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac+ (Auto: the Videopac+ for the games made for it; applies on restart) |
+| | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+ is always PAL; applies on restart) |
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
 | | Swap Joysticks (Odyssey²) | Off, On |
@@ -178,7 +191,8 @@ the same picture and sound; its variables are listed at the top of `tests/corete
 `o2run <bios> <charset> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Odyssey²:
 `INPUT=<file>` holds lines "frame joy n bits" or "frame key n 1|0", `PAL=1` runs the Videopac,
 `SHOTS=n` writes a picture every n frames and `DUMP=<file>` the CPU's and the 8244's registers each
-frame, and `VOICE=`, `VOICE_ROM=` and `VOICE_EXTRA=` plug The Voice in (see the top of
+frame, `VOICE=`, `VOICE_ROM=` and `VOICE_EXTRA=` plug The Voice in, and `PLUS=` names the
+EF9340/41's character set to run the Videopac+ (with its BIOS as `bios`; see the top of
 `tests/o2run.c`).
 
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
@@ -205,9 +219,12 @@ says which files the table knows.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
-- Odyssey²: no Chess Module (its own processor and ROM), no Videopac+ (G7400) and the games that
-  need it, and the PAL console's character height and sound aren't checked against one. The Voice's
-  speech isn't checked against a real module, only against MAME's.
+- Odyssey²: no Chess Module (its own processor and ROM), and the PAL console's character height and
+  sound aren't checked against one. The Voice's speech isn't checked against a real module, only
+  against MAME's.
+- Videopac+: the EF9340 draws each line as the 8245 does, at its HBLANK, and takes each transfer at
+  once (busy never reads set); the French Jopac and the American Odyssey³ prototype, with their other
+  clocks, aren't there. One of the 16K board's games stops at times, as MAME notes it does there too.
 
 ## Credits
 
@@ -225,10 +242,12 @@ data sheet; and Schell's Electronics' manual for the Intellicart, for its `.rom`
 its bank switching.
 
 For the Odyssey²: Intel's MCS-48 manuals (the 8048), Dan Boris's Odyssey 2 Technical Specs (the 8244's
-registers, the console's wiring and timing) and Paul Robson's disassembly of its BIOS; read for how
-the 8244 behaves where those are silent, without code taken, **MAME 0.289's Odyssey² driver**
+registers, the console's wiring and timing) and Paul Robson's disassembly of its BIOS; for the
+Videopac+, Thomson-EFCIS's EF9340/EF9341 data sheet (1981) and its application note NA-006A. Read for
+how the hardware behaves where those are silent, without code taken, **MAME 0.289's Odyssey² driver**
 (BSD-3-Clause: Peter Trauner, Wilbert Pol, hap; the 8244's drawing, collisions, beam, sound and PAL
-timing, its palette, the boards and The Voice's wiring), and its software list (CC0).
+timing, its palette, the boards, The Voice's wiring, and the Videopac+'s wiring and colour mixing) and
+its **EF9340/41** (BSD-3-Clause: Wilbert Pol, hap), and its software list (CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,

@@ -22,7 +22,8 @@ set(APP_ARCHIVED int bin rom)
 # found by in the Games folder (its key and these, any case).
 set(APP_SYSTEMS intellivision odyssey2)
 set(APP_SYSTEM_intellivision "Intellivision" intv "mattel intellivision")
-set(APP_SYSTEM_odyssey2 "Odyssey2" o2 videopac "magnavox odyssey2" "philips videopac" "odyssey 2")
+set(APP_SYSTEM_odyssey2 "Odyssey2" o2 videopac "magnavox odyssey2" "philips videopac" "odyssey 2" "videopac+"
+	videopacplus "philips videopac+" g7400)
 # The keyboard's default keys, as SDL names them (NONE for none), in libretro's order: B, Y, Select,
 # Start, Up, Down, Left, Right, A, X, L, R, L2, R2, L3, R3. APP_BUTTON_NAMES names them in the menus,
 # - for one the core doesn't use, and APP_BUTTON_ORDER lists them by libretro's numbers.

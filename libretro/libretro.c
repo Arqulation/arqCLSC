@@ -67,10 +67,16 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"NTSC: the American and Japanese consoles, 60 frames a second. PAL: the European ones, 50 a second, "
 		"games a little slower and their music a little higher. Applies on Restart.",
 		NULL, "system", { { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "NTSC" },
+	{ "arq_clsc_o2_console", "Console", NULL,
+		"Auto: the Videopac+ (G7400) for the games made for it, else the Odyssey² or Videopac. Videopac+: "
+		"every game on it, as some older ones were sold for it too. It needs its BIOS (g7400.bin) and MAME's "
+		"ef9340_1.zip in the system folder, and is always PAL. Applies on Restart.",
+		NULL, "system", { { "Auto", NULL }, { "Odyssey2", "Odyssey² / Videopac" }, { "Videopac+", NULL }, { NULL, NULL } },
+		"Auto" },
 	{ "arq_clsc_o2_region", "Region", NULL,
 		"Auto: the European Videopac for a game whose name says Europe or France (and not USA), else the "
 		"Odyssey². NTSC: the Odyssey², 60 frames a second. PAL: the Videopac, 50 a second, as most European "
-		"games want. Applies on Restart.",
+		"games want. The Videopac+ is always PAL. Applies on Restart.",
 		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_intv_swap", "Swap Controllers", NULL,
 		"Off: controller 1 is the left hand controller, as most games want. On: it's the right one, for the "
@@ -96,7 +102,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 };
 
 static struct retro_core_option_v2_category categories[] = {
-	{ "system", "System", "The console's region." },
+	{ "system", "System", "The console's model and region." },
 	{ "input", "Input", "Which controller plays first, and the keypad." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
 	{ NULL, NULL, NULL },
@@ -525,11 +531,28 @@ static void readO2Keys(void) {
 		{ RETRO_DEVICE_ID_JOYPAD_L3, O2_KEY_0 }, { RETRO_DEVICE_ID_JOYPAD_R3, O2_KEY_5 },
 		{ RETRO_DEVICE_ID_JOYPAD_X, O2_KEY_YES }, { RETRO_DEVICE_ID_JOYPAD_Y, O2_KEY_NO },
 	};
+	// The Videopac+'s keyboard adds two rows; its Return is the number pad's Enter
+	static const struct {
+		unsigned key;
+		uint8_t o2Key;
+	} plusKeys[] = {
+		{ RETROK_KP_ENTER, O2_KEY_RETURN }, { RETROK_CAPSLOCK, O2_KEY_LOCK }, { RETROK_SEMICOLON, O2_KEY_COLON },
+		{ RETROK_BACKSLASH, O2_KEY_BAR }, { RETROK_RIGHTBRACKET, O2_KEY_BRACKET }, { RETROK_QUOTE, O2_KEY_UMLAUT },
+		{ RETROK_COMMA, O2_KEY_COMMA }, { RETROK_LEFTBRACKET, O2_KEY_LESS }, { RETROK_LSHIFT, O2_KEY_SHIFT },
+		{ RETROK_RSHIFT, O2_KEY_SHIFT }, { RETROK_END, O2_KEY_BREAK }, { RETROK_LCTRL, O2_KEY_CONTROL },
+		{ RETROK_RCTRL, O2_KEY_CONTROL }, { RETROK_ESCAPE, O2_KEY_ESCAPE },
+	};
 	memset(o2.keys, 0, sizeof(o2.keys));
 	bool typing = false;
 	for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
-		if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, keys[i].key)) {
+		if ((!o2.plus || keys[i].key != RETROK_KP_ENTER) && input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, keys[i].key)) {
 			o2.keys[keys[i].o2Key >> 3] |= (uint8_t) (1 << (keys[i].o2Key & 7));
+			typing = true;
+		}
+	}
+	for (size_t i = 0; o2.plus && i < sizeof(plusKeys) / sizeof(*plusKeys); i++) {
+		if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, plusKeys[i].key)) {
+			o2.keys[plusKeys[i].o2Key >> 3] |= (uint8_t) (1 << (plusKeys[i].o2Key & 7));
 			typing = true;
 		}
 	}
@@ -995,6 +1018,26 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 		(!optionIs(environ_cb, "arq_clsc_o2_region", "NTSC") && europeanName(game->path));
 	if (!o2Load(&o2, data, size)) {
 		return false;
+	}
+	// The Videopac+, for the games made for it (or every game, as the option says): its BIOS (loose,
+	// MAME's, or No-Intro's) in place of the Odyssey²'s, and the EF9340/41's characters
+	bool const forPlus = o2ForPlus(data, size);
+	if (optionIs(environ_cb, "arq_clsc_o2_console", "Videopac+") ||
+		(forPlus && !optionIs(environ_cb, "arq_clsc_o2_console", "Odyssey2"))) {
+		uint8_t* const plusRom = biosIn("videopacp.zip", "g7400.bin", "g7400.bin", "[BIOS] Philips Videopac+ (Europe).bin", 0x400);
+		uint8_t* const plusCharset = biosIn("ef9340_1.zip", "charset_ef9340_1.rom", "charset_ef9340_1.rom", "charset_ef9340_1.rom",
+			0xA00);
+		if (plusRom && plusCharset) {
+			memcpy(o2.bios, plusRom, sizeof(o2.bios));
+			o2PlugPlus(&o2, plusCharset, forPlus);
+		} else {
+			struct retro_message message = { "arqCLSC: the Videopac+ needs its BIOS and the EF9340's characters in the system "
+				"folder: g7400.bin (or No-Intro's [BIOS] Philips Videopac+) and MAME's ef9340_1.zip; playing on the Videopac", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+			o2.pal = true;
+		}
+		free(plusRom);
+		free(plusCharset);
 	}
 	// The Voice, plugged in when its ROMs are in the system folder (MAME's voice.zip, or the two loose),
 	// with a game's own speech ROM if it has one (in MAME's zip of the game, or loose)
