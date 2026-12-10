@@ -1056,6 +1056,16 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 			"folder, and its own speech ROM, spr128-004.bin from MAME's sidspell.zip", 480 };
 		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 	}
+	// The Chess Module, for its game: its NSC800's ROM from MAME's chess.zip (or loose)
+	if (o2NeedsChess(data, size)) {
+		uint8_t* const chessRom = biosIn("chess.zip", "z80_c7010.bin", "z80_c7010.bin", "z80_c7010.bin", 0x2000);
+		if (!chessRom || !o2PlugChess(&o2, chessRom)) {
+			struct retro_message message = { "arqCLSC: this game plays through the Chess Module: its ROM, z80_c7010.bin in MAME's "
+				"chess.zip, in the system folder", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		}
+		free(chessRom);
+	}
 	o2Power(&o2);
 	giveColors(o2Color);
 	return true;

@@ -12,7 +12,8 @@
 // P1, its 64 bytes of RAM, then the 8244's 256 registers. SHOTS=n keeps every nth frame's picture too, as
 // picture.ppm.<frame>. VOICE and VOICE_ROM plug The Voice in (its SP0256B-019's 2K and its 16K speech
 // ROM, sp0256b-019.bin and spr128-003.bin in MAME's voice.zip); VOICE_EXTRA adds a game's own speech ROM.
-// PLUS runs the Videopac+ (bios its g7400.bin), naming the EF9340/41's character set.
+// PLUS runs the Videopac+ (bios its g7400.bin), naming the EF9340/41's character set. CHESS plugs the
+// Chess Module in, naming its NSC800's ROM.
 #include "o2/o2.h"
 
 #include <stdio.h>
@@ -82,6 +83,14 @@ int main(int argc, char** argv) {
 	free(charset);
 	o2.pal = getenv("PAL") && getenv("PAL")[0] && strcmp(getenv("PAL"), "0");
 	bool const loaded = o2Load(&o2, game, gameSize);
+	// The Chess Module: CHESS names its NSC800's 8K (z80_c7010.bin in MAME's chess.zip)
+	if (loaded && getenv("CHESS")) {
+		size_t chessSize = 0;
+		uint8_t* const chessRom = readFile(getenv("CHESS"), &chessSize);
+		bool const plugged = chessRom && chessSize == 0x2000 && o2PlugChess(&o2, chessRom);
+		fprintf(stderr, "chess module: %s\n", plugged ? "plugged in" : "not plugged in");
+		free(chessRom);
+	}
 	// The Videopac+: PLUS names the EF9340/41's character set (charset_ef9340_1.rom in MAME's
 	// ef9340_1.zip), bios being its BIOS; the B pin is set for the games MAME's list sets it for
 	if (loaded && getenv("PLUS")) {

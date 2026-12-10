@@ -71,6 +71,9 @@ time.
     `sp0256b-019.bin` and `spr128-003.bin`) is in the system folder: its SP0256B speaks for the ten
     games made for it, through the same chip as the Intellivoice's. The one game that speaks only
     through it has its own speech ROM too, `spr128-004.bin` in MAME's `sidspell.zip`.
+  - The Chess Module (C7010), plugged in for its game when MAME's `chess.zip` (or its
+    `z80_c7010.bin`) is in the system folder: its NSC800 on Arqulators' shared `cpu/z80`, its own
+    ROM and RAM, and the two latches between it and the 8048.
   - The Videopac+ (G7400), for the games made for it (by their CRC, as MAME's list marks them) or
     every game, as Console says, with its BIOS in the system folder (`g7400.bin`, in MAME's
     `videopacp.zip`, or No-Intro's `[BIOS] Philips Videopac+ (Europe).bin`) and the EF9340/41's
@@ -191,9 +194,9 @@ the same picture and sound; its variables are listed at the top of `tests/corete
 `o2run <bios> <charset> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Odyssey²:
 `INPUT=<file>` holds lines "frame joy n bits" or "frame key n 1|0", `PAL=1` runs the Videopac,
 `SHOTS=n` writes a picture every n frames and `DUMP=<file>` the CPU's and the 8244's registers each
-frame, `VOICE=`, `VOICE_ROM=` and `VOICE_EXTRA=` plug The Voice in, and `PLUS=` names the
-EF9340/41's character set to run the Videopac+ (with its BIOS as `bios`; see the top of
-`tests/o2run.c`).
+frame, `VOICE=`, `VOICE_ROM=` and `VOICE_EXTRA=` plug The Voice in, `CHESS=` the Chess Module, and
+`PLUS=` names the EF9340/41's character set to run the Videopac+ (with its BIOS as `bios`; see the
+top of `tests/o2run.c`).
 
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
@@ -219,8 +222,8 @@ says which files the table knows.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
-- Odyssey²: no Chess Module (its own processor and ROM), and the PAL console's character height and
-  sound aren't checked against one. The Voice's speech isn't checked against a real module, only
+- Odyssey²: the PAL console's character height and sound aren't checked against one; the Chess
+  Module is known only from MAME's description of it. The Voice's speech isn't checked against a real module, only
   against MAME's.
 - Videopac+: the EF9340 draws each line as the 8245 does, at its HBLANK, and takes each transfer at
   once (busy never reads set); the French Jopac and the American Odyssey³ prototype, with their other
@@ -246,7 +249,8 @@ registers, the console's wiring and timing) and Paul Robson's disassembly of its
 Videopac+, Thomson-EFCIS's EF9340/EF9341 data sheet (1981) and its application note NA-006A. Read for
 how the hardware behaves where those are silent, without code taken, **MAME 0.289's Odyssey² driver**
 (BSD-3-Clause: Peter Trauner, Wilbert Pol, hap; the 8244's drawing, collisions, beam, sound and PAL
-timing, its palette, the boards, The Voice's wiring, and the Videopac+'s wiring and colour mixing) and
+timing, its palette, the boards, The Voice's and the Chess Module's wiring, and the Videopac+'s
+wiring and colour mixing) and
 its **EF9340/41** (BSD-3-Clause: Wilbert Pol, hap), and its software list (CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**

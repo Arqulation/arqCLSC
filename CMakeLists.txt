@@ -12,6 +12,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 set(CORE_SOURCES
 	src/intv/intv.c
 	src/o2/o2.c
+	src/o2/chess.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
@@ -37,7 +38,7 @@ add_subdirectory(arqulators)
 
 add_library(arq_clsc STATIC ${CORE_SOURCES})
 target_include_directories(arq_clsc PUBLIC src)
-target_link_libraries(arq_clsc PUBLIC arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 ZLIB::ZLIB m)
+target_link_libraries(arq_clsc PUBLIC arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 arqulators-z80 ZLIB::ZLIB m)
 target_compile_options(arq_clsc PRIVATE -O3 -falign-functions=64)
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo)
@@ -55,7 +56,7 @@ target_link_libraries(o2run arq_clsc m)
 add_executable(clsctrace tests/clscrun.c ${CORE_SOURCES})
 target_include_directories(clsctrace PRIVATE src)
 target_compile_definitions(clsctrace PRIVATE INTV_TRACE=intvTrace INTV_GROM_HIGH=0xFF00 CP1610_SWD_LOW)
-target_link_libraries(clsctrace arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 ZLIB::ZLIB m)
+target_link_libraries(clsctrace arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 arqulators-z80 ZLIB::ZLIB m)
 target_compile_options(clsctrace PRIVATE -O2)
 
 # The libretro core, with Arqulators' libretro pieces (core options) and RetroArch's archive reading for

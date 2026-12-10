@@ -872,6 +872,11 @@ static uint8_t externalRead(struct O2* o, unsigned a) {
 	if (o->board == O2_BOARD_DATA && (p1 & 0x02)) {
 		value &= o->cart[((unsigned) o->m.cpu.p2 << 8 | a) & 0xFFF];
 	}
+	// The Chess Module's latch, with P10 and P14 low
+	if (o->chessRom && (a & 0xA0) == 0xA0 && !(p1 & 0x11)) {
+		o2ChessRun(o, o->m.dot);
+		value &= o->m.chess.fromModule;
+	}
 	// The Videopac+'s EF9341, with P15 low: A2 its R/W pin (so a read with A2 low writes it what the
 	// bus holds), A1 C/T, A0 B/A
 	if (o->plus && !(p1 & 0x20)) {
@@ -895,6 +900,10 @@ static void externalWrite(struct O2* o, unsigned a, uint8_t value) {
 	}
 	if (o->board == O2_BOARD_LATCH && !(p1 & 0x40) && !(p1 & 0x10) && (a & 0x80)) {
 		o->m.latch = value;
+	}
+	if (o->chessRom && !(p1 & 0x40) && !(p1 & 0x11) && (a & 0x80)) {
+		o2ChessRun(o, o->m.dot);
+		o->m.chess.toModule = value;
 	}
 	if (o->plus && !(p1 & 0x20)) {
 		catchUp(o);
@@ -941,6 +950,7 @@ static void portOut(struct O2* o, unsigned port, uint8_t value) {
 	}
 	if (port == 1) {
 		o->m.p1 = value;
+		o2ChessPort(o, value);
 	}
 }
 
@@ -1038,6 +1048,8 @@ void o2Unload(struct O2* o) {
 	o->cartSize = 0;
 	free(o->speech);
 	o->speech = NULL;
+	free(o->chessRom);
+	o->chessRom = NULL;
 	o->plus = o->bPin = false;
 }
 
@@ -1102,6 +1114,7 @@ void o2Power(struct O2* o) {
 	o2VoiceReset(&o->m.voice.chip);
 	// The 8243's ports start high
 	o->m.plus.mixPlus = o->m.plus.mix8245 = 0xFF;
+	o2ChessPower(o);
 }
 
 // The reset button: the 8048 and The Voice's chip start again
@@ -1110,6 +1123,7 @@ void o2Reset(struct O2* o) {
 	o->m.p1 = o->m.cpu.p1;
 	o2VoiceReset(&o->m.voice.chip);
 	o->m.voice.reset = false;
+	o2ChessReset(o);
 }
 
 void o2RunFrame(struct O2* o) {
@@ -1144,7 +1158,14 @@ void o2RunFrame(struct O2* o) {
 		voiceRun(o, frame);
 	}
 	m->dot -= frame;
-	m->voice.dot -= frame;
+	// The modules' clocks (each runs only when it's plugged in)
+	if (o->speech) {
+		m->voice.dot -= frame;
+	}
+	if (o->chessRom) {
+		o2ChessRun(o, frame);
+		m->chess.dot -= frame;
+	}
 }
 
 // --- States ---
@@ -1178,6 +1199,10 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 		o->m.voice.dot = o->m.dot;
 	}
 	o->m.voice.phase %= threshold;
+	if (o->m.chess.dot > o->m.dot || o->m.chess.dot < -frame) {
+		o->m.chess.dot = o->m.dot;
+	}
+	o2ChessLoaded(o);
 	return true;
 }
 

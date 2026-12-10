@@ -6,6 +6,7 @@
 
 #include "mcs48.h"
 #include "sp0256.h"
+#include "z80.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -104,6 +105,21 @@ struct O2Plus {
 	uint8_t mixPlus, mix8245;
 };
 
+// The Chess Module (Philips C7010): an NSC800 (a CMOS Z80) at 4.43 MHz with its own 8K of ROM and 2K of
+// RAM, which talks to the 8048 through two latches
+struct O2Chess {
+	struct Z80 cpu;
+	uint8_t ram[0x800];
+	// The latch the 8048 writes and the NSC800 reads (an IN from any port), and the one the NSC800
+	// writes (an OUT to any port) and the 8048 reads
+	uint8_t toModule, fromModule;
+	// P11 low holds it reset
+	bool held;
+	// The dot it has run to, and the clocks it's owed, in 1/(the dot clock times 5) of one
+	int32_t dot;
+	int64_t credit;
+};
+
 // What's saved: everything but the ROMs
 struct O2Machine {
 	struct Mcs48 cpu;
@@ -119,6 +135,7 @@ struct O2Machine {
 	// The 16K board's bank latch (O2_BOARD_LATCH)
 	uint8_t latch;
 	struct O2Plus plus;
+	struct O2Chess chess;
 };
 
 struct O2 {
@@ -139,6 +156,8 @@ struct O2 {
 	// The Voice's speech memory (64K: the SP0256B-019's own ROM at $1000, the module's at $4000, a
 	// game's own at $8000), NULL without The Voice
 	uint8_t* speech;
+	// The Chess Module's 8K of ROM, NULL without it
+	uint8_t* chessRom;
 	// The PAL console (8245) rather than the NTSC one: set before o2Reset
 	bool pal;
 	// The Videopac+ (set by o2PlugPlus) with the EF9340/41's character set (128 characters, then 128
@@ -180,6 +199,17 @@ bool o2Load(struct O2*, const uint8_t* cart, size_t size);
 bool o2PlugVoice(struct O2*, const uint8_t* chip, const uint8_t* rom, const uint8_t* extra, size_t extraSize);
 // Whether a game (by its ROM) can't do without The Voice, and the CRC of its own speech ROM if it has one
 bool o2NeedsVoice(const uint8_t* cart, size_t size, uint32_t* extraCrc);
+// Whether a game (by its ROM) is the Chess Module's, and plugging the module in (before o2Power) with its
+// NSC800's 8K of ROM; false without the memory
+bool o2NeedsChess(const uint8_t* cart, size_t size);
+bool o2PlugChess(struct O2*, const uint8_t* rom);
+// The module's side, for o2.c (chess.c): run to a dot of the frame, P1 written, power, reset, a state
+// put back
+void o2ChessRun(struct O2*, int32_t dot);
+void o2ChessPort(struct O2*, uint8_t p1);
+void o2ChessPower(struct O2*);
+void o2ChessReset(struct O2*);
+void o2ChessLoaded(struct O2*);
 // Whether a game (by its ROM) was made for the Videopac+: its B pin is set, MAME's list says
 bool o2ForPlus(const uint8_t* cart, size_t size);
 // Makes the console a Videopac+ (before o2Power; the PAL one, its BIOS in bios): the EF9340/41's 2.5K
