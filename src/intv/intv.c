@@ -80,6 +80,39 @@ static struct Intv* machine;
 #define AY8910_8914 1
 #define AY8910_PORT_IN(s, n) padLines(&machine->pad[(n) ? 0 : 1])
 #include "ay8910.inc"
+#undef AY8910_NAME
+#undef AY8910_PORT_IN
+
+// The ECS's PSG. With port A an output it drives the keyboard's rows: port B reads the keys of the rows
+// it drives low. Driven the other way (port B an output, as some programs scan it), port A reads the
+// rows of the keys on the bits port B drives low; the music keyboard's diodes let nothing through that
+// way. Its hand controllers pull the lines too: the first on port A, the second on port B.
+static uint8_t ecsPortIn(const struct Ay8910* s, int n) {
+	bool const aOut = s->regs[7] & 0x40, bOut = s->regs[7] & 0x80;
+	uint8_t lines = padLines(&machine->pad[n ? 3 : 2]);
+	uint64_t const keys = machine->keyboard;
+	if (!keys) {
+		return lines;
+	}
+	if (n == 1 && aOut && !bOut) {
+		for (int row = 0; row < 8; row++) {
+			if (!(s->regs[14] >> row & 1)) {
+				lines &= (uint8_t) ~(keys >> (row * 8));
+			}
+		}
+	} else if (n == 0 && bOut && !aOut && !machine->layout.synth) {
+		for (int row = 0; row < 8; row++) {
+			if ((uint8_t) (keys >> (row * 8)) & (uint8_t) ~s->regs[15]) {
+				lines &= (uint8_t) ~(1u << row);
+			}
+		}
+	}
+	return lines;
+}
+
+#define AY8910_NAME(x) intvEcsPsg##x
+#define AY8910_PORT_IN(s, n) ecsPortIn((s), (n))
+#include "ay8910.inc"
 
 // --- Sound: the PSG steps every 4 CPU cycles; a sample is 5 steps' average, through a DC blocker ---
 
@@ -99,8 +132,34 @@ static int32_t levelSum(const struct Intv* v, const uint8_t level[3]) {
 	return sum;
 }
 
+// A run of PSG steps at one output level, added to the samples it falls in
+static void soundOut(struct Intv* v, int32_t sum, unsigned run) {
+	struct IntvMachine* m = &v->m;
+	while (run) {
+		unsigned const room = INTV_SOUND_DIVIDER / 4 - m->soundSteps;
+		unsigned const take = run < room ? run : room;
+		m->soundSum += sum * (int32_t) take;
+		m->soundSteps = (uint8_t) (m->soundSteps + take);
+		run -= take;
+		if (m->soundSteps == INTV_SOUND_DIVIDER / 4) {
+			m->soundSteps = 0;
+			int32_t const sample = m->soundSum / (INTV_SOUND_DIVIDER / 4);
+			m->soundSum = 0;
+			// The DC level follows the output slowly (a high-pass at about 20 Hz), and is taken away
+			m->dcLevel += ((sample << 8) - m->dcLevel) >> 9;
+			int32_t out = sample - (m->dcLevel >> 8);
+			out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
+			if (v->soundFrames < INTV_SOUND_MAX) {
+				v->sound[v->soundFrames * 2] = v->sound[v->soundFrames * 2 + 1] = (int16_t) out;
+				v->soundFrames++;
+			}
+		}
+	}
+}
+
 // The steps the PSG owes: in runs of steps that leave the levels heard as they are (Skip), each run's
-// output added once to the samples it falls in
+// output added once to the samples it falls in. With the ECS its PSG goes through the same steps, in
+// runs of its own within each.
 static void soundRun(struct Intv* v) {
 	struct IntvMachine* m = &v->m;
 	unsigned steps = (unsigned) v->psgPending >> 2;
@@ -108,36 +167,34 @@ static void soundRun(struct Intv* v) {
 	if (!steps) {
 		return;
 	}
-	uint8_t level[3];
+	unsigned const heard = ~v->muted & 7u;
+	uint8_t level[3], ecsLevel[3] = { 0, 0, 0 };
 	intvPsgLevels(&m->psg, level);
-	int32_t sum = levelSum(v, level);
+	if (v->ecs) {
+		intvEcsPsgLevels(&m->ecsPsg, ecsLevel);
+	}
+	int32_t sum = levelSum(v, level), ecsSum = v->ecs ? levelSum(v, ecsLevel) : 0;
 	while (steps) {
-		unsigned run = intvPsgSkip(&m->psg, steps, ~v->muted & 7u);
+		unsigned run = intvPsgSkip(&m->psg, steps, heard);
 		if (!run) {
 			intvPsgStep(&m->psg, level);
 			sum = levelSum(v, level);
 			run = 1;
 		}
 		steps -= run;
+		if (!v->ecs) {
+			soundOut(v, sum, run);
+			continue;
+		}
 		while (run) {
-			unsigned const room = INTV_SOUND_DIVIDER / 4 - m->soundSteps;
-			unsigned const take = run < room ? run : room;
-			m->soundSum += sum * (int32_t) take;
-			m->soundSteps = (uint8_t) (m->soundSteps + take);
-			run -= take;
-			if (m->soundSteps == INTV_SOUND_DIVIDER / 4) {
-				m->soundSteps = 0;
-				int32_t const sample = m->soundSum / (INTV_SOUND_DIVIDER / 4);
-				m->soundSum = 0;
-				// The DC level follows the output slowly (a high-pass at about 20 Hz), and is taken away
-				m->dcLevel += ((sample << 8) - m->dcLevel) >> 9;
-				int32_t out = sample - (m->dcLevel >> 8);
-				out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
-				if (v->soundFrames < INTV_SOUND_MAX) {
-					v->sound[v->soundFrames * 2] = v->sound[v->soundFrames * 2 + 1] = (int16_t) out;
-					v->soundFrames++;
-				}
+			unsigned part = intvEcsPsgSkip(&m->ecsPsg, run, heard);
+			if (!part) {
+				intvEcsPsgStep(&m->ecsPsg, ecsLevel);
+				ecsSum = levelSum(v, ecsLevel);
+				part = 1;
 			}
+			run -= part;
+			soundOut(v, sum + ecsSum, part);
 		}
 	}
 }
@@ -198,6 +255,126 @@ static void sticWrite(struct IntvMachine* m, unsigned r, uint16_t v) {
 	m->stic[r] = v;
 }
 
+// --- The JLP board (Left Turn Only's, for new games) ---
+//
+// From jzIntv's notes (src/jlp/jlp.c; no Left Turn Only document is on hand): at $8000-$9FFF, once a
+// program has written $4A5A to $8033 (or from reset in its "on" modes), until it writes $6A7A to $8034.
+// RAM at $8040-$9F7F; multiplies and divides at $9F80-$9F8F, each pair's second write giving the result
+// at $9F8E (low or quotient) and $9F8F (high or remainder); a CRC-16 at $9FFC (a word in) and $9FFD
+// (the CRC so far, polynomial $AD52 shifting right); random numbers at $9FFE; $9FFF reads 0. Its flash
+// holds rows of 96 words, 8 to a sector: $8023 and $8024 give the first and last rows a program may
+// use, $8025 the RAM address and $8026 the row a command acts on; writing $C0DE to $802D copies the 96
+// words of RAM to an erased row, $DEC0 to $802E copies a row to RAM, $BEEF to $802F erases the sector
+// holding the row. Where nothing answers it reads $FFFF.
+
+enum { JLP_FIRST_ROW = 224, JLP_ROW_BYTES = 192 };
+
+static uint16_t jlpRead(struct IntvMachine* m, uint16_t a) {
+	if (a == 0x9FFE) {
+		// A 32-bit linear congruential generator's high half
+		m->jlpRandom = m->jlpRandom * 1664525u + 1013904223u;
+		return (uint16_t) (m->jlpRandom >> 16);
+	}
+	return m->jlp[a - 0x8000];
+}
+
+// A flash command's row, checked: it must be among the rows given, and the RAM's 96 words in its RAM
+static bool jlpRowOk(const struct Intv* v, bool ram) {
+	const uint16_t* const r = v->m.jlp;
+	unsigned const address = r[0x25], row = r[0x26];
+	return v->flash && row >= r[0x23] && row <= r[0x24] && (!ram || (address >= 0x8040 && address + 95 <= 0x9F7F));
+}
+
+static void jlpWrite(struct Intv* v, uint16_t a, uint16_t value) {
+	struct IntvMachine* m = &v->m;
+	uint16_t* const r = m->jlp;
+	unsigned const i = a - 0x8000u;
+	if (a == 0x8033 && value == 0x4A5A) {
+		m->jlpOn = 1;
+		return;
+	}
+	if (a == 0x8034 && value == 0x6A7A) {
+		m->jlpOn = 0;
+		return;
+	}
+	if (!m->jlpOn) {
+		return;
+	}
+	if (i >= 0x40 && i < 0x1F80) {
+		r[i] = value;
+	} else if (i >= 0x1F80 && i < 0x1F90) {
+		r[i] = value;
+		unsigned const pair = (i - 0x1F80) & ~1u;
+		uint16_t const x = r[0x1F80 + pair], y = r[0x1F81 + pair];
+		uint32_t product;
+		switch (pair) {
+		case 0: product = (uint32_t) ((int32_t) (int16_t) x * (int16_t) y); break;
+		case 2: product = (uint32_t) ((int32_t) (int16_t) x * (int32_t) y); break;
+		case 4: product = (uint32_t) ((int32_t) x * (int16_t) y); break;
+		case 6: product = (uint32_t) x * y; break;
+		case 8:
+			if (y) {
+				r[0x1F8E] = (uint16_t) ((int16_t) x / (int16_t) y);
+				r[0x1F8F] = (uint16_t) ((int16_t) x % (int16_t) y);
+			}
+			return;
+		case 10:
+			if (y) {
+				r[0x1F8E] = (uint16_t) (x / y);
+				r[0x1F8F] = (uint16_t) (x % y);
+			}
+			return;
+		default:
+			return;
+		}
+		r[0x1F8E] = (uint16_t) product;
+		r[0x1F8F] = (uint16_t) (product >> 16);
+	} else if (i == 0x25 || i == 0x26) {
+		r[i] = value;
+	} else if (i == 0x2D && value == 0xC0DE && jlpRowOk(v, true)) {
+		uint8_t* const row = v->flash + (r[0x26] - r[0x23]) * (size_t) JLP_ROW_BYTES;
+		bool erased = true;
+		for (int b = 0; b < JLP_ROW_BYTES; b++) {
+			erased = erased && row[b] == 0xFF;
+		}
+		for (int w = 0; erased && w < 96; w++) {
+			uint16_t const word = r[r[0x25] - 0x8000 + w];
+			row[w * 2] = (uint8_t) word;
+			row[w * 2 + 1] = (uint8_t) (word >> 8);
+		}
+	} else if (i == 0x2E && value == 0xDEC0 && jlpRowOk(v, true)) {
+		const uint8_t* const row = v->flash + (r[0x26] - r[0x23]) * (size_t) JLP_ROW_BYTES;
+		for (int w = 0; w < 96; w++) {
+			r[r[0x25] - 0x8000 + w] = (uint16_t) (row[w * 2] | row[w * 2 + 1] << 8);
+		}
+	} else if (i == 0x2F && value == 0xBEEF && jlpRowOk(v, false)) {
+		size_t const at = ((r[0x26] - r[0x23]) & ~7u) * (size_t) JLP_ROW_BYTES;
+		memset(v->flash + at, 0xFF, at + 8 * JLP_ROW_BYTES <= v->flashSize ? 8 * JLP_ROW_BYTES : v->flashSize - at);
+	} else if (i == 0x1FFC) {
+		uint32_t crc = r[0x1FFD] ^ value;
+		for (int b = 0; b < 16; b++) {
+			crc = (crc >> 1) ^ ((crc & 1) ? 0xAD52u : 0);
+		}
+		r[0x1FFD] = (uint16_t) crc;
+	} else if (i == 0x1FFD) {
+		r[i] = value;
+	}
+}
+
+// The board's words at power-on: RAM clear, the rest $FFFF but for its flash's rows, the commands
+// (reading 0) and $9FFF (0)
+static void jlpPower(struct Intv* v) {
+	uint16_t* const r = v->m.jlp;
+	for (int i = 0; i < 0x2000; i++) {
+		r[i] = i >= 0x40 && i < 0x1F90 ? 0 : 0xFFFF;
+	}
+	r[0x1FFF] = 0;
+	r[0x23] = v->flash ? JLP_FIRST_ROW : 0;
+	r[0x24] = v->flash ? (uint16_t) (JLP_FIRST_ROW + v->layout.jlpFlash * 8 - 1) : 0;
+	r[0x2D] = r[0x2E] = r[0x2F] = 0;
+	v->m.jlpRandom = 1;
+}
+
 static uint16_t busRead(struct Intv* v, uint16_t a) {
 	struct IntvMachine* m = &v->m;
 	if (a < 0x1000) {
@@ -216,6 +393,9 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 		if (a >= 0x400 && a < 0x500) {
 			return v->rom[a];
 		}
+		if (a >= 0xF0 && a < 0x100 && v->ecs) {
+			return intvEcsPsgLoad(&m->ecsPsg, intvEcsPsgRegister(a & 15));
+		}
 		return 0;
 	}
 	if (a < 0x2000) {
@@ -232,6 +412,18 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 		}
 		return 0;
 	}
+	if (a >= 0x4000 && a < 0x4800 && v->ecs) {
+		return m->ecsRam[a - 0x4000];
+	}
+	if (a >= 0x8000 && a < 0xA000 && m->jlpOn) {
+		return jlpRead(m, a);
+	}
+	if (v->switched >> (a >> 12) & 1) {
+		const uint16_t* const page = v->page[a >> 12][m->page[a >> 12]];
+		if (page) {
+			return page[a & 0xFFF];
+		}
+	}
 	if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < v->layout.ramSpan) {
 		uint16_t const word = m->cartRam[(a - v->layout.ramAddress) & (v->layout.ramWords - 1)];
 		return v->layout.ramBits == 8 ? word & 0xFF : word;
@@ -241,9 +433,18 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 
 static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 	struct IntvMachine* m = &v->m;
+	if ((a & 0xFFF) == 0xFFF && (value & 0xFFF0) == ((a & 0xF000) | 0xA50)) {
+		// Switched ROM's page
+		m->page[a >> 12] = value & 15;
+	}
 	if (a < 0x40) {
 		if (sticOpen(m)) {
 			sticWrite(m, a, value);
+		}
+	} else if (a >= 0xF0 && a < 0x100) {
+		if (v->ecs) {
+			soundRun(v);
+			intvEcsPsgStore(&m->ecsPsg, intvEcsPsgRegister(a & 15), (uint8_t) value);
 		}
 	} else if (a >= 0x100 && a < 0x1F0) {
 		m->ram8[a - 0x100] = (uint8_t) value;
@@ -256,6 +457,10 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 		if (sticOpen(m)) {
 			m->gram[a & 0x1FF] = (uint8_t) value;
 		}
+	} else if (a >= 0x4000 && a < 0x4800 && v->ecs) {
+		m->ecsRam[a - 0x4000] = (uint8_t) value;
+	} else if (a >= 0x8000 && a < 0xA000 && v->layout.jlp && (m->jlpOn || a == 0x8033)) {
+		jlpWrite(v, a, value);
 	} else if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < v->layout.ramSpan) {
 		m->cartRam[(a - v->layout.ramAddress) & (v->layout.ramWords - 1)] = v->layout.ramBits == 8 ? value & 0xFF : value;
 	}
@@ -665,6 +870,11 @@ void intvReset(struct Intv* v) {
 	m->colorStack = 1;
 	m->fetchesDone = 0;
 	memset(m->backtab, 0, sizeof(m->backtab));
+	// Every switched ROM shows its page 0; the ECS's PSG starts again; the JLP board answers from reset
+	// in its "on" modes
+	memset(m->page, 0, sizeof(m->page));
+	intvEcsPsgPower(&m->ecsPsg);
+	m->jlpOn = v->layout.jlp == INTV_JLP_ON || v->layout.jlp == INTV_JLP_ON_FLASH;
 }
 
 // --- Cartridges ---
@@ -673,8 +883,11 @@ struct IntvKnown {
 	uint32_t crc;
 	uint16_t ramAddress, ramSpan, ramWords;
 	uint8_t ramBits;
+	bool ecs, synth;
+	uint8_t jlp;
+	uint16_t jlpFlash;
 	int segments;
-	struct IntvSegment segment[8];
+	const struct IntvSegment* segment;
 };
 #include "layouts.inc"
 
@@ -702,18 +915,22 @@ static int jumpsLanding(const uint8_t* data, size_t words, const struct IntvSegm
 static void guessLayout(const uint8_t* data, size_t words, struct IntvLayout* layout) {
 	// The common layout: 8K words at $5000, then 4K at $D000, 4K at $F000, then $9000 and on
 	static const struct IntvSegment common[] = {
-		{ 0x5000, 0x2000 }, { 0xD000, 0x1000 }, { 0xF000, 0x1000 }, { 0x9000, 0x3000 }, { 0x2000, 0x1000 }, { 0x7000, 0x1000 },
+		{ 0x5000, 0x2000, 0 }, { 0xD000, 0x1000, 0 }, { 0xF000, 0x1000, 0 }, { 0x9000, 0x3000, 0 }, { 0x2000, 0x1000, 0 },
+		{ 0x7000, 0x1000, 0 },
 	};
 	memset(layout, 0, sizeof(*layout));
 	size_t left = words;
 	for (size_t i = 0; i < sizeof(common) / sizeof(*common) && left; i++) {
 		uint16_t const n = (uint16_t) (left < common[i].words ? left : common[i].words);
-		layout->segment[layout->segments++] = (struct IntvSegment) { common[i].address, n };
+		layout->segment[layout->segments++] = (struct IntvSegment) { common[i].address, n, 0 };
 		left -= n;
 	}
 	int best = jumpsLanding(data, words, layout->segment, layout->segments);
 	for (size_t k = 0; k < intvKnownCount; k++) {
 		const struct IntvKnown* known = &intvKnownList[k];
+		if (known->segments > INTV_SEGMENTS || known->segment[0].page) {
+			continue;
+		}
 		size_t total = 0;
 		for (int s = 0; s < known->segments; s++) {
 			total += known->segment[s].words;
@@ -762,7 +979,7 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 				return false;
 			}
 			memcpy(words + used * 2, data + at, count * 2);
-			layout->segment[layout->segments++] = (struct IntvSegment) { (uint16_t) (first * 256), (uint16_t) count };
+			layout->segment[layout->segments++] = (struct IntvSegment) { (uint16_t) (first * 256), (uint16_t) count, 0 };
 			used += count;
 			at += count * 2 + 2;
 		}
@@ -798,12 +1015,37 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 				}
 				layout->ramBits = 16;
 			}
+			// Tags after the tables (jzIntv's .rom metadata): each a length (its first byte's top two bits
+			// say how many more bytes it takes), a type, the body and a CRC-16; a 0 ends them. The game
+			// attributes' (type 6) fourth and fifth bytes give the JLP board's mode and flash.
+			size_t tag = at + 50;
+			while (tag < size && data[tag]) {
+				unsigned const more = data[tag] >> 6;
+				size_t length = data[tag] & 0x3F;
+				for (unsigned b = 0; b < more && tag + 1 + b < size; b++) {
+					length |= (size_t) data[tag + 1 + b] << (6 + 8 * b);
+				}
+				size_t const type = tag + 1 + more;
+				if (type >= size || length > size - type - 1) {
+					break;
+				}
+				const uint8_t* const body = data + type + 1;
+				if (data[type] == 6 && length >= 4) {
+					layout->jlp = body[3] >> 6;
+					layout->jlpFlash = length >= 5 ? (uint16_t) ((body[3] & 3) << 8 | body[4]) : 0;
+					if ((layout->jlp == INTV_JLP_OFF_FLASH || layout->jlp == INTV_JLP_ON_FLASH) && !layout->jlpFlash) {
+						layout->jlp = INTV_JLP_ON;
+					}
+				}
+				tag = type + 1 + length + 2;
+			}
 		}
 		*rom = words;
 		*romSize = used * 2;
 		return layout->segments > 0;
 	}
-	if (size < 2 || size > 0x20000) {
+	// Raw dumps up to 64K words, or those known to switch pages up to 16 pages of every 4K words
+	if (size < 2 || size > 16 * 16 * 0x2000) {
 		return false;
 	}
 	size_t const words = size / 2;
@@ -811,9 +1053,13 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 	bool known = false;
 	for (size_t k = 0; k < intvKnownCount + intvTwinCount && !known; k++) {
 		const struct IntvKnown* entry = k < intvKnownCount ? &intvKnownList[k] : &intvTwinList[k - intvKnownCount];
-		if (entry->crc == crc) {
+		if (entry->crc == crc && entry->segments <= INTV_SEGMENTS) {
 			layout->segments = entry->segments;
 			memcpy(layout->segment, entry->segment, sizeof(entry->segment[0]) * (size_t) entry->segments);
+			layout->ecs = entry->ecs;
+			layout->synth = entry->synth;
+			layout->jlp = entry->jlp;
+			layout->jlpFlash = entry->jlpFlash;
 			if (entry->ramWords) {
 				// 8 bits wide through a 2K-word window (MAME's boards), or as the twin .rom of a raw dump
 				// has it
@@ -824,6 +1070,9 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 			}
 			known = true;
 		}
+	}
+	if (!known && size > 0x20000) {
+		return false;
 	}
 	if (!known) {
 		guessLayout(data, words, layout);
@@ -837,7 +1086,20 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 	return true;
 }
 
-bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout) {
+// A switched page of 4K words, taken from the block (all ones) the first time it's wanted
+static void pageFor(struct Intv* v, unsigned region, unsigned page, size_t* used) {
+	if (!v->page[region][page]) {
+		v->page[region][page] = v->pages + *used * 0x1000;
+		for (int i = 0; i < 0x1000; i++) {
+			v->page[region][page][i] = 0xFFFF;
+		}
+		++*used;
+		v->switched |= (uint16_t) (1u << region);
+	}
+}
+
+bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout,
+	const uint8_t* ecs) {
 	memset(&v->m, 0, sizeof(v->m));
 	for (int i = 0; i < 0x1000; i++) {
 		v->exec[i] = (uint16_t) (exec[i * 2] << 8 | exec[i * 2 + 1]);
@@ -857,13 +1119,71 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 	if (!v->layout.ramSpan || v->layout.ramWords > 0x1000 || (v->layout.ramWords & (v->layout.ramWords - 1))) {
 		v->layout.ramBits = 0;
 	}
-	size_t at = 0;
-	for (int s = 0; s < layout->segments; s++) {
-		for (unsigned i = 0; i < layout->segment[s].words && (at + 1) * 2 <= size; i++, at++) {
-			uint16_t const a = (uint16_t) (layout->segment[s].address + i);
-			v->rom[a] = (uint16_t) (rom[at * 2] << 8 | rom[at * 2 + 1]);
-			v->romPage[a >> 8] = 1;
+	if (v->layout.segments > INTV_SEGMENTS) {
+		v->layout.segments = INTV_SEGMENTS;
+	}
+	if (v->layout.jlp > INTV_JLP_ON_FLASH) {
+		v->layout.jlp = INTV_JLP_NONE;
+	}
+	v->ecs = v->layout.ecs && ecs;
+	// Switched ROM: a page for each 4K words a segment or the ECS's ROM puts there
+	free(v->pages);
+	v->pages = NULL;
+	memset(v->page, 0, sizeof(v->page));
+	v->switched = 0;
+	size_t pages = v->ecs ? 3 : 0;
+	for (int s = 0; s < v->layout.segments; s++) {
+		const struct IntvSegment* const g = &v->layout.segment[s];
+		if (g->page) {
+			pages += ((g->address & 0xFFFu) + g->words + 0xFFFu) >> 12;
 		}
+	}
+	if (pages) {
+		v->pages = malloc(pages * 0x1000 * sizeof(uint16_t));
+		if (!v->pages) {
+			return false;
+		}
+	}
+	size_t used = 0;
+	size_t at = 0;
+	for (int s = 0; s < v->layout.segments; s++) {
+		const struct IntvSegment* const g = &v->layout.segment[s];
+		for (unsigned i = 0; i < g->words && (at + 1) * 2 <= size; i++, at++) {
+			uint16_t const a = (uint16_t) (g->address + i);
+			uint16_t const word = (uint16_t) (rom[at * 2] << 8 | rom[at * 2 + 1]);
+			if (g->page) {
+				pageFor(v, a >> 12, (g->page - 1u) & 15, &used);
+				v->page[a >> 12][(g->page - 1u) & 15][a & 0xFFF] = word;
+			} else {
+				v->rom[a] = word;
+				v->romPage[a >> 8] = 1;
+			}
+		}
+	}
+	if (v->ecs) {
+		// The ECS's ROM: $2000 page 1, $7000 page 0, $E000 page 1
+		static const uint8_t where[3][2] = { { 0x2, 1 }, { 0x7, 0 }, { 0xE, 1 } };
+		for (int k = 0; k < 3; k++) {
+			pageFor(v, where[k][0], where[k][1], &used);
+			for (int i = 0; i < 0x1000; i++) {
+				v->page[where[k][0]][where[k][1]][i] = (uint16_t) (ecs[k * 0x2000 + i * 2] << 8 | ecs[k * 0x2000 + i * 2 + 1]);
+			}
+		}
+	}
+	// The JLP board's flash, erased
+	free(v->flash);
+	v->flash = NULL;
+	v->flashSize = 0;
+	if (v->layout.jlp == INTV_JLP_OFF_FLASH || v->layout.jlp == INTV_JLP_ON_FLASH) {
+		v->flashSize = (size_t) v->layout.jlpFlash * 8 * JLP_ROW_BYTES;
+		v->flash = malloc(v->flashSize);
+		if (!v->flash) {
+			return false;
+		}
+		memset(v->flash, 0xFF, v->flashSize);
+	}
+	if (v->layout.jlp) {
+		jlpPower(v);
 	}
 	// RAM a .rom's segments fill begins with their words
 	for (unsigned i = 0; v->layout.ramBits == 16 && i < v->layout.ramSpan; i++) {
@@ -879,6 +1199,13 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 void intvUnload(struct Intv* v) {
 	free(v->rom);
 	v->rom = NULL;
+	free(v->pages);
+	v->pages = NULL;
+	memset(v->page, 0, sizeof(v->page));
+	v->switched = 0;
+	free(v->flash);
+	v->flash = NULL;
+	v->flashSize = 0;
 }
 
 size_t intvStateSize(void) {
@@ -886,17 +1213,28 @@ size_t intvStateSize(void) {
 }
 
 void intvSave(const struct Intv* v, void* data) {
-	memcpy(data, "ARQINTV1", 8);
+	memcpy(data, "ARQINTV2", 8);
 	memcpy((uint8_t*) data + 8, &v->m, sizeof(v->m));
 }
 
 bool intvLoadState(struct Intv* v, const void* data, size_t size) {
-	if (size < intvStateSize() || memcmp(data, "ARQINTV1", 8)) {
+	if (size < intvStateSize() || memcmp(data, "ARQINTV2", 8)) {
 		return false;
 	}
-	memcpy(&v->m, (const uint8_t*) data + 8, sizeof(v->m));
-	// A state from a file or a netplay host may hold anything: the PSG's registers and envelope are
-	// brought into their ranges (no change to one this core saved)
-	intvPsgLoaded(&v->m.psg);
+	struct IntvMachine* const m = &v->m;
+	memcpy(m, (const uint8_t*) data + 8, sizeof(*m));
+	// A state from a file or a netplay host may hold anything: the PSGs' registers and envelopes are
+	// brought into their ranges, the pages and the JLP board's settings too (no change to one this core
+	// saved)
+	intvPsgLoaded(&m->psg);
+	intvEcsPsgLoaded(&m->ecsPsg);
+	for (int r = 0; r < 16; r++) {
+		m->page[r] &= 15;
+	}
+	m->jlpOn = v->layout.jlp && m->jlpOn;
+	if (v->layout.jlp) {
+		m->jlp[0x23] = v->flash ? JLP_FIRST_ROW : 0;
+		m->jlp[0x24] = v->flash ? (uint16_t) (JLP_FIRST_ROW + v->layout.jlpFlash * 8 - 1) : 0;
+	}
 	return true;
 }

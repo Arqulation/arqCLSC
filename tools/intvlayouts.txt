@@ -1,0 +1,76 @@
+# Layouts found by hand for raw dumps that neither MAME's lists nor a .rom twin place (tools/intvsets.py
+# reads this). An entry: the dump's CRC-32, then its segments in the dump's order as address:words
+# (hex), address:words/page for ROM switched the ECS's way, then any of ram=address:span:words:bits,
+# ecs, synth (the ECS's music keyboard), jlp=mode:sectors (the JLP board's mode, as in intv.h, and its
+# flash's sectors). A line that starts with a space goes on with the entry before. After '#', how the
+# layout was found. An entry for a dump MAME already places (by its hash file) only adds what it needs.
+#
+# Where calls land: a raw dump's JSR targets, mapped through a layout, mostly land on PSHR R5 (the
+# first instruction of nearly every subroutine) when the layout is right; tools/segfind.py finds the
+# file offset that does that best for each 4K of addresses.
+
+# A test cartridge's versions in 8K words: a 4K-word half for $5000 (its header) and one for $7000.
+# The first version has the $7000 half first: it's word for word the $7000 ROM of another test
+# cartridge MAME lists, and its second half is the next versions' $5000 half, word for word. The
+# others have the $5000 half first (as the one MAME knows by its hash file does).
+# (They're listed so that the layout guesser, which can't tell the two orders apart, isn't asked.)
+5f58f005 7000:1000 5000:1000
+942b2d47 5000:1000 7000:1000
+f1f43f53 5000:1000 7000:1000
+
+# A later version of that test cartridge: calls land at $5000 from the file's start, at $C000 from 8K
+# in, and at $4800 from 4K in, the 2K there twice over (a 2K ROM seen twice in 4K: $4000 and $4800)
+7b323a05 5000:1000 4000:1000 c000:1000
+
+# Its last version: calls land at $4800 from the file's start, $C000 from 2K in and $5000 from 6K in
+3728ce12 4800:800 c000:1000 5000:1000
+
+# A prototype: the common 16K-word layout, but with its segments in the order of their addresses
+# (calls land at $5000 from the start, $9000 from 8K in, $D000 from 16K in, $F000 from 20K in). It needs
+# the ECS: it shows its title only with it, it reads the ECS's PSG and UART, and 9 of its 33 calls
+# outside its own ROM land on routines of the ECS's ROM (those its own calls reach).
+be4d7996 5000:2000 9000:2000 d000:1000 f000:1000 ecs
+
+# Games that need the ECS, in dumps other than those of MAME's ECS list. The first, which MAME places
+# by its hash file without the ECS: 26 of its 36 calls outside its own ROM land on routines of the
+# ECS's ROM (games that don't use the ECS land 0 to 3 of theirs). The second: a later release of a game
+# MAME's ECS list has, the same words but for 12 in its $D000 part.
+bef0b0c7 5000:2000 d000:1000 ecs
+0e4920c1 5000:2000 d000:1000 f000:1000 ecs
+
+# Another build of a homebrew game whose .rom is in the set: the .rom's segments, each found in the dump
+# by its first words, trimmed to the words this build has (its variables sit elsewhere, so the words
+# differ in places)
+922fa5b4 4800:e 5000:1f83 7100:99f a000:1f07 c100:2fe1
+
+# Homebrew games built with IntyBASIC, in the order of their addresses: $2100-$2FFF, a start-up stub at
+# $4800, the cartridge header at $5000 (both found where these layouts put them), $5000-$6FFF,
+# $7100-$7FFF and $A000-$FFFF (where calls land, $A000 to the end of the file). The second uses the JLP
+# board's RAM, its multiplies and divides and its flash, with no .rom to say how much: it gets the board
+# on from reset (as its build expects: it never turns it on) with 100 sectors of flash, as the set's one
+# .rom for such a game asks
+a7ae1e65 2100:f00 4800:700 5000:2000 7100:f00 a000:6000
+fe1087f3 2100:f00 4800:100 5000:2000 7100:f00 a000:6000 jlp=3:100
+
+# A homebrew game switching ROM the ECS's way, for the JLP board: 45 pages of 4K words (each padded
+# with $FFFF), then a start-up stub at $4800, the header at $5000 and code from $C040 (calls from
+# everywhere land in $C040-$FFF1 where this puts it). The pages run page by page, 0 to 13, each by
+# address: $2000 (the pages its song table picks: 0 and 2 to 8), $7000 (the pages its code picks: 1 to
+# 13), $A000 and, where the page goes on past 4K, $B000. A page's $2000 and $7000 parts start 256 words
+# in; $A000's start at once. Its routines switch $A000 and $B000 to one page together: each of the 41
+# calls made just after one lands on PSHR R5 here. Its flash and the board: as the IntyBASIC games above.
+a1b83fdb 2000:1000/0 a000:1000/0 b000:1000/0
+ 7000:1000/1 a000:1000/1 b000:1000/1
+ 2000:1000/2 7000:1000/2 a000:1000/2
+ 2000:1000/3 7000:1000/3 a000:1000/3 b000:1000/3
+ 2000:1000/4 7000:1000/4 a000:1000/4
+ 2000:1000/5 7000:1000/5 a000:1000/5 b000:1000/5
+ 2000:1000/6 7000:1000/6 a000:1000/6 b000:1000/6
+ 2000:1000/7 7000:1000/7 a000:1000/7 b000:1000/7
+ 2000:1000/8 7000:1000/8 a000:1000/8 b000:1000/8
+ 7000:1000/9 a000:1000/9
+ 7000:1000/10 a000:1000/10 b000:1000/10
+ 7000:1000/11 a000:1000/11
+ 7000:1000/12 a000:1000/12 b000:1000/12
+ 7000:1000/13 a000:1000/13 b000:1000/13
+ 4800:726 5000:1785 c040:3fb2 jlp=3:100

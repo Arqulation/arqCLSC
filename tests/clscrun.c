@@ -5,9 +5,14 @@
 // Headless runner: clscrun <exec.bin> <grom.bin> <game> <frames> [picture.ppm] [sound.raw]
 // Runs an Intellivision game for a number of frames, printing a CRC of each frame's picture, and writes
 // the last picture as a PPM and all the sound as raw 16-bit stereo. INPUT names a file of lines
-// "frame pad disc keys" (pad 0 left, 1 right; disc 0-16; keys a hex INTV_KEY_* mask) to press from that
-// frame on. DUMP names a file to get a line a frame: the frame's number, R0 to R7, then the RAM at
-// $0100-$01EF and $0200-$035F, each a word in hex.
+// "frame pad disc keys" (pad 0 left, 1 right, 2 and 3 the ECS's; disc 0-16; keys a hex INTV_KEY_* mask)
+// to press from that frame on; pad 4 is the ECS's keyboard, disc a key (INTV_ECS_*) and keys 1 to hold
+// it, 0 to let it go. DUMP names a file to get a line a frame: the frame's number, R0 to R7, then the
+// RAM at $0100-$01EF and $0200-$035F, each a word in hex. ECS names the ECS's ROM, for games that need
+// it. LAYOUT gives the cartridge's layout in place of the one known for it: its segments in the file's
+// order as address:words (hex), address:words/page for switched ROM, then any of
+// ram=address:span:words:bits, ecs, synth, jlp=mode:sectors (as tools/intvlayouts.txt has them).
+// SHOTS=n keeps every nth frame's picture too, as picture.ppm.<frame>.
 //
 // clsctrace is the same built to trace, for comparing the CPU with MAME's (tools/intvtrace.lua and
 // intvtrace.py). TRACE names a file to get a line before each instruction (not the interrupt, nor one
@@ -110,6 +115,20 @@ static uint8_t* readFile(const char* path, size_t* size) {
 	return data;
 }
 
+// The picture as a PPM
+static void writePicture(const struct Intv* intv, const char* name) {
+	FILE* f = fopen(name, "wb");
+	if (f) {
+		fprintf(f, "P6\n%d %d\n255\n", INTV_WIDTH, INTV_HEIGHT);
+		for (int i = 0; i < INTV_WIDTH * INTV_HEIGHT; i++) {
+			uint32_t const c = intvColor(intv->picture[i]);
+			uint8_t const rgb[3] = { (uint8_t) (c >> 16), (uint8_t) (c >> 8), (uint8_t) c };
+			fwrite(rgb, 1, 3, f);
+		}
+		fclose(f);
+	}
+}
+
 int main(int argc, char** argv) {
 	if (argc < 5) {
 		fprintf(stderr, "usage: clscrun exec.bin grom.bin game frames [picture.ppm] [sound.raw]\n");
@@ -126,20 +145,74 @@ int main(int argc, char** argv) {
 	struct IntvLayout layout;
 	uint8_t* rom;
 	size_t romSize;
-	if (!intvLayoutFor(game, gameSize, &layout, &rom, &romSize)) {
+	const char* const given = getenv("LAYOUT");
+	if (given) {
+		// The file as it is, laid out as given
+		memset(&layout, 0, sizeof(layout));
+		rom = malloc(gameSize);
+		memcpy(rom, game, gameSize);
+		romSize = gameSize;
+		char words[1024];
+		snprintf(words, sizeof(words), "%s", given);
+		for (char* item = strtok(words, " "); item; item = strtok(NULL, " ")) {
+			unsigned a, b, c, d;
+			if (!strcmp(item, "ecs")) {
+				layout.ecs = true;
+			} else if (!strcmp(item, "synth")) {
+				layout.synth = true;
+			} else if (sscanf(item, "jlp=%u:%u", &a, &b) == 2) {
+				layout.jlp = (uint8_t) a;
+				layout.jlpFlash = (uint16_t) b;
+			} else if (sscanf(item, "ram=%x:%x:%x:%u", &a, &b, &c, &d) == 4) {
+				layout.ramAddress = (uint16_t) a;
+				layout.ramSpan = (uint16_t) b;
+				layout.ramWords = (uint16_t) c;
+				layout.ramBits = (uint8_t) d;
+			} else if (layout.segments < INTV_SEGMENTS && sscanf(item, "%x:%x", &a, &b) == 2) {
+				const char* const page = strchr(item, '/');
+				layout.segment[layout.segments++] = (struct IntvSegment) { (uint16_t) a, (uint16_t) b,
+					(uint8_t) (page ? atoi(page + 1) + 1 : 0) };
+			}
+		}
+	} else if (!intvLayoutFor(game, gameSize, &layout, &rom, &romSize)) {
 		fprintf(stderr, "clscrun: not a cartridge\n");
 		return 1;
 	}
 	fprintf(stderr, "layout:");
 	for (int s = 0; s < layout.segments; s++) {
 		fprintf(stderr, " %04x:%x", layout.segment[s].address, layout.segment[s].words);
+		if (layout.segment[s].page) {
+			fprintf(stderr, "/%d", layout.segment[s].page - 1);
+		}
 	}
 	if (layout.ramBits) {
 		fprintf(stderr, " ram %04x:%x/%d", layout.ramAddress, layout.ramSpan, layout.ramBits);
 	}
+	if (layout.ecs) {
+		fprintf(stderr, layout.synth ? " ecs synth" : " ecs");
+	}
+	if (layout.jlp) {
+		fprintf(stderr, " jlp %d:%d", layout.jlp, layout.jlpFlash);
+	}
 	fprintf(stderr, "\n");
+	size_t ecsSize = 0;
+	uint8_t* const ecs = getenv("ECS") ? readFile(getenv("ECS"), &ecsSize) : NULL;
+	if (ecs && ecsSize != INTV_ECS_SIZE) {
+		fprintf(stderr, "clscrun: the ECS's ROM isn't 24 KiB\n");
+		return 1;
+	}
+	if (layout.ecs && !ecs) {
+		fprintf(stderr, "clscrun: this game wants the ECS (ECS names its ROM)\n");
+	}
 	static struct Intv intv;
-	if (!intvLoad(&intv, exec, grom, rom, romSize, &layout)) {
+	bool const loaded = intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs);
+	// The machine keeps its own copies
+	free(exec);
+	free(grom);
+	free(game);
+	free(rom);
+	free(ecs);
+	if (!loaded) {
 		fprintf(stderr, "clscrun: can't load\n");
 		return 1;
 	}
@@ -147,6 +220,7 @@ int main(int argc, char** argv) {
 	FILE* sound = argc > 6 ? fopen(argv[6], "wb") : NULL;
 	FILE* input = getenv("INPUT") ? fopen(getenv("INPUT"), "r") : NULL;
 	FILE* dump = getenv("DUMP") ? fopen(getenv("DUMP"), "w") : NULL;
+	int const shots = getenv("SHOTS") ? atoi(getenv("SHOTS")) : 0;
 #ifdef INTV_TRACE
 	traceFile = getenv("TRACE") ? fopen(getenv("TRACE"), "w") : NULL;
 	traceFrom = getenv("TRACE_FROM") ? (uint32_t) atoi(getenv("TRACE_FROM")) : 0;
@@ -172,14 +246,24 @@ int main(int argc, char** argv) {
 	}
 	for (int frame = 0; frame < frames; frame++) {
 		while (nextFrame == frame) {
-			intv.pad[nextPad & 1].disc = (uint8_t) nextDisc;
-			intv.pad[nextPad & 1].keys = (uint16_t) nextKeys;
+			if (nextPad == 4) {
+				uint64_t const bit = 1ull << (nextDisc & 63);
+				intv.keyboard = nextKeys ? intv.keyboard | bit : intv.keyboard & ~bit;
+			} else {
+				intv.pad[nextPad & 3].disc = (uint8_t) nextDisc;
+				intv.pad[nextPad & 3].keys = (uint16_t) nextKeys;
+			}
 			if (fscanf(input, "%d %d %d %x", &nextFrame, &nextPad, &nextDisc, &nextKeys) != 4) {
 				nextFrame = -1;
 			}
 		}
 		intvRunFrame(&intv);
 		printf("%d %08lx\n", frame, crc32(0, intv.picture, sizeof(intv.picture)));
+		if (shots > 0 && argc > 5 && (frame + 1) % shots == 0) {
+			char name[4096];
+			snprintf(name, sizeof(name), "%s.%d", argv[5], frame + 1);
+			writePicture(&intv, name);
+		}
 		if (dump) {
 			fprintf(dump, "%d", frame);
 			for (int r = 0; r < 8; r++) {
@@ -198,16 +282,7 @@ int main(int argc, char** argv) {
 		}
 	}
 	if (argc > 5) {
-		FILE* f = fopen(argv[5], "wb");
-		if (f) {
-			fprintf(f, "P6\n%d %d\n255\n", INTV_WIDTH, INTV_HEIGHT);
-			for (int i = 0; i < INTV_WIDTH * INTV_HEIGHT; i++) {
-				uint32_t const c = intvColor(intv.picture[i]);
-				uint8_t const rgb[3] = { (uint8_t) (c >> 16), (uint8_t) (c >> 8), (uint8_t) c };
-				fwrite(rgb, 1, 3, f);
-			}
-			fclose(f);
-		}
+		writePicture(&intv, argv[5]);
 	}
 	if (sound) {
 		fclose(sound);

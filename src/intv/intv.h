@@ -11,7 +11,8 @@
 #include <stdint.h>
 
 // The Mattel Intellivision: the CP1610 CPU, the STIC (AY-3-8900) drawing the picture and the AY-3-8914
-// PSG, with the EXEC and GROM ROMs, and a cartridge.
+// PSG, with the EXEC and GROM ROMs, and a cartridge; and the add-ons cartridges use: the ECS and the
+// JLP board.
 
 // The picture: the STIC's 159 by 96 display (each of its rows two scan lines) in a border, one pixel per
 // STIC pixel across and one per scan line down
@@ -51,18 +52,44 @@ struct IntvPad {
 	uint16_t keys;
 };
 
-// Where a cartridge's ROM goes: up to 16 segments, each a number of words at an address
+// Where a cartridge's ROM goes: segments, each a number of words at an address. ROM switched the ECS's
+// way (a write of $xA5y to $xFFF shows page y of the 4K words at $x000) has its page too.
 struct IntvSegment {
 	uint16_t address, words;
+	uint8_t page; // 0 for ROM that isn't switched, else its page plus 1
 };
+enum { INTV_SEGMENTS = 64 };
+// The JLP board's modes (Left Turn Only's, for new games): its RAM and accelerators answer from reset
+// or only after a program turns them on, and it has flash memory for saves or not
+enum { INTV_JLP_NONE, INTV_JLP_ON, INTV_JLP_OFF_FLASH, INTV_JLP_ON_FLASH };
 struct IntvLayout {
-	struct IntvSegment segment[16];
+	struct IntvSegment segment[INTV_SEGMENTS];
 	int segments;
 	// RAM on the cartridge: its address, the words it answers through from there (its own repeated if
 	// fewer), its words and its width in bits (8 or 16), or none
 	uint16_t ramAddress, ramSpan, ramWords;
 	uint8_t ramBits;
+	// What the cartridge needs besides: the ECS (with its music keyboard in place of its typing one, for
+	// synth), and the JLP board (INTV_JLP_*) with its flash's sectors (768 words each)
+	bool ecs, synth;
+	uint8_t jlp;
+	uint16_t jlpFlash;
 };
+
+// The ECS's keyboard: its keys by the row its PSG's port A drives low to read them (0-6) and the bit of
+// port B each pulls low, as row * 8 + bit
+enum {
+	INTV_ECS_LEFT = 0, INTV_ECS_PERIOD, INTV_ECS_SEMICOLON, INTV_ECS_P, INTV_ECS_ESC, INTV_ECS_0, INTV_ECS_RETURN,
+	INTV_ECS_COMMA = 8, INTV_ECS_M, INTV_ECS_K, INTV_ECS_I, INTV_ECS_9, INTV_ECS_8, INTV_ECS_O, INTV_ECS_L,
+	INTV_ECS_N = 16, INTV_ECS_B, INTV_ECS_H, INTV_ECS_Y, INTV_ECS_7, INTV_ECS_6, INTV_ECS_U, INTV_ECS_J,
+	INTV_ECS_V = 24, INTV_ECS_C, INTV_ECS_F, INTV_ECS_R, INTV_ECS_5, INTV_ECS_4, INTV_ECS_T, INTV_ECS_G,
+	INTV_ECS_X = 32, INTV_ECS_Z, INTV_ECS_S, INTV_ECS_W, INTV_ECS_3, INTV_ECS_2, INTV_ECS_E, INTV_ECS_D,
+	INTV_ECS_SPACE = 40, INTV_ECS_DOWN, INTV_ECS_UP, INTV_ECS_Q, INTV_ECS_1, INTV_ECS_RIGHT, INTV_ECS_CTL, INTV_ECS_A,
+	INTV_ECS_SHIFT = 55,
+};
+// The ECS's music keyboard, scanned the same way: its 49 keys from the lowest up (C2 to C6) on rows 0 to
+// 5 a bit each from bit 0, but for the top one, row 6's bit 7
+enum { INTV_SYNTH_KEYS = 49, INTV_SYNTH_TOP = 55 };
 
 // What's saved: everything but the ROMs
 struct IntvMachine {
@@ -73,6 +100,16 @@ struct IntvMachine {
 	uint8_t gram[0x200];
 	uint16_t stic[0x40];
 	uint16_t cartRam[0x1000];
+	// The page each 4K words at $x000 shows of switched ROM
+	uint8_t page[16];
+	// The ECS: its 8-bit RAM at $4000-$47FF and its PSG at $00F0-$00FF
+	uint8_t ecsRam[0x800];
+	struct Ay8910 ecsPsg;
+	// The JLP board: whether it answers, its words at $8000-$9FFF (RAM at $8040-$9F7F, the rest its
+	// registers), and its random numbers' state
+	uint8_t jlpOn;
+	uint16_t jlp[0x2000];
+	uint32_t jlpRandom;
 	// The frame: cycles since it began (with VBLANK), whether the CPU can reach the STIC and graphics
 	// memory (bus copy, early in VBLANK), whether the interrupt is waiting to be taken, whether $0020
 	// has been written (the display enabled) and whether this frame's display is on
@@ -97,9 +134,21 @@ struct Intv {
 	uint8_t grom[INTV_GROM_SIZE];
 	uint16_t* rom; // the cartridge's 64K words, NULL where none
 	uint8_t romPage[256]; // which 256-word pages it fills
+	// Switched ROM: each 4K words' pages (NULL where none), all in one block, and which 4Ks have any
+	uint16_t* page[16][16];
+	uint16_t* pages;
+	uint16_t switched;
 	struct IntvLayout layout;
-	// Inputs for the frame running: the left and right hand controllers
-	struct IntvPad pad[2];
+	// Whether the ECS is plugged in (the layout asked for it and its ROM was given)
+	bool ecs;
+	// The JLP board's flash, as jzIntv saves it (each row's 96 words little-endian, erased to $FF), and
+	// its size in bytes
+	uint8_t* flash;
+	size_t flashSize;
+	// Inputs for the frame running: the left and right hand controllers, then the ECS's two
+	struct IntvPad pad[4];
+	// The ECS keyboard's keys held, a bit for each (INTV_ECS_*, or the music keyboard's)
+	uint64_t keyboard;
 	// The frame drawn: a colour (0-15) per pixel
 	uint8_t picture[INTV_WIDTH * INTV_HEIGHT];
 	// The frame's sound, stereo pairs (both sides the same)
@@ -116,8 +165,11 @@ struct Intv {
 uint32_t intvColor(int index);
 
 // exec is the EXEC ROM (8 KiB), grom the GROM (2 KiB); rom the cartridge's words (big-endian) laid out
-// as layout says
-bool intvLoad(struct Intv*, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout);
+// as layout says. ecs is the ECS's ROM (24 KiB: its 4K words for $2000 page 1, $7000 page 0, $E000 page
+// 1), plugged in when the layout asks for it, or NULL.
+bool intvLoad(struct Intv*, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout,
+	const uint8_t* ecs);
+enum { INTV_ECS_SIZE = 0x6000 };
 void intvUnload(struct Intv*);
 void intvReset(struct Intv*);
 void intvRunFrame(struct Intv*);
@@ -126,6 +178,7 @@ size_t intvStateSize(void);
 void intvSave(const struct Intv*, void* data);
 bool intvLoadState(struct Intv*, const void* data, size_t size);
 
-// A cartridge's layout from its file: a .rom (Intellicart format) holds its own; for a raw dump (.int or
-// .bin), the layout known for it by CRC, else the common one (8K words at $5000, then $D000, $F000)
+// A cartridge's layout from its file: a .rom (Intellicart format) holds its own, and any tags after it
+// say whether it needs the JLP board; for a raw dump (.int or .bin), the layout known for it by CRC,
+// else the common one (8K words at $5000, then $D000, $F000)
 bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, uint8_t** rom, size_t* romSize);

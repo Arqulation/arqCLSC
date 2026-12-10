@@ -27,7 +27,15 @@ follow, one at a time.
   - Cartridges as a raw dump (`.int` or `.bin`), placed in memory as MAME's software list or its hash
     file for loose dumps has the cartridge, or as the `.rom` of the same game in No-Intro's set has it,
     found by its CRC, or else where its jumps land; or as an Intellicart `.rom`, which says where its own
-    pieces and its RAM go. Boards with RAM have it. From an archive holding both, the `.rom` is taken.
+    pieces and its RAM go. Boards with RAM have it, and ROM switched in pages (written to `$xFFF`, as
+    the ECS switches its own) has it switched. From an archive holding both, the `.rom` is taken.
+  - The add-ons the games use:
+    - The Entertainment Computer System, for the games that need it, with its ROM in the system
+      folder (`ecs.bin`, the pieces in MAME's `intv.zip`, or No-Intro's `[BIOS] Entertainment Computer
+      System EXEC-BASIC (USA, Europe).bin`): its RAM, its second PSG, its keyboard (or its music
+      keyboard, for the game played on that) and its two more hand controllers.
+    - The JLP board of later cartridges: its RAM, multiplier and divider, CRC and random numbers, and
+      its flash, kept as the game's save RAM.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
@@ -50,6 +58,13 @@ games play with, unless Swap Controllers is on.
 | R3, L3 | The keys 5 and 0 |
 | X | The key 0, with Keypad on Right Stick off |
 | Keyboard | The number pad and the row of digits are controller 1's keypad, the number pad's Enter Enter and its decimal point Clear |
+
+With the ECS, controllers 3 and 4 are its hand controllers, and the keyboard is its keyboard: letters,
+digits, punctuation, Return, Esc, Space, Ctrl, Shift and the arrows as they're marked (the number pad
+stays controller 1's keypad). For the game played on its music keyboard, the computer's keyboard is
+laid out as a tracker's: the bottom row of letters (Z to /) the white keys from a C and the row above
+the black keys; the top row of letters (Q to ]) and the digits the same from the C an octave up; Page
+Up and Page Down move both an octave.
 
 ## Options
 
@@ -101,11 +116,11 @@ goes in `~/.config/arq_clsc/system`, and states and screenshots in `~/.local/sha
 ## Diagnostics
 
 `clscrun <exec.bin> <grom.bin> <game> <frames> [picture.ppm] [sound.raw]` runs a game headless and
-prints a CRC of each frame's picture, and the cartridge's layout; it writes the last frame and all the
-sound (16-bit stereo) when asked. `INPUT=<file>` presses buttons by a file of lines "frame pad disc keys"
-(see the top of `tests/clscrun.c`). `coretest <core> <game>` drives any libretro core and checks that a
-save state taken and loaded again replays the same picture and sound; its variables are listed at the
-top of `tests/coretest.c`.
+prints a CRC of each frame's picture, and the cartridge's layout; it writes the last frame and all
+the sound (16-bit stereo) when asked. `INPUT=<file>` presses buttons by a file of lines "frame pad
+disc keys" (see the top of `tests/clscrun.c`); `ECS=` names the ECS's ROM. `coretest <core> <game>`
+drives any libretro core and checks that a save state taken and loaded again replays the same
+picture and sound; its variables are listed at the top of `tests/coretest.c`.
 
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
@@ -114,16 +129,16 @@ interrupt and input and ended each frame, which `clsctrace` then does at the sam
 `tools/intvtrace.py compare` gives the first instruction whose registers differ and the instructions
 whose cycles do (see the top of `tests/clscrun.c`).
 
-`tools/intvsets.py` makes `src/intv/layouts.inc`, the table of where each cartridge's ROM goes, from
-MAME's software list (`hash/intv.xml`) and its hash file for loose dumps (`hash/intv.hsi`); with
-`--check` it says which files the table knows.
+`tools/intvsets.py` makes `src/intv/layouts.inc`, the table of where each cartridge's ROM goes and
+what it needs, from MAME's software lists (`hash/intv.xml`, `hash/intvecs.xml`) and its hash file for
+loose dumps (`hash/intv.hsi`), the layouts found by hand in `tools/intvlayouts.txt` (each with how it
+was found; `tools/segfind.py` helps), and the `.rom` twins of raw dumps in a set; with `--check` it
+says which files the table knows.
 
 ## Known gaps
 
-- No Entertainment Computer System, Intellivoice, Keyboard Component or other add-ons, so the games
-  that need them don't start.
-- An Intellicart `.rom` gets its RAM (one block of it) but not its bank switching, and there's no JLP
-  or other later cartridge hardware.
+- No Intellivoice or Keyboard Component, and no ECS cassette or printer.
+- An Intellicart `.rom` gets its RAM (one block of it) but not the Intellicart's own bank switching.
 - A raw dump whose layout MAME doesn't list and can't be told from its jumps starts in the wrong
   place. `.cfg` files beside a `.bin` aren't read; its `.rom` twin, where there is one, plays.
 - NTSC only.
@@ -143,10 +158,11 @@ Written from the manufacturers' documents: General Instrument's CP-1600 Micropro
 (May 1975), its 1978 GIMINI book of TV game circuits, and its AY-3-8910 family data sheet.
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
-(BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map and
-cartridge boards) and its software list and hash file (CC0), from which `tools/intvsets.py` makes the
-table of cartridge layouts; and **jzIntv's documentation** (Joe Zbiciak and others), for the STIC's
-and the hand controllers' details.
+(BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,
+cartridge boards and the ECS's keyboards) and its software lists and hash file
+(CC0), from which `tools/intvsets.py` makes the table of cartridge layouts; and **jzIntv's
+documentation** (Joe Zbiciak and others), for the STIC's and the hand controllers' details, the ECS,
+switched ROM and the JLP board.
 
 ## License
 

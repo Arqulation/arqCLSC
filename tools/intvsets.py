@@ -2,15 +2,18 @@
 # Copyright (c) 2026 Magnominus
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# intvsets.py <MAME's hash/intv.xml> <hash/intv.hsi> [<file>...] > src/intv/layouts.inc: where each
-# Intellivision cartridge in MAME's software list puts its ROM, by the CRC-32 of its ROM's areas joined in
-# the list's order (as a raw dump, an .int or .bin, holds them), with any RAM on the board; then, for
-# dumps the list doesn't have, where MAME puts them by its hash file for loose dumps (intv.hsi, by
-# CRC-32); then, for raw dumps that neither knows, where an Intellicart .rom among the files given (loose
-# or in .zips: a set that has both forms of a game) puts the same words, with that .rom's RAM. No names.
+# intvsets.py <MAME's hash/intv.xml> <hash/intvecs.xml> <hash/intv.hsi> <tools/intvlayouts.txt>
+# [<file>...] > src/intv/layouts.inc: where each Intellivision cartridge in MAME's software lists puts its
+# ROM, by the CRC-32 of its ROM's areas joined in the list's order (as a raw dump, an .int or .bin, holds
+# them), with any RAM on the board, and for those of its ECS list (intvecs.xml) that they need the ECS
+# (and its music keyboard, where the list says so);
+# then, for dumps the lists don't have, where MAME puts them by its hash file for loose dumps (intv.hsi,
+# by CRC-32); then the layouts found by hand in intvlayouts.txt; then, for raw dumps none of those
+# knows, where an Intellicart .rom among the files given (loose or in .zips: a set that has both forms of
+# a game) puts the same words, with that .rom's RAM and any JLP board its tags ask for. No names.
 #
-# intvsets.py --check <intv.xml> <intv.hsi> <file>...: which files (or files inside .zips) the table
-# knows.
+# intvsets.py --check <intv.xml> <intvecs.xml> <intv.hsi> <intvlayouts.txt> <file>...: which files (or
+# files inside .zips) the table knows.
 import sys
 import zipfile
 import zlib
@@ -55,9 +58,12 @@ def crc32_combine(crc1, crc2, len2):
     return crc1 ^ crc2
 
 
-def layouts(path):
+def layouts(path, ecs=False, found=None):
+    # Each entry: (segments, ram, slot, needs) with segments (address, words, page) (page 0 for ROM that
+    # isn't switched, else the page plus 1), ram (address, span, words, bits) or None, and needs a
+    # dict of what else the cartridge needs ('ecs', 'jlp', 'flash')
     root = ET.parse(path).getroot()
-    found = {}
+    found = {} if found is None else found
     for software in root.findall('software'):
         for part in software.findall('part'):
             slot = None
@@ -74,18 +80,34 @@ def layouts(path):
                     ram = size
                     continue
                 roms = [rom for rom in area.findall('rom') if rom.get('crc')]
+                address = int(name, 16)
+                if len(roms) > 1 and all(rom.get('offset') for rom in roms):
+                    # ROM switched the ECS's way: each piece a page of the area's first 4K words
+                    pieceSize = int(roms[0].get('size'), 0)
+                    if any(int(rom.get('size'), 0) != pieceSize or int(rom.get('offset'), 0) != n * pieceSize
+                           for n, rom in enumerate(roms)) or pieceSize > 0x2000:
+                        segments = None
+                        break
+                    for n, rom in enumerate(roms):
+                        segments.append((address, pieceSize // 2, n + 1))
+                        piece = int(rom.get('crc'), 16)
+                        crc = piece if crc is None else crc32_combine(crc, piece, pieceSize)
+                    continue
                 if len(roms) != 1 or int(roms[0].get('size'), 0) != size:
                     segments = None
                     break
-                address = int(name, 16)
-                segments.append((address, size // 2))
+                segments.append((address, size // 2, 0))
                 piece = int(roms[0].get('crc'), 16)
                 crc = piece if crc is None else crc32_combine(crc, piece, size)
             if not segments or crc is None:
                 continue
             # The boards with RAM: 8-bit RAM at $D000 (intv_ram) or $8800 (intv_gfact)
             ramAddress = {'intv_ram': 0xD000, 'intv_gfact': 0x8800}.get(slot)
-            found[crc] = (segments, (ramAddress, 0x800, ram, 8) if ramAddress and ram else None, slot)
+            needs = {'ecs': True} if ecs else {}
+            for info in software.findall('info'):
+                if info.get('name') == 'usage' and 'Music Synthesizer' in info.get('value', ''):
+                    needs['synth'] = True
+            found[crc] = (segments, (ramAddress, 0x800, ram, 8) if ramAddress and ram else None, slot, needs)
     return found
 
 
@@ -110,16 +132,79 @@ def loose(path, found):
             if address == 0x4000:
                 address = 0x4800
             if words:
-                segments.append((address, words))
+                segments.append((address, words, 0))
         ram = None
         if fields[5]:
             address, words = (fields[5] >> 4) * 0x1000, (fields[5] & 15) * 0x800
             if (address, words) in ((0xD000, 0x800), (0x8800, 0x800)):
                 ram = (address, 0x800, words, 8)
         if segments:
-            found[crc] = (segments, ram, None)
+            found[crc] = (segments, ram, None, {})
             added += 1
     return added
+
+
+def byHand(path, found):
+    # intvlayouts.txt: a line for each dump: its CRC-32, then its segments as address:words (hex, in
+    # the dump's order), address:words/page for switched ROM, and any of ram=address:span:words:bits,
+    # ecs, synth, jlp=mode:sectors; '#' starts a comment (why the layout is what it is); a line that
+    # starts with a space goes on with the one before. A dump MAME already places may only gain needs.
+    entries = []
+    for line in open(path):
+        items = line.split('#', 1)[0].split()
+        if items and line[0] in ' \t' and entries:
+            entries[-1] += items
+        elif items:
+            entries.append(items)
+    added = 0
+    for line in entries:
+        crc = int(line[0], 16)
+        segments, ram, needs = [], None, {}
+        for item in line[1:]:
+            if item in ('ecs', 'synth'):
+                needs[item] = True
+            elif item.startswith('jlp='):
+                mode, sectors = item[4:].split(':')
+                needs['jlp'], needs['flash'] = int(mode), int(sectors)
+            elif item.startswith('ram='):
+                address, span, words, bits = item[4:].split(':')
+                ram = (int(address, 16), int(span, 16), int(words, 16), int(bits))
+            else:
+                place, _, page = item.partition('/')
+                address, words = place.split(':')
+                segments.append((int(address, 16), int(words, 16), int(page) + 1 if page else 0))
+        if crc in found:
+            # One MAME already places: only what else it needs may be added
+            if found[crc][0] != segments or ram:
+                sys.exit('%08x is already known, laid out otherwise' % crc)
+            found[crc][3].update(needs)
+            continue
+        found[crc] = (segments, ram, 'hand', needs)
+        added += 1
+    return added
+
+
+def romTags(data):
+    # What a .rom's tags after its tables ask for: the game attributes' (type 6) JLP mode and flash
+    at = 3
+    for _ in range(min(data[1], 16)):
+        at += 2 + (data[at + 1] - data[at] + 1) * 512 + 2
+    at += 50
+    needs = {}
+    while at < len(data) and data[at]:
+        more = data[at] >> 6
+        length = data[at] & 0x3F
+        for b in range(more):
+            length |= data[at + 1 + b] << (6 + 8 * b)
+        kind = at + 1 + more
+        body = data[kind + 1:kind + 1 + length]
+        if kind < len(data) and data[kind] == 6 and len(body) >= 4 and body[3] >> 6:
+            needs['jlp'] = body[3] >> 6
+            needs['flash'] = ((body[3] & 3) << 8 | body[4]) if len(body) >= 5 else 0
+            if needs['jlp'] in (2, 3) and not needs['flash']:
+                needs['jlp'] = 1
+        at = kind + 1 + length + 2
+    return needs
 
 
 def intellicart(data):
@@ -208,14 +293,14 @@ def twins(paths, found):
         for data in datas:
             rom = intellicart(data)
             if rom:
-                roms.append(rom)
+                roms.append(rom + (romTags(data),))
             elif len(data) % 2 == 0 and zlib.crc32(data) not in found:
                 dumps.append(data)
     added = 0
     for data in dumps:
         dump = [data[2 * i] << 8 | data[2 * i + 1] for i in range(len(data) // 2)]
         crc = zlib.crc32(data)
-        for image, _, ram in roms:
+        for image, _, ram, needs in roms:
             placed = runs(dump, image)
             if not placed or len(placed) > 8:
                 continue
@@ -227,7 +312,7 @@ def twins(paths, found):
             ramWords = 1
             while ram and ramWords < ram[1]:
                 ramWords <<= 1
-            entry = (placed, (ram[0], ram[1], ramWords, 16) if ram else None, 'twin')
+            entry = ([(a, w, 0) for a, w in placed], (ram[0], ram[1], ramWords, 16) if ram else None, 'twin', needs)
             if crc in found and found[crc] != entry:
                 sys.exit('two .roms place the dump %08x differently' % crc)
             if crc not in found:
@@ -236,17 +321,19 @@ def twins(paths, found):
     return added
 
 
-def table(xml, hsi, others=()):
+def table(xml, ecsXml, hsi, hand, others=()):
     found = layouts(xml)
+    layouts(ecsXml, True, found)
     loose(hsi, found)
+    byHand(hand, found)
     twins(others, found)
     return found
 
 
 def main():
     if sys.argv[1] == '--check':
-        known = table(sys.argv[2], sys.argv[3])
-        for name in sys.argv[4:]:
+        known = table(*sys.argv[2:6])
+        for name in sys.argv[6:]:
             datas = []
             if name.lower().endswith('.zip'):
                 with zipfile.ZipFile(name) as z:
@@ -259,20 +346,26 @@ def main():
                 crc = zlib.crc32(data)
                 print('%s %08x %d %s' % ('known' if crc in known else 'unknown', crc, len(data), name))
         return
-    known = table(sys.argv[1], sys.argv[2], sys.argv[3:])
-    print("// Made by tools/intvsets.py from MAME's software list (hash/intv.xml), its hash file for loose dumps")
-    print("// (hash/intv.hsi) and the .rom twins of raw dumps in a set: where each cartridge's ROM goes, by the")
-    print("// CRC-32 of its raw dump. Each: the CRC; the RAM on its board (address, span, words and width, all 0")
-    print("// for none); and its segments (address and words). MAME's first, then the twins'.")
+    known = table(*sys.argv[1:5], sys.argv[5:])
+    print("// Made by tools/intvsets.py from MAME's software lists (hash/intv.xml, intvecs.xml), its hash file for")
+    print("// loose dumps (hash/intv.hsi), tools/intvlayouts.txt and the .rom twins of raw dumps in a set: where")
+    print("// each cartridge's ROM goes, by the CRC-32 of its raw dump. Each: the CRC; the RAM on its board")
+    print("// (address, span, words and width, all 0 for none); whether it needs the ECS, and its music keyboard;")
+    print("// the JLP board's mode and flash sectors; and its segments (address, words and page plus 1, 0 for")
+    print("// ROM not switched).")
+    print("// MAME's and those found by hand first, then the twins'.")
     for name, twin in (('intvKnownList', False), ('intvTwinList', True)):
         print('const struct IntvKnown %s[] = {' % name)
         for crc in sorted(known):
-            segments, ram, slot = known[crc]
+            segments, ram, slot, needs = known[crc]
             if (slot == 'twin') != twin:
                 continue
-            pieces = ', '.join('{ 0x%04x, 0x%04x }' % s for s in segments)
+            pieces = ', '.join('{ 0x%04x, 0x%04x, %d }' % s for s in segments)
             ramText = '0x%04x, 0x%04x, 0x%04x, %d' % ram if ram else '0, 0, 0, 0'
-            print('\t{ 0x%08x, %s, %d, { %s } },' % (crc, ramText, len(segments), pieces))
+            needText = '%d, %d, %d, %d' % (1 if needs.get('ecs') else 0, 1 if needs.get('synth') else 0,
+                                           needs.get('jlp', 0), needs.get('flash', 0))
+            print('\t{ 0x%08x, %s, %s, %d, (const struct IntvSegment[]) { %s } },' % (
+                crc, ramText, needText, len(segments), pieces))
         print('};')
         print('const size_t %s = sizeof(%s) / sizeof(*%s);' % (name.replace('List', 'Count'), name, name))
 

@@ -25,7 +25,11 @@
 // top ones), Y (lower left) and A (lower right); its keypad is Start (Enter), Select (Clear), L, R, L2
 // and R2 (1 to 4) and the right stick, which points at the keys 1 to 9 as they're laid out, with R3 for
 // 5 and L3 for 0 (X for 0 when the stick is off). The keyboard's number pad and its row of digits are the
-// first controller's keypad too.
+// first controller's keypad too. A game that needs the ECS has it, with its ROM from the system folder:
+// pads 3 and 4 are its hand controllers, and the keyboard is its keyboard (the number pad staying the
+// first controller's keypad); or, for a game played on its music keyboard, that: the bottom row of
+// letters (Z to /) and the row above for its black keys from one C, the top row of letters (Q to ]) and
+// the digits from the C an octave up, Page Up and Page Down moving both an octave.
 
 static retro_environment_t environ_cb;
 static retro_video_refresh_t video_cb;
@@ -94,7 +98,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "Hand Controller", RETRO_DEVICE_JOYPAD },
 	};
 	static const struct retro_controller_info info[] = {
-		{ pads, 1 }, { pads, 1 }, { NULL, 0 },
+		{ pads, 1 }, { pads, 1 }, { pads, 1 }, { pads, 1 }, { NULL, 0 },
 	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) info);
 	optionsGive(cb, &options);
@@ -174,9 +178,9 @@ static void giveDescriptors(void) {
 		{ RETRO_DEVICE_ID_JOYPAD_SELECT, "Clear" }, { RETRO_DEVICE_ID_JOYPAD_L, "1" },
 		{ RETRO_DEVICE_ID_JOYPAD_R, "2" }, { RETRO_DEVICE_ID_JOYPAD_L2, "3" }, { RETRO_DEVICE_ID_JOYPAD_R2, "4" },
 	};
-	static struct retro_input_descriptor descriptors[2 * 20 + 1];
+	static struct retro_input_descriptor descriptors[4 * 20 + 1];
 	unsigned count = 0;
-	for (unsigned port = 0; port < 2; port++) {
+	for (unsigned port = 0; port < (intv.ecs ? 4u : 2u); port++) {
 		for (size_t i = 0; i < sizeof(buttons) / sizeof(*buttons); i++) {
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, buttons[i].id, buttons[i].name };
 		}
@@ -294,7 +298,7 @@ static struct IntvPad readPad(unsigned port) {
 	}
 	if (port == 0) {
 		// The number pad: its digits, Enter, and the decimal point as Clear; and the row of digits, for a
-		// keyboard without a number pad
+		// keyboard without a number pad (unless the ECS's keyboard has them)
 		static const struct {
 			unsigned key;
 			uint16_t intvKey;
@@ -307,13 +311,84 @@ static struct IntvPad readPad(unsigned port) {
 			{ RETROK_4, INTV_KEY_4 }, { RETROK_5, INTV_KEY_5 }, { RETROK_6, INTV_KEY_6 }, { RETROK_7, INTV_KEY_7 },
 			{ RETROK_8, INTV_KEY_8 }, { RETROK_9, INTV_KEY_9 },
 		};
-		for (size_t i = 0; i < sizeof(numberPad) / sizeof(*numberPad); i++) {
+		size_t const keys = sizeof(numberPad) / sizeof(*numberPad) - (intv.ecs ? 10 : 0);
+		for (size_t i = 0; i < keys; i++) {
 			if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, numberPad[i].key)) {
 				pad.keys |= numberPad[i].intvKey;
 			}
 		}
 	}
 	return pad;
+}
+
+// The ECS's music keyboard from the computer's, as a tracker lays it out: the lower rows from the C
+// synthLow keys above the lowest, the upper ones from the C above that
+static int synthLow = 12;
+static bool synthShifting;
+
+static uint64_t readSynth(void) {
+	static const unsigned lower[] = {
+		RETROK_z, RETROK_s, RETROK_x, RETROK_d, RETROK_c, RETROK_v, RETROK_g, RETROK_b, RETROK_h, RETROK_n, RETROK_j,
+		RETROK_m, RETROK_COMMA, RETROK_l, RETROK_PERIOD, RETROK_SEMICOLON, RETROK_SLASH,
+	};
+	static const unsigned upper[] = {
+		RETROK_q, RETROK_2, RETROK_w, RETROK_3, RETROK_e, RETROK_r, RETROK_5, RETROK_t, RETROK_6, RETROK_y, RETROK_7,
+		RETROK_u, RETROK_i, RETROK_9, RETROK_o, RETROK_0, RETROK_p, RETROK_LEFTBRACKET, RETROK_EQUALS, RETROK_RIGHTBRACKET,
+	};
+	bool const up = input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_PAGEUP);
+	bool const down = input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_PAGEDOWN);
+	if ((up || down) && !synthShifting) {
+		synthLow += up ? 12 : -12;
+		synthLow = synthLow < 0 ? 0 : synthLow > 24 ? 24 : synthLow;
+	}
+	synthShifting = up || down;
+	uint64_t held = 0;
+	for (int row = 0; row < 2; row++) {
+		const unsigned* const keys = row ? upper : lower;
+		int const count = row ? (int) (sizeof(upper) / sizeof(*upper)) : (int) (sizeof(lower) / sizeof(*lower));
+		for (int i = 0; i < count; i++) {
+			int const note = synthLow + row * 12 + i;
+			if (note < INTV_SYNTH_KEYS && input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, keys[i])) {
+				held |= 1ull << (note == INTV_SYNTH_KEYS - 1 ? INTV_SYNTH_TOP : note);
+			}
+		}
+	}
+	return held;
+}
+
+// The ECS's keyboard from the computer's: its letters, digits and punctuation as they are; Return,
+// Escape, Ctrl, Shift (either), Space and the arrows
+static uint64_t readKeyboard(void) {
+	static const struct {
+		unsigned key;
+		uint8_t ecsKey;
+	} keys[] = {
+		{ RETROK_a, INTV_ECS_A }, { RETROK_b, INTV_ECS_B }, { RETROK_c, INTV_ECS_C }, { RETROK_d, INTV_ECS_D },
+		{ RETROK_e, INTV_ECS_E }, { RETROK_f, INTV_ECS_F }, { RETROK_g, INTV_ECS_G }, { RETROK_h, INTV_ECS_H },
+		{ RETROK_i, INTV_ECS_I }, { RETROK_j, INTV_ECS_J }, { RETROK_k, INTV_ECS_K }, { RETROK_l, INTV_ECS_L },
+		{ RETROK_m, INTV_ECS_M }, { RETROK_n, INTV_ECS_N }, { RETROK_o, INTV_ECS_O }, { RETROK_p, INTV_ECS_P },
+		{ RETROK_q, INTV_ECS_Q }, { RETROK_r, INTV_ECS_R }, { RETROK_s, INTV_ECS_S }, { RETROK_t, INTV_ECS_T },
+		{ RETROK_u, INTV_ECS_U }, { RETROK_v, INTV_ECS_V }, { RETROK_w, INTV_ECS_W }, { RETROK_x, INTV_ECS_X },
+		{ RETROK_y, INTV_ECS_Y }, { RETROK_z, INTV_ECS_Z },
+		{ RETROK_0, INTV_ECS_0 }, { RETROK_1, INTV_ECS_1 }, { RETROK_2, INTV_ECS_2 }, { RETROK_3, INTV_ECS_3 },
+		{ RETROK_4, INTV_ECS_4 }, { RETROK_5, INTV_ECS_5 }, { RETROK_6, INTV_ECS_6 }, { RETROK_7, INTV_ECS_7 },
+		{ RETROK_8, INTV_ECS_8 }, { RETROK_9, INTV_ECS_9 },
+		{ RETROK_PERIOD, INTV_ECS_PERIOD }, { RETROK_COMMA, INTV_ECS_COMMA }, { RETROK_SEMICOLON, INTV_ECS_SEMICOLON },
+		{ RETROK_RETURN, INTV_ECS_RETURN }, { RETROK_ESCAPE, INTV_ECS_ESC }, { RETROK_SPACE, INTV_ECS_SPACE },
+		{ RETROK_LCTRL, INTV_ECS_CTL }, { RETROK_RCTRL, INTV_ECS_CTL },
+		{ RETROK_LSHIFT, INTV_ECS_SHIFT }, { RETROK_RSHIFT, INTV_ECS_SHIFT },
+		{ RETROK_LEFT, INTV_ECS_LEFT }, { RETROK_RIGHT, INTV_ECS_RIGHT }, { RETROK_UP, INTV_ECS_UP }, { RETROK_DOWN, INTV_ECS_DOWN },
+	};
+	uint64_t held = 0;
+	if (intv.layout.synth) {
+		return readSynth();
+	}
+	for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
+		if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, keys[i].key)) {
+			held |= 1ull << keys[i].ecsKey;
+		}
+	}
+	return held;
 }
 
 // For achievements, memory as RetroAchievements reads an Intellivision: 128 bytes of (unused) video
@@ -343,6 +418,12 @@ static void refreshAchievementMemory(void) {
 	}
 	for (unsigned i = 0; i < sizeof(intv.m.gram); i++) {
 		putWord(0x3800 + i, intv.m.gram[i]);
+	}
+	for (unsigned i = 0; intv.ecs && i < sizeof(intv.m.ecsRam); i++) {
+		putWord(0x4000 + i, intv.m.ecsRam[i]);
+	}
+	for (unsigned i = 0x40; intv.layout.jlp && i < 0x1F80; i++) {
+		putWord(0x8000 + i, intv.m.jlp[i]);
 	}
 }
 
@@ -405,6 +486,11 @@ void retro_run(void) {
 	// Controller 1 is the left hand controller unless they're swapped
 	intv.pad[0] = swapControllers ? second : first;
 	intv.pad[1] = swapControllers ? first : second;
+	if (intv.ecs) {
+		intv.pad[2] = readPad(2);
+		intv.pad[3] = readPad(3);
+		intv.keyboard = readKeyboard();
+	}
 	intvRunFrame(&intv);
 	refreshAchievementMemory();
 	if (intv.soundFrames) {
@@ -504,6 +590,8 @@ static uint8_t* bios(const char* loose, const char* inZip, const char* noIntro, 
 		if (i == 0 || i == 2) {
 			snprintf(path, sizeof(path), "%s/%s", system, i == 0 ? loose : noIntro);
 			data = path_is_valid(path) ? readFile(path, &size) : NULL;
+		} else if (i == 1 && !inZip) {
+			continue;
 		} else {
 			if (i == 1) {
 				snprintf(path, sizeof(path), "%s/intv.zip", system);
@@ -518,6 +606,31 @@ static uint8_t* bios(const char* loose, const char* inZip, const char* noIntro, 
 		free(data);
 	}
 	return NULL;
+}
+
+// The ECS's ROM: as jzIntv names it, or No-Intro, or the three pieces of MAME's intv.zip
+static uint8_t* ecsRom(void) {
+	uint8_t* ecs = bios("ecs.bin", NULL, "[BIOS] Entertainment Computer System EXEC-BASIC (USA, Europe).bin", INTV_ECS_SIZE);
+	const char* system = NULL;
+	if (ecs || !environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) || !system) {
+		return ecs;
+	}
+	char path[4096];
+	snprintf(path, sizeof(path), "%s/intv.zip", system);
+	static const char* const pieces[] = { "ecs_rom.20", "ecs_rom.70", "ecs_rom.e0" };
+	ecs = path_is_valid(path) ? malloc(INTV_ECS_SIZE) : NULL;
+	for (int k = 0; k < 3 && ecs; k++) {
+		size_t size = 0;
+		uint8_t* const piece = archiveRead(path, pieces[k], &size);
+		if (piece && size == INTV_ECS_SIZE / 3) {
+			memcpy(ecs + k * (INTV_ECS_SIZE / 3), piece, size);
+		} else {
+			free(ecs);
+			ecs = NULL;
+		}
+		free(piece);
+	}
+	return ecs;
 }
 
 bool retro_load_game(const struct retro_game_info* game) {
@@ -544,10 +657,20 @@ bool retro_load_game(const struct retro_game_info* game) {
 	struct IntvLayout layout;
 	uint8_t* rom = NULL;
 	size_t romSize = 0;
-	bool const ok = unpack(game, &data, &size) && intvLayoutFor(data, size, &layout, &rom, &romSize) &&
-		intvLoad(&intv, exec, grom, rom, romSize, &layout);
+	uint8_t* ecs = NULL;
+	bool ok = unpack(game, &data, &size) && intvLayoutFor(data, size, &layout, &rom, &romSize);
+	if (ok && layout.ecs) {
+		ecs = ecsRom();
+		if (!ecs) {
+			struct retro_message message = { "arqCLSC: this game needs the ECS's ROM in the system folder: ecs.bin, the pieces "
+				"in intv.zip, or No-Intro's [BIOS] Entertainment Computer System EXEC-BASIC", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		}
+	}
+	ok = ok && intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs);
 	free(exec);
 	free(grom);
+	free(ecs);
 	free(rom);
 	free(unpacked);
 	unpacked = NULL;
@@ -624,12 +747,19 @@ void* retro_get_memory_data(unsigned id) {
 	if (!loaded) {
 		return NULL;
 	}
+	if (id == RETRO_MEMORY_SAVE_RAM) {
+		// The JLP board's flash, where a game saves
+		return intv.flash;
+	}
 	return id == RETRO_MEMORY_SYSTEM_RAM ? achievementMemory : id == RETRO_MEMORY_VIDEO_RAM ? achievementPadding : NULL;
 }
 
 size_t retro_get_memory_size(unsigned id) {
 	if (!loaded) {
 		return 0;
+	}
+	if (id == RETRO_MEMORY_SAVE_RAM) {
+		return intv.flash ? intv.flashSize : 0;
 	}
 	return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(achievementMemory) : id == RETRO_MEMORY_VIDEO_RAM ? sizeof(achievementPadding) : 0;
 }
