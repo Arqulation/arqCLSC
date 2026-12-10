@@ -62,8 +62,10 @@ Videopac G7000); more consoles of its time are to follow, one at a time.
     shift register and noise; with the 128 bytes of RAM, the keyboard and the two joysticks.
   - The Odyssey² (NTSC), or the Videopac (the 8245, PAL: 50 frames a second and 313 lines) for a game
     whose name says it's European only, or as Region says.
-  - Cartridges up to 8K, switched in 2K banks by P10 and P11; and the board of two of Philips' games
-    with a fixed program and its ROM read as data.
+  - Cartridges up to 8K, switched in 2K banks by P10 and P11; the board of two of Philips' games
+    with a fixed program and its ROM read as data; the 16K board of four Videopac+ games (No-Intro's
+    12K dumps of two of them included), with its bank latch, on which two of them play on the
+    G7000 too; and the 12K homebrew board of 3K pages.
   - The Voice, Magnavox's speech module, plugged in whenever MAME's `voice.zip` (or its two ROMs,
     `sp0256b-019.bin` and `spr128-003.bin`) is in the system folder: its SP0256B speaks for the ten
     games made for it, through the same chip as the Intellivoice's. The one game that speaks only
@@ -203,9 +205,9 @@ says which files the table knows.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
-- Odyssey²: no Chess Module (its own processor and ROM), no Videopac+ (G7400) and its games, no 12K
-  or 16K boards, and the PAL console's character height and sound aren't checked against one. The
-  Voice's speech isn't checked against a real module, only against MAME's.
+- Odyssey²: no Chess Module (its own processor and ROM), no Videopac+ (G7400) and the games that
+  need it, and the PAL console's character height and sound aren't checked against one. The Voice's
+  speech isn't checked against a real module, only against MAME's.
 
 ## Credits
 

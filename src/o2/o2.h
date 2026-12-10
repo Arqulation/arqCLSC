@@ -89,6 +89,8 @@ struct O2Machine {
 	int32_t dot;
 	int16_t drawn;
 	struct O2Voice voice;
+	// The 16K board's bank latch (O2_BOARD_LATCH)
+	uint8_t latch;
 };
 
 struct O2 {
@@ -99,7 +101,10 @@ struct O2 {
 	uint8_t charset[0x200];
 	// The cartridge: its ROM, banks of 2K switched by P10 and P11 (mask for the banks it has); or, on
 	// the board two games of Philips' have (O2_BOARD_DATA), 4K whose program is fixed at $400-$FFF and
-	// whose whole ROM MOVX reads as data while P11 is high, P2 picking the page
+	// whose whole ROM MOVX reads as data while P11 is high, P2 picking the page; or, on the 16K board
+	// of four Videopac+ games (O2_BOARD_LATCH), banks of 2K a latch picks (the last while P10 is high),
+	// the 12K ones as 16K with their first 4K twice; or, on the 12K homebrew board (O2_BOARD_PAGES),
+	// pages of 3K at $400-$FFF switched by P10 and P11
 	uint8_t* cart;
 	uint32_t cartSize, cartMask;
 	uint8_t board;
@@ -124,7 +129,7 @@ struct O2 {
 	uint8_t lineOwner[512];
 };
 
-enum { O2_BOARD_ROM, O2_BOARD_DATA };
+enum { O2_BOARD_ROM, O2_BOARD_DATA, O2_BOARD_LATCH, O2_BOARD_PAGES };
 
 // The frame's length in dots, frames a second, and sound samples a second (a line's)
 int32_t o2FrameDots(const struct O2*);
@@ -137,8 +142,8 @@ uint32_t o2Color(int);
 // can be
 bool o2Load(struct O2*, const uint8_t* cart, size_t size);
 // Plugs The Voice in (before o2Power): the SP0256B-019's 2K, the module's 16K speech ROM and a game's own
-// speech ROM (up to 16K; NULL for none). False if it can't be (the board of Videopac 31 and 40, whose
-// pins the module takes, or no memory).
+// speech ROM (up to 16K; NULL for none). False if it can't be (the boards of Videopac 31 and 40 and of
+// the 16K Videopac+ games, whose pins the module takes, or no memory).
 bool o2PlugVoice(struct O2*, const uint8_t* chip, const uint8_t* rom, const uint8_t* extra, size_t extraSize);
 // Whether a game (by its ROM) can't do without The Voice, and the CRC of its own speech ROM if it has one
 bool o2NeedsVoice(const uint8_t* cart, size_t size, uint32_t* extraCrc);

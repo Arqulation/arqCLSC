@@ -543,6 +543,13 @@ static inline uint8_t programRead(const struct O2* o, unsigned a) {
 	if (o->board == O2_BOARD_DATA) {
 		return o->cart[a & 0xFFF];
 	}
+	if (o->board == O2_BOARD_LATCH) {
+		uint32_t const bank = (o->m.cpu.p1 & 1) ? 0xFF : o->m.latch;
+		return o->cart[(((a & 0x800) >> 1 | (a & 0x3FF)) + bank * 0x800) & 0x3FFF];
+	}
+	if (o->board == O2_BOARD_PAGES) {
+		return o->cart[(a - 0x400) + (uint32_t) (o->m.cpu.p1 & o->cartMask) * 0xC00];
+	}
 	uint32_t const at = (((uint32_t) (a & 0x800) >> 1 | (a & 0x3FF)) + (uint32_t) (o->m.cpu.p1 & 3) * 0x800) & o->cartMask;
 	return at < o->cartSize ? o->cart[at] : 0xFF;
 }
@@ -571,6 +578,9 @@ static void externalWrite(struct O2* o, unsigned a, uint8_t value) {
 	}
 	if (o->speech && !(p1 & 0x40) && !(p1 & 0x10) && (a & 0x80)) {
 		voiceWrite(o, a, value);
+	}
+	if (o->board == O2_BOARD_LATCH && !(p1 & 0x40) && !(p1 & 0x10) && (a & 0x80)) {
+		o->m.latch = value;
 	}
 	if (!(p1 & 0x08)) {
 		vdcWrite(o, a, value);
@@ -632,20 +642,45 @@ bool o2Load(struct O2* o, const uint8_t* cart, size_t size) {
 	if (!size || size > 0x4000) {
 		return false;
 	}
-	o->cart = malloc(size);
-	if (!o->cart) {
-		return false;
-	}
-	memcpy(o->cart, cart, size);
-	o->cartSize = (uint32_t) size;
-	// Videopac 31 and 40, and 40's French release
+	// Videopac 31 and 40, and 40's French release; the 12K dumps of Videopac+ 55 and 58, a 4K ROM and
+	// an 8K one on the 16K board
 	static const uint32_t dataBoard[] = { 0xAFB23F89, 0x3BFEF56B, 0x9B5E9356 };
+	static const uint32_t latchBoard12K[] = { 0xD94D4109, 0xBE11157C };
 	uLong const crc = crc32(0, cart, (uInt) size);
-	o->board = O2_BOARD_ROM;
+	o->board = size == 0x4000 ? O2_BOARD_LATCH : size % 0xC00 == 0 ? O2_BOARD_PAGES : O2_BOARD_ROM;
 	for (size_t i = 0; size == 0x1000 && i < sizeof(dataBoard) / sizeof(*dataBoard); i++) {
 		if (crc == dataBoard[i]) {
 			o->board = O2_BOARD_DATA;
 		}
+	}
+	for (size_t i = 0; size == 0x3000 && i < sizeof(latchBoard12K) / sizeof(*latchBoard12K); i++) {
+		if (crc == latchBoard12K[i]) {
+			o->board = O2_BOARD_LATCH;
+		}
+	}
+	size_t const room = o->board == O2_BOARD_LATCH ? 0x4000 : size;
+	o->cart = malloc(room);
+	if (!o->cart) {
+		return false;
+	}
+	if (o->board == O2_BOARD_LATCH && size == 0x3000) {
+		// The 4K ROM at $0000 and again at $1000, the 8K one at $2000
+		memcpy(o->cart, cart, 0x1000);
+		memcpy(o->cart + 0x1000, cart, 0x3000);
+	} else {
+		memcpy(o->cart, cart, size);
+	}
+	o->cartSize = (uint32_t) room;
+	if (o->board == O2_BOARD_PAGES) {
+		// Pages of 3K, as many as P10 and P11 can pick (1, 2 or 4)
+		uint32_t const pages = (uint32_t) size / 0xC00;
+		if (pages != 1 && pages != 2 && pages != 4) {
+			free(o->cart);
+			o->cart = NULL;
+			return false;
+		}
+		o->cartMask = pages - 1;
+		return true;
 	}
 	uint32_t mask = 0x3FF;
 	while (mask + 1 < size) {
@@ -664,7 +699,7 @@ void o2Unload(struct O2* o) {
 }
 
 bool o2PlugVoice(struct O2* o, const uint8_t* chip, const uint8_t* rom, const uint8_t* extra, size_t extraSize) {
-	if (o->board == O2_BOARD_DATA) {
+	if (o->board == O2_BOARD_DATA || o->board == O2_BOARD_LATCH) {
 		return false;
 	}
 	free(o->speech);
@@ -781,4 +816,5 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 //   other alone by 12.
 // - Boris has the 74148 give the column; it gives it inverted (as MAME has it), the BIOS reading it so.
 // - The board of Videopac 31 and 40 (O2_BOARD_DATA) is known only from MAME's 4in1.cpp: no document
-//   or other source has it.
+//   or other source has it. So are the 16K board (rally.cpp), with how the 12K dumps sit on it (MAME's
+//   software list loads them at $0000 and again at $1000), and the 12K homebrew's (ktaa.cpp).
