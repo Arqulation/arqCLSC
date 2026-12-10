@@ -893,5 +893,8 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 		return false;
 	}
 	memcpy(&v->m, (const uint8_t*) data + 8, sizeof(v->m));
+	// A state from a file or a netplay host may hold anything: the PSG's registers and envelope are
+	// brought into their ranges (no change to one this core saved)
+	intvPsgLoaded(&v->m.psg);
 	return true;
 }
