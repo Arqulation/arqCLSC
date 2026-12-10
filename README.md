@@ -34,6 +34,10 @@ follow, one at a time.
       folder (`ecs.bin`, the pieces in MAME's `intv.zip`, or No-Intro's `[BIOS] Entertainment Computer
       System EXEC-BASIC (USA, Europe).bin`): its RAM, its second PSG, its keyboard (or its music
       keyboard, for the game played on that) and its two more hand controllers.
+    - The Intellivoice, plugged in whenever its ROM is in the system folder (`ivoice.bin`,
+      `sp0256-012.bin` in MAME's `intv.zip`, or No-Intro's `[BIOS] Intellivoice (USA, Europe).bin`):
+      its SP0256 speech processor (Arqulators' shared `snd/sp0256`) and the SPB640 buffer in front of
+      it, mixed with the PSG.
     - The JLP board of later cartridges: its RAM, multiplier and divider, CRC and random numbers, and
       its flash, kept as the game's save RAM.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
@@ -118,9 +122,9 @@ goes in `~/.config/arq_clsc/system`, and states and screenshots in `~/.local/sha
 `clscrun <exec.bin> <grom.bin> <game> <frames> [picture.ppm] [sound.raw]` runs a game headless and
 prints a CRC of each frame's picture, and the cartridge's layout; it writes the last frame and all
 the sound (16-bit stereo) when asked. `INPUT=<file>` presses buttons by a file of lines "frame pad
-disc keys" (see the top of `tests/clscrun.c`); `ECS=` names the ECS's ROM. `coretest <core> <game>`
-drives any libretro core and checks that a save state taken and loaded again replays the same
-picture and sound; its variables are listed at the top of `tests/coretest.c`.
+disc keys" (see the top of `tests/clscrun.c`); `ECS=` and `VOICE=` name the add-ons' ROMs. `coretest
+<core> <game>` drives any libretro core and checks that a save state taken and loaded again replays
+the same picture and sound; its variables are listed at the top of `tests/coretest.c`.
 
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
@@ -137,7 +141,7 @@ says which files the table knows.
 
 ## Known gaps
 
-- No Intellivoice or Keyboard Component, and no ECS cassette or printer.
+- No Keyboard Component, and no ECS cassette or printer.
 - An Intellicart `.rom` gets its RAM (one block of it) but not the Intellicart's own bank switching.
 - A raw dump whose layout MAME doesn't list and can't be told from its jumps starts in the wrong
   place. `.cfg` files beside a `.bin` aren't read; its `.rom` twin, where there is one, plays.
@@ -159,7 +163,7 @@ Written from the manufacturers' documents: General Instrument's CP-1600 Micropro
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,
-cartridge boards and the ECS's keyboards) and its software lists and hash file
+cartridge boards, the ECS's keyboards and the Intellivoice's mix) and its software lists and hash file
 (CC0), from which `tools/intvsets.py` makes the table of cartridge layouts; and **jzIntv's
 documentation** (Joe Zbiciak and others), for the STIC's and the hand controllers' details, the ECS,
 switched ROM and the JLP board.

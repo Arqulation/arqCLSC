@@ -6,7 +6,8 @@
 # [<file>...] > src/intv/layouts.inc: where each Intellivision cartridge in MAME's software lists puts its
 # ROM, by the CRC-32 of its ROM's areas joined in the list's order (as a raw dump, an .int or .bin, holds
 # them), with any RAM on the board, and for those of its ECS list (intvecs.xml) that they need the ECS
-# (and its music keyboard, where the list says so);
+# (and its music keyboard, where the list says so), and for those the lists say need the Intellivoice,
+# that;
 # then, for dumps the lists don't have, where MAME puts them by its hash file for loose dumps (intv.hsi,
 # by CRC-32); then the layouts found by hand in intvlayouts.txt; then, for raw dumps none of those
 # knows, where an Intellicart .rom among the files given (loose or in .zips: a set that has both forms of
@@ -105,8 +106,11 @@ def layouts(path, ecs=False, found=None):
             ramAddress = {'intv_ram': 0xD000, 'intv_gfact': 0x8800}.get(slot)
             needs = {'ecs': True} if ecs else {}
             for info in software.findall('info'):
-                if info.get('name') == 'usage' and 'Music Synthesizer' in info.get('value', ''):
+                usage = info.get('value', '') if info.get('name') == 'usage' else ''
+                if 'Music Synthesizer' in usage:
                     needs['synth'] = True
+                if 'Requires' in usage and 'Intellivoice' in usage:
+                    needs['voice'] = True
             found[crc] = (segments, (ramAddress, 0x800, ram, 8) if ramAddress and ram else None, slot, needs)
     return found
 
@@ -146,9 +150,10 @@ def loose(path, found):
 
 def byHand(path, found):
     # intvlayouts.txt: a line for each dump: its CRC-32, then its segments as address:words (hex, in
-    # the dump's order), address:words/page for switched ROM, and any of ram=address:span:words:bits,
-    # ecs, synth, jlp=mode:sectors; '#' starts a comment (why the layout is what it is); a line that
-    # starts with a space goes on with the one before. A dump MAME already places may only gain needs.
+    # the dump's order), address:words/page for switched ROM, and any of
+    # ram=address:span:words:bits, ecs, synth, voice, jlp=mode:sectors; '#' starts a comment (why
+    # the layout is what it is); a line that starts with a space goes on with the one before. A dump
+    # MAME already places may only gain needs.
     entries = []
     for line in open(path):
         items = line.split('#', 1)[0].split()
@@ -161,7 +166,7 @@ def byHand(path, found):
         crc = int(line[0], 16)
         segments, ram, needs = [], None, {}
         for item in line[1:]:
-            if item in ('ecs', 'synth'):
+            if item in ('ecs', 'synth', 'voice'):
                 needs[item] = True
             elif item.startswith('jlp='):
                 mode, sectors = item[4:].split(':')
@@ -350,9 +355,9 @@ def main():
     print("// Made by tools/intvsets.py from MAME's software lists (hash/intv.xml, intvecs.xml), its hash file for")
     print("// loose dumps (hash/intv.hsi), tools/intvlayouts.txt and the .rom twins of raw dumps in a set: where")
     print("// each cartridge's ROM goes, by the CRC-32 of its raw dump. Each: the CRC; the RAM on its board")
-    print("// (address, span, words and width, all 0 for none); whether it needs the ECS, and its music keyboard;")
-    print("// the JLP board's mode and flash sectors; and its segments (address, words and page plus 1, 0 for")
-    print("// ROM not switched).")
+    print("// (address, span, words and width, all 0 for none); whether it needs the ECS, its music keyboard and")
+    print("// the Intellivoice; the JLP board's mode and flash sectors; and its segments (address, words and page")
+    print("// plus 1, 0 for ROM not switched).")
     print("// MAME's and those found by hand first, then the twins'.")
     for name, twin in (('intvKnownList', False), ('intvTwinList', True)):
         print('const struct IntvKnown %s[] = {' % name)
@@ -362,8 +367,9 @@ def main():
                 continue
             pieces = ', '.join('{ 0x%04x, 0x%04x, %d }' % s for s in segments)
             ramText = '0x%04x, 0x%04x, 0x%04x, %d' % ram if ram else '0, 0, 0, 0'
-            needText = '%d, %d, %d, %d' % (1 if needs.get('ecs') else 0, 1 if needs.get('synth') else 0,
-                                           needs.get('jlp', 0), needs.get('flash', 0))
+            needText = '%d, %d, %d, %d, %d' % (1 if needs.get('ecs') else 0, 1 if needs.get('synth') else 0,
+                                               1 if needs.get('voice') else 0, needs.get('jlp', 0),
+                                               needs.get('flash', 0))
             print('\t{ 0x%08x, %s, %s, %d, (const struct IntvSegment[]) { %s } },' % (
                 crc, ramText, needText, len(segments), pieces))
         print('};')

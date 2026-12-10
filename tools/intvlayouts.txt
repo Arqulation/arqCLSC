@@ -1,9 +1,10 @@
-# Layouts found by hand for raw dumps that neither MAME's lists nor a .rom twin place (tools/intvsets.py
-# reads this). An entry: the dump's CRC-32, then its segments in the dump's order as address:words
-# (hex), address:words/page for ROM switched the ECS's way, then any of ram=address:span:words:bits,
-# ecs, synth (the ECS's music keyboard), jlp=mode:sectors (the JLP board's mode, as in intv.h, and its
-# flash's sectors). A line that starts with a space goes on with the entry before. After '#', how the
-# layout was found. An entry for a dump MAME already places (by its hash file) only adds what it needs.
+# Layouts found by hand for raw dumps that neither MAME's lists nor a .rom twin place
+# (tools/intvsets.py reads this). An entry: the dump's CRC-32, then its segments in the dump's order
+# as address:words (hex), address:words/page for ROM switched the ECS's way, then any of
+# ram=address:span:words:bits, ecs, synth (the ECS's music keyboard), voice (the Intellivoice),
+# jlp=mode:sectors (the JLP board's mode, as in intv.h, and its flash's sectors). A line that starts
+# with a space goes on with the entry before. After '#', how the layout was found. An entry for a
+# dump MAME already places (by its hash file) only adds what it needs.
 #
 # Where calls land: a raw dump's JSR targets, mapped through a layout, mostly land on PSHR R5 (the
 # first instruction of nearly every subroutine) when the layout is right; tools/segfind.py finds the

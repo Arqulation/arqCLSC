@@ -9,10 +9,11 @@
 // to press from that frame on; pad 4 is the ECS's keyboard, disc a key (INTV_ECS_*) and keys 1 to hold
 // it, 0 to let it go. DUMP names a file to get a line a frame: the frame's number, R0 to R7, then the
 // RAM at $0100-$01EF and $0200-$035F, each a word in hex. ECS names the ECS's ROM, for games that need
-// it. LAYOUT gives the cartridge's layout in place of the one known for it: its segments in the file's
-// order as address:words (hex), address:words/page for switched ROM, then any of
-// ram=address:span:words:bits, ecs, synth, jlp=mode:sectors (as tools/intvlayouts.txt has them).
-// SHOTS=n keeps every nth frame's picture too, as picture.ppm.<frame>.
+// it, and VOICE the Intellivoice's (its SP0256-012's), to plug it in. LAYOUT gives the cartridge's
+// layout in place of the one known for it: its segments in the file's order as address:words (hex),
+// address:words/page for switched ROM, then any of ram=address:span:words:bits, ecs, synth, voice,
+// jlp=mode:sectors (as tools/intvlayouts.txt has them). SHOTS=n keeps every nth frame's picture too,
+// as picture.ppm.<frame>.
 //
 // clsctrace is the same built to trace, for comparing the CPU with MAME's (tools/intvtrace.lua and
 // intvtrace.py). TRACE names a file to get a line before each instruction (not the interrupt, nor one
@@ -160,6 +161,8 @@ int main(int argc, char** argv) {
 				layout.ecs = true;
 			} else if (!strcmp(item, "synth")) {
 				layout.synth = true;
+			} else if (!strcmp(item, "voice")) {
+				layout.voice = true;
 			} else if (sscanf(item, "jlp=%u:%u", &a, &b) == 2) {
 				layout.jlp = (uint8_t) a;
 				layout.jlpFlash = (uint16_t) b;
@@ -191,6 +194,9 @@ int main(int argc, char** argv) {
 	if (layout.ecs) {
 		fprintf(stderr, layout.synth ? " ecs synth" : " ecs");
 	}
+	if (layout.voice) {
+		fprintf(stderr, " voice");
+	}
 	if (layout.jlp) {
 		fprintf(stderr, " jlp %d:%d", layout.jlp, layout.jlpFlash);
 	}
@@ -204,14 +210,21 @@ int main(int argc, char** argv) {
 	if (layout.ecs && !ecs) {
 		fprintf(stderr, "clscrun: this game wants the ECS (ECS names its ROM)\n");
 	}
+	size_t voiceSize = 0;
+	uint8_t* const voice = getenv("VOICE") ? readFile(getenv("VOICE"), &voiceSize) : NULL;
+	if (voice && voiceSize != INTV_VOICE_SIZE) {
+		fprintf(stderr, "clscrun: the Intellivoice's ROM isn't 2 KiB\n");
+		return 1;
+	}
 	static struct Intv intv;
-	bool const loaded = intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs);
+	bool const loaded = intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs, voice);
 	// The machine keeps its own copies
 	free(exec);
 	free(grom);
 	free(game);
 	free(rom);
 	free(ecs);
+	free(voice);
 	if (!loaded) {
 		fprintf(stderr, "clscrun: can't load\n");
 		return 1;

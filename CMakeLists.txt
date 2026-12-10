@@ -26,8 +26,9 @@ int main(void) { return 0; }" ARQ_CLSC_THUMB2)
 	endif()
 endif()
 
-# Arqulators, from the arqulators submodule (git submodule update --init): the shared AY-3-8910 PSG,
-# libretro.h and the libretro core's options, RetroArch's archive reading, and the app.
+# Arqulators, from the arqulators submodule (git submodule update --init): the shared AY-3-8910 PSG and
+# SP0256 speech processor, libretro.h and the libretro core's options, RetroArch's archive reading, and
+# the app.
 if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/CMakeLists.txt)
 	message(FATAL_ERROR "arqCLSC builds with the arqulators submodule: git submodule update --init")
 endif()
@@ -35,7 +36,7 @@ add_subdirectory(arqulators)
 
 add_library(arq_clsc STATIC ${CORE_SOURCES})
 target_include_directories(arq_clsc PUBLIC src)
-target_link_libraries(arq_clsc PUBLIC arqulators-ay8910 ZLIB::ZLIB m)
+target_link_libraries(arq_clsc PUBLIC arqulators-ay8910 arqulators-sp0256 ZLIB::ZLIB m)
 target_compile_options(arq_clsc PRIVATE -O3 -falign-functions=64)
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo)
@@ -50,7 +51,7 @@ target_link_libraries(clscrun arq_clsc m)
 add_executable(clsctrace tests/clscrun.c ${CORE_SOURCES})
 target_include_directories(clsctrace PRIVATE src)
 target_compile_definitions(clsctrace PRIVATE INTV_TRACE=intvTrace INTV_GROM_HIGH=0xFF00 CP1610_SWD_LOW)
-target_link_libraries(clsctrace arqulators-ay8910 ZLIB::ZLIB m)
+target_link_libraries(clsctrace arqulators-ay8910 arqulators-sp0256 ZLIB::ZLIB m)
 target_compile_options(clsctrace PRIVATE -O2)
 
 # The libretro core, with Arqulators' libretro pieces (core options) and RetroArch's archive reading for

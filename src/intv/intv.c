@@ -114,6 +114,13 @@ static uint8_t ecsPortIn(const struct Ay8910* s, int n) {
 #define AY8910_PORT_IN(s, n) ecsPortIn((s), (n))
 #include "ay8910.inc"
 
+// The Intellivoice's SP0256-012: its own ROM at speech address $1000, the SPB640's FIFO at $1800
+#define SP0256_NAME(x) intvVoice##x
+#define SP0256_BUS const struct Intv
+#define SP0256_ROM(v, a) ((unsigned) (a) - 0x1000u < INTV_VOICE_SIZE && (v)->voiceRom ? (v)->voiceRom[(a) - 0x1000u] : 0)
+#define SP0256_SPB640 1
+#include "sp0256.inc"
+
 // --- Sound: the PSG steps every 4 CPU cycles; a sample is 5 steps' average, through a DC blocker ---
 
 // Each level's output, in GI's logarithmic steps of 3 dB, for one channel at full scale
@@ -157,9 +164,31 @@ static void soundOut(struct Intv* v, int32_t sum, unsigned run) {
 	}
 }
 
+// The Intellivoice added to the sound's samples from the one numbered from: its own samples made as
+// they fall due, and the two either side of each of the sound's weighed by how near each is. Mixed as
+// MAME mixes it, its full scale about the PSG's three channels' at their loudest. Out of line, so the
+// PSG's own loop stays as small as it was.
+static __attribute__((noinline)) void voiceMix(struct Intv* v, int from) {
+	struct IntvMachine* m = &v->m;
+	for (int i = from; i < v->soundFrames; i++) {
+		uint32_t const was = m->voicePhase;
+		m->voicePhase += INTV_VOICE_STEP;
+		if (m->voicePhase < was) {
+			// Its next sample is due (never more than one: it makes fewer than the sound)
+			int16_t sample;
+			intvVoiceRun(v, &m->voice, &sample, 1);
+			m->voiceLast = m->voiceNow;
+			m->voiceNow = sample;
+		}
+		int32_t out = v->sound[i * 2] + m->voiceLast + (m->voiceNow - m->voiceLast) * (int32_t) (m->voicePhase >> 17) / 32768;
+		out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
+		v->sound[i * 2] = v->sound[i * 2 + 1] = (int16_t) out;
+	}
+}
+
 // The steps the PSG owes: in runs of steps that leave the levels heard as they are (Skip), each run's
 // output added once to the samples it falls in. With the ECS its PSG goes through the same steps, in
-// runs of its own within each.
+// runs of its own within each. The Intellivoice goes into the samples made afterwards.
 static void soundRun(struct Intv* v) {
 	struct IntvMachine* m = &v->m;
 	unsigned steps = (unsigned) v->psgPending >> 2;
@@ -167,6 +196,7 @@ static void soundRun(struct Intv* v) {
 	if (!steps) {
 		return;
 	}
+	int const from = v->soundFrames;
 	unsigned const heard = ~v->muted & 7u;
 	uint8_t level[3], ecsLevel[3] = { 0, 0, 0 };
 	intvPsgLevels(&m->psg, level);
@@ -197,6 +227,9 @@ static void soundRun(struct Intv* v) {
 			soundOut(v, sum + ecsSum, part);
 		}
 	}
+	if (v->voice) {
+		voiceMix(v, from);
+	}
 }
 
 static void advance(struct Intv* v, int cycles) {
@@ -205,6 +238,18 @@ static void advance(struct Intv* v, int cycles) {
 }
 
 // --- The bus ---
+
+// The Intellivoice's two locations, the chip run up to now first; kept out of the bus's own code, as
+// they're seldom reached
+static __attribute__((noinline, cold)) uint16_t voiceRead(struct Intv* v, uint16_t a) {
+	soundRun(v);
+	return intvVoiceSpb640Read(&v->m.voice, a & 1);
+}
+
+static __attribute__((noinline, cold)) void voiceWrite(struct Intv* v, uint16_t a, uint16_t value) {
+	soundRun(v);
+	intvVoiceSpb640Write(&v->m.voice, a & 1, value);
+}
 
 // Whether the CPU can reach the STIC's registers and graphics memory: in bus copy, or while the display is off
 static inline bool sticOpen(const struct IntvMachine* m) {
@@ -396,6 +441,9 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 		if (a >= 0xF0 && a < 0x100 && v->ecs) {
 			return intvEcsPsgLoad(&m->ecsPsg, intvEcsPsgRegister(a & 15));
 		}
+		if ((a & 0xFFFE) == 0x80 && v->voice) {
+			return voiceRead(v, a);
+		}
 		return 0;
 	}
 	if (a < 0x2000) {
@@ -453,6 +501,10 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 		intvPsgStore(&m->psg, intvPsgRegister(a & 15), (uint8_t) value);
 	} else if (a >= 0x200 && a < 0x360) {
 		m->ram16[a - 0x200] = value;
+	} else if ((a & 0xFFFE) == 0x80) {
+		if (v->voice) {
+			voiceWrite(v, a, value);
+		}
 	} else if (a >= 0x3800 && a < 0x3C00) {
 		if (sticOpen(m)) {
 			m->gram[a & 0x1FF] = (uint8_t) value;
@@ -870,10 +922,13 @@ void intvReset(struct Intv* v) {
 	m->colorStack = 1;
 	m->fetchesDone = 0;
 	memset(m->backtab, 0, sizeof(m->backtab));
-	// Every switched ROM shows its page 0; the ECS's PSG starts again; the JLP board answers from reset
-	// in its "on" modes
+	// Every switched ROM shows its page 0; the ECS's PSG and the Intellivoice start again; the JLP board
+	// answers from reset in its "on" modes
 	memset(m->page, 0, sizeof(m->page));
 	intvEcsPsgPower(&m->ecsPsg);
+	intvVoiceReset(&m->voice);
+	m->voicePhase = 0;
+	m->voiceLast = m->voiceNow = 0;
 	m->jlpOn = v->layout.jlp == INTV_JLP_ON || v->layout.jlp == INTV_JLP_ON_FLASH;
 }
 
@@ -883,7 +938,7 @@ struct IntvKnown {
 	uint32_t crc;
 	uint16_t ramAddress, ramSpan, ramWords;
 	uint8_t ramBits;
-	bool ecs, synth;
+	bool ecs, synth, voice;
 	uint8_t jlp;
 	uint16_t jlpFlash;
 	int segments;
@@ -1058,6 +1113,7 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 			memcpy(layout->segment, entry->segment, sizeof(entry->segment[0]) * (size_t) entry->segments);
 			layout->ecs = entry->ecs;
 			layout->synth = entry->synth;
+			layout->voice = entry->voice;
 			layout->jlp = entry->jlp;
 			layout->jlpFlash = entry->jlpFlash;
 			if (entry->ramWords) {
@@ -1099,7 +1155,7 @@ static void pageFor(struct Intv* v, unsigned region, unsigned page, size_t* used
 }
 
 bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout,
-	const uint8_t* ecs) {
+	const uint8_t* ecs, const uint8_t* voice) {
 	memset(&v->m, 0, sizeof(v->m));
 	for (int i = 0; i < 0x1000; i++) {
 		v->exec[i] = (uint16_t) (exec[i * 2] << 8 | exec[i * 2 + 1]);
@@ -1126,6 +1182,16 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 		v->layout.jlp = INTV_JLP_NONE;
 	}
 	v->ecs = v->layout.ecs && ecs;
+	free(v->voiceRom);
+	v->voiceRom = NULL;
+	if (voice) {
+		v->voiceRom = malloc(INTV_VOICE_SIZE);
+		if (!v->voiceRom) {
+			return false;
+		}
+		memcpy(v->voiceRom, voice, INTV_VOICE_SIZE);
+	}
+	v->voice = voice || v->layout.voice;
 	// Switched ROM: a page for each 4K words a segment or the ECS's ROM puts there
 	free(v->pages);
 	v->pages = NULL;
@@ -1206,6 +1272,8 @@ void intvUnload(struct Intv* v) {
 	free(v->flash);
 	v->flash = NULL;
 	v->flashSize = 0;
+	free(v->voiceRom);
+	v->voiceRom = NULL;
 }
 
 size_t intvStateSize(void) {
@@ -1224,10 +1292,11 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 	struct IntvMachine* const m = &v->m;
 	memcpy(m, (const uint8_t*) data + 8, sizeof(*m));
 	// A state from a file or a netplay host may hold anything: the PSGs' registers and envelopes are
-	// brought into their ranges, the pages and the JLP board's settings too (no change to one this core
-	// saved)
+	// brought into their ranges, the Intellivoice's, the pages and the JLP board's settings too (no
+	// change to one this core saved)
 	intvPsgLoaded(&m->psg);
 	intvEcsPsgLoaded(&m->ecsPsg);
+	intvVoiceLoaded(&m->voice);
 	for (int r = 0; r < 16; r++) {
 		m->page[r] &= 15;
 	}

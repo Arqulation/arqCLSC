@@ -667,10 +667,18 @@ bool retro_load_game(const struct retro_game_info* game) {
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 		}
 	}
-	ok = ok && intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs);
+	// The Intellivoice, plugged in when its ROM is there (or the game can't do without it)
+	uint8_t* const voice = ok ? bios("ivoice.bin", "sp0256-012.bin", "[BIOS] Intellivoice (USA, Europe).bin", INTV_VOICE_SIZE) : NULL;
+	if (ok && layout.voice && !voice) {
+		struct retro_message message = { "arqCLSC: this game speaks through the Intellivoice: its ROM goes in the system "
+			"folder as ivoice.bin, in intv.zip, or as No-Intro's [BIOS] Intellivoice", 480 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+	}
+	ok = ok && intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs, voice);
 	free(exec);
 	free(grom);
 	free(ecs);
+	free(voice);
 	free(rom);
 	free(unpacked);
 	unpacked = NULL;

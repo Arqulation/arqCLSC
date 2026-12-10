@@ -5,14 +5,15 @@
 
 #include "cp1610.h"
 #include "ay8910.h"
+#include "sp0256.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 // The Mattel Intellivision: the CP1610 CPU, the STIC (AY-3-8900) drawing the picture and the AY-3-8914
-// PSG, with the EXEC and GROM ROMs, and a cartridge; and the add-ons cartridges use: the ECS and the
-// JLP board.
+// PSG, with the EXEC and GROM ROMs, and a cartridge; and the add-ons cartridges use: the ECS, the
+// Intellivoice and the JLP board.
 
 // The picture: the STIC's 159 by 96 display (each of its rows two scan lines) in a border, one pixel per
 // STIC pixel across and one per scan line down
@@ -32,6 +33,11 @@ enum { INTV_SOUND_DIVIDER = 20 };
 #define INTV_SOUND_RATE (INTV_CPU_HZ / INTV_SOUND_DIVIDER)
 // Room for a frame's samples (747 a frame), with some to spare
 enum { INTV_SOUND_MAX = 800 };
+// The Intellivoice's SP0256 makes 10,000 samples a second (its 3.12 MHz over 312), the sound
+// 44,744: how far the voice goes for each of the sound's samples, in 2^32ths of one of its own
+// (2^32 times 800,000 over 3,579,545, the CPU cycles in a sound's sample over those in a voice's,
+// times 40,000)
+#define INTV_VOICE_STEP 959891226u
 
 enum {
 	INTV_EXEC_SIZE = 0x2000, // 4K 16-bit words, big-endian
@@ -70,8 +76,9 @@ struct IntvLayout {
 	uint16_t ramAddress, ramSpan, ramWords;
 	uint8_t ramBits;
 	// What the cartridge needs besides: the ECS (with its music keyboard in place of its typing one, for
-	// synth), and the JLP board (INTV_JLP_*) with its flash's sectors (768 words each)
-	bool ecs, synth;
+	// synth), the Intellivoice (voice: a game that can't be played without it; others use it when it's
+	// there), and the JLP board (INTV_JLP_*) with its flash's sectors (768 words each)
+	bool ecs, synth, voice;
 	uint8_t jlp;
 	uint16_t jlpFlash;
 };
@@ -126,6 +133,11 @@ struct IntvMachine {
 	int32_t soundSum;
 	int32_t dcLevel;
 	uint32_t frames;
+	// The Intellivoice: its SP0256 with the SPB640 in front, at $0080-$0081; how far it is toward its
+	// next sample, in 2^32ths of one; and its last two samples, between which the sound's samples fall
+	struct Sp0256 voice;
+	uint32_t voicePhase;
+	int16_t voiceLast, voiceNow;
 };
 
 struct Intv {
@@ -141,6 +153,9 @@ struct Intv {
 	struct IntvLayout layout;
 	// Whether the ECS is plugged in (the layout asked for it and its ROM was given)
 	bool ecs;
+	// Whether the Intellivoice is plugged in (its ROM was given, or the layout needs it; its ROM is at
+	// the end)
+	bool voice;
 	// The JLP board's flash, as jzIntv saves it (each row's 96 words little-endian, erased to $FF), and
 	// its size in bytes
 	uint8_t* flash;
@@ -159,6 +174,8 @@ struct Intv {
 	// The CPU cycles the PSG has still to step through: it catches up when it's written and at the
 	// frame's end, so none between frames
 	int32_t psgPending;
+	// The Intellivoice's SP0256-012's ROM, NULL without it (the words it holds are then silent)
+	uint8_t* voiceRom;
 };
 
 // The 16 colours as 0xRRGGBB
@@ -166,10 +183,12 @@ uint32_t intvColor(int index);
 
 // exec is the EXEC ROM (8 KiB), grom the GROM (2 KiB); rom the cartridge's words (big-endian) laid out
 // as layout says. ecs is the ECS's ROM (24 KiB: its 4K words for $2000 page 1, $7000 page 0, $E000 page
-// 1), plugged in when the layout asks for it, or NULL.
+// 1), plugged in when the layout asks for it, or NULL. voice is the Intellivoice's SP0256-012's ROM (2
+// KiB), or NULL: with it the Intellivoice is plugged in for every game, without it only for those that
+// need it.
 bool intvLoad(struct Intv*, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout,
-	const uint8_t* ecs);
-enum { INTV_ECS_SIZE = 0x6000 };
+	const uint8_t* ecs, const uint8_t* voice);
+enum { INTV_ECS_SIZE = 0x6000, INTV_VOICE_SIZE = 0x800 };
 void intvUnload(struct Intv*);
 void intvReset(struct Intv*);
 void intvRunFrame(struct Intv*);
