@@ -1,17 +1,17 @@
 # arqCLSC
 
 A libretro core, with its own standalone app, for classic consoles of the late 1970s and early
-1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision; more consoles of its time are to
-follow, one at a time.
+1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision and the Magnavox Odyssey² (Philips
+Videopac G7000); more consoles of its time are to follow, one at a time.
 
 ## Legal
 
 - **Your own games.** arqCLSC comes with no games and doesn't download any. Play only games you own,
   dumped from your own cartridges or bought legally. arqCLSC doesn't support or promote piracy.
 - **Nothing is shared in netplay.** Each player needs their own copy of the game and of the BIOS.
-- **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment or
-  Atari. Intellivision is a trademark of its owner, and the Executive ROM and Graphics ROM are its
-  owners' copyright.
+- **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment,
+  Atari, Magnavox or Philips. Intellivision, Odyssey² and Videopac are trademarks of their owners, and
+  the consoles' BIOS ROMs and character sets are their owners' copyright.
 
 ## What it runs
 
@@ -52,10 +52,22 @@ follow, one at a time.
       it, mixed with the PSG.
     - The JLP board of later cartridges: its RAM, multiplier and divider, CRC and random numbers, and
       its flash, kept as the game's save RAM.
+- Odyssey² and Videopac games (`.bin`, told from an Intellivision's by their bytes: an Intellivision
+  dump is 10-bit words), with the BIOS in the system folder (`o2rom.bin`, `o2bios.rom` in MAME's
+  `odyssey2.zip` or `videopac.zip`, or No-Intro's `[BIOS] Magnavox Odyssey2 (USA, Europe).bin`) and
+  the 8244's character set (MAME's `i8244.zip`, or `charset_i8244.bin` loose).
+  - The 8048 CPU (Arqulators' shared `cpu/mcs48`), written from Intel's MCS-48 manuals.
+  - The 8244: its grid, 12 characters and 4 quads of them, 4 sprites with their zoom and shifts,
+    the collisions between them all, the beam's position, the brightness from P17, and its sound's
+    shift register and noise; with the 128 bytes of RAM, the keyboard and the two joysticks.
+  - The Odyssey² (NTSC), or the Videopac (the 8245, PAL: 50 frames a second and 313 lines) for a game
+    whose name says it's European only, or as Region says.
+  - Cartridges up to 8K, switched in 2K banks by P10 and P11; and the board of two of Philips' games
+    with a fixed program and its ROM read as data.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
-  Intellivision's.
+  Intellivision's and an Odyssey²'s.
 
 ## Controls
 
@@ -82,13 +94,29 @@ laid out as a tracker's: the bottom row of letters (Z to /) the white keys from 
 the black keys; the top row of letters (Q to ]) and the digits the same from the C an octave up; Page
 Up and Page Down move both an octave.
 
+On the Odyssey², controller 1 is the joystick most games play with (MAME's player 1), the other
+with Swap Joysticks on.
+
+| Button | What it does |
+| --- | --- |
+| D-pad, left stick | The joystick |
+| B, A | The button |
+| Start | The key 1 (which starts nearly every game at the BIOS's prompt) |
+| Select | Enter |
+| L, R, L2, R2 | The keys 1, 2, 3 and 4 |
+| L3, R3 | The keys 0 and 5 |
+| X, Y | Yes and No |
+| Keyboard | The console's keyboard: letters (Y and N are Yes and No), digits, Space, Return (Enter), Backspace and Delete (Clear), and `? . + - * / =`; while a key is down the pads' keys are left alone |
+
 ## Options
 
 | Category | Option | Values (default first) |
 | --- | --- | --- |
-| System | Region | NTSC, PAL (the European console; applies on restart) |
-| Input | Swap Controllers | Off, On |
-| | Keypad on Right Stick | On, Off |
+| System | Region (Intellivision) | NTSC, PAL (the European console; applies on restart) |
+| | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; applies on restart) |
+| Input | Swap Controllers (Intellivision) | Off, On |
+| | Keypad on Right Stick (Intellivision) | On, Off |
+| | Swap Joysticks (Odyssey²) | Off, On |
 | Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels) |
 
 ## Building
@@ -107,7 +135,7 @@ For RetroArch on Android, build with the NDK. The core is then named `arq_clsc_l
         -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24
     cmake --build build-android --target arq_clsc_libretro
 
-The test tools are the `clscrun`, `clsctrace` and `coretest` targets (see Diagnostics).
+The test tools are the `clscrun`, `clsctrace`, `o2run` and `coretest` targets (see Diagnostics).
 
 ## Standalone app
 
@@ -141,6 +169,11 @@ disc keys" (see the top of `tests/clscrun.c`); `ECS=` and `VOICE=` name the add-
 <core> <game>` drives any libretro core and checks that a save state taken and loaded again replays
 the same picture and sound; its variables are listed at the top of `tests/coretest.c`.
 
+`o2run <bios> <charset> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Odyssey²:
+`INPUT=<file>` holds lines "frame joy n bits" or "frame key n 1|0", `PAL=1` runs the Videopac,
+`SHOTS=n` writes a picture every n frames and `DUMP=<file>` the CPU's and the 8244's registers each
+frame (see the top of `tests/o2run.c`).
+
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
 presses the controllers; `tools/intvtrace.py schedule` takes from its trace where MAME took each
@@ -165,6 +198,9 @@ says which files the table knows.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
+- Odyssey²: no Voice (the speech module some games talk through, and one needs), no Chess Module (its
+  own processor and ROM), no Videopac+ (G7400) and its games, no 12K or 16K boards, and the PAL
+  console's character height and sound aren't checked against one.
 
 ## Credits
 
@@ -180,6 +216,12 @@ Written from the manufacturers' documents: General Instrument's CP-1600 Micropro
 (May 1975), its 1978 GIMINI book of TV game circuits (the PAL console's too), and its AY-3-8910 family
 data sheet; and Schell's Electronics' manual for the Intellicart, for its `.rom` and `.cfg` files and
 its bank switching.
+
+For the Odyssey²: Intel's MCS-48 manuals (the 8048), Dan Boris's Odyssey 2 Technical Specs (the 8244's
+registers, the console's wiring and timing) and Paul Robson's disassembly of its BIOS; read for how
+the 8244 behaves where those are silent, without code taken, **MAME 0.289's Odyssey² driver**
+(BSD-3-Clause: Peter Trauner, Wilbert Pol, hap; the 8244's drawing, collisions, beam, sound and PAL
+timing, its palette, and the boards), and its software list (CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,

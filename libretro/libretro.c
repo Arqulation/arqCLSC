@@ -4,6 +4,7 @@
 #include "libretro.h"
 #include "options.h"
 #include "intv/intv.h"
+#include "o2/o2.h"
 
 #include <file/archive_file.h>
 #include <file/file_path.h>
@@ -30,6 +31,12 @@
 // first controller's keypad); or, for a game played on its music keyboard, that: the bottom row of
 // letters (Z to /) and the row above for its black keys from one C, the top row of letters (Q to ]) and
 // the digits from the C an octave up, Page Up and Page Down moving both an octave.
+//
+// And the Magnavox Odyssey² (Philips Videopac), for a .bin that isn't an Intellivision's (whose words
+// are 10 bits): its two joysticks on the pads, the D-pad or the left stick, B or A the button; Start its
+// key 1 (which starts 129 of the 132 games at the BIOS's prompt, Enter only 110), Select Enter, L, R, L2
+// and R2 its keys 1 to 4, L3 and R3 0 and 5 (as on the Intellivision), X Yes and Y No; the keyboard its
+// keyboard.
 
 static retro_environment_t environ_cb;
 static retro_video_refresh_t video_cb;
@@ -38,14 +45,18 @@ static retro_input_poll_t input_poll_cb;
 static retro_input_state_t input_state_cb;
 
 static struct Intv intv;
+static struct O2 o2;
+// The game is the Odyssey²'s
+static bool isO2;
 static bool loaded;
 static uint16_t colors[16];
 // The 16 colours' low and high bytes, for looking 16 pixels up at once
 static uint8_t colorLow[16], colorHigh[16];
-static uint16_t video[INTV_WIDTH * INTV_HEIGHT];
+static uint16_t video[INTV_WIDTH * INTV_HEIGHT > O2_WIDTH * O2_HEIGHT ? INTV_WIDTH * INTV_HEIGHT : O2_WIDTH * O2_HEIGHT];
 
-// Controller 1 plays the right hand controller rather than the left; the right stick is the keypad
-static bool swapControllers, keypadStick = true;
+// Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
+// controller 1 plays the Odyssey²'s other joystick
+static bool swapControllers, keypadStick = true, swapJoysticks;
 
 #define CHANNEL_VALUES { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }
 
@@ -56,6 +67,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"NTSC: the American and Japanese consoles, 60 frames a second. PAL: the European ones, 50 a second, "
 		"games a little slower and their music a little higher. Applies on Restart.",
 		NULL, "system", { { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "NTSC" },
+	{ "arq_clsc_o2_region", "Region", NULL,
+		"Auto: the European Videopac for a game whose name says Europe or France (and not USA), else the "
+		"Odyssey². NTSC: the Odyssey², 60 frames a second. PAL: the Videopac, 50 a second, as most European "
+		"games want. Applies on Restart.",
+		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_intv_swap", "Swap Controllers", NULL,
 		"Off: controller 1 is the left hand controller, as most games want. On: it's the right one, for the "
 		"games played from there.",
@@ -64,6 +80,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"On: the right stick points at the keypad's keys 1 to 9 as they're laid out, R3 is 5 and L3 is 0. "
 		"Off: the stick does nothing, and X is 0.",
 		NULL, "input", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_clsc_o2_swap", "Swap Joysticks", NULL,
+		"Off: controller 1 is the joystick most one-player games read. On: the other one, for games played "
+		"with it.",
+		NULL, "input", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 	{ "arq_clsc_channel_selection", "Channel Selection", NULL,
 		"Shows a switch below for each channel, to hear one or a few on their own for ripping music or a "
 		"closer listen; Off plays everything. Only the sound changes, so netplay, run-ahead and states aren't "
@@ -84,11 +104,15 @@ static struct retro_core_option_v2_category categories[] = {
 
 static struct retro_core_options_v2 options = { categories, optionDefinitions };
 
-// The channel switches show under Channel Selection only
+// The channel switches show under Channel Selection only; each console's options only for its games
 static bool showOptions(void) {
 	bool const channels = optionIs(environ_cb, "arq_clsc_channel_selection", "On");
 	for (const struct retro_core_option_v2_definition* d = optionDefinitions; d->key; d++) {
-		bool const show = strncmp(d->key, "arq_clsc_channel_intv_", 22) || channels;
+		bool show = strncmp(d->key, "arq_clsc_channel_intv_", 22) || (channels && !isO2);
+		if (loaded && ((isO2 && !strncmp(d->key, "arq_clsc_intv_", 14)) || (!isO2 && !strncmp(d->key, "arq_clsc_o2_", 12)) ||
+			(isO2 && !strcmp(d->key, "arq_clsc_channel_selection")))) {
+			show = false;
+		}
 		struct retro_core_option_display display = { d->key, show };
 		environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &display);
 	}
@@ -154,6 +178,12 @@ void retro_get_system_info(struct retro_system_info* info) {
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
 	memset(info, 0, sizeof(*info));
+	if (isO2) {
+		info->geometry = (struct retro_game_geometry) { O2_WIDTH, O2_HEIGHT, O2_WIDTH, O2_HEIGHT, 4.0f / 3.0f };
+		info->timing.fps = o2Fps(&o2);
+		info->timing.sample_rate = o2SoundRate(&o2);
+		return;
+	}
 	info->geometry = (struct retro_game_geometry) { INTV_WIDTH, INTV_HEIGHT, INTV_WIDTH, INTV_HEIGHT, 4.0f / 3.0f };
 	info->timing.fps = intv.pal ? INTV_PAL_FPS : INTV_FPS;
 	info->timing.sample_rate = intv.pal ? INTV_PAL_SOUND_RATE : INTV_SOUND_RATE;
@@ -165,7 +195,9 @@ void retro_set_controller_port_device(unsigned port, unsigned device) {
 }
 
 void retro_reset(void) {
-	if (loaded) {
+	if (loaded && isO2) {
+		o2Reset(&o2);
+	} else if (loaded) {
 		intvReset(&intv);
 	}
 }
@@ -184,7 +216,35 @@ static void giveDescriptors(void) {
 		{ RETRO_DEVICE_ID_JOYPAD_R, "2" }, { RETRO_DEVICE_ID_JOYPAD_L2, "3" }, { RETRO_DEVICE_ID_JOYPAD_R2, "4" },
 	};
 	static struct retro_input_descriptor descriptors[4 * 20 + 1];
+	_Static_assert(2 * (14 + 2) <= 4 * 20, "room for the Odyssey²'s descriptors");
 	unsigned count = 0;
+	if (isO2) {
+		static const struct {
+			unsigned id;
+			const char* name;
+		} o2Buttons[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_UP, "Up" }, { RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },
+			{ RETRO_DEVICE_ID_JOYPAD_B, "Button" }, { RETRO_DEVICE_ID_JOYPAD_A, "Button" },
+			{ RETRO_DEVICE_ID_JOYPAD_START, "1" }, { RETRO_DEVICE_ID_JOYPAD_SELECT, "Enter" },
+			{ RETRO_DEVICE_ID_JOYPAD_L, "1" }, { RETRO_DEVICE_ID_JOYPAD_R, "2" },
+			{ RETRO_DEVICE_ID_JOYPAD_L2, "3" }, { RETRO_DEVICE_ID_JOYPAD_R2, "4" },
+			{ RETRO_DEVICE_ID_JOYPAD_L3, "0" }, { RETRO_DEVICE_ID_JOYPAD_R3, "5" },
+			{ RETRO_DEVICE_ID_JOYPAD_X, "Yes" }, { RETRO_DEVICE_ID_JOYPAD_Y, "No" },
+		};
+		for (unsigned port = 0; port < 2; port++) {
+			for (size_t i = 0; i < sizeof(o2Buttons) / sizeof(*o2Buttons); i++) {
+				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, o2Buttons[i].id, o2Buttons[i].name };
+			}
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_X, "Joystick" };
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_Y, "Joystick" };
+		}
+		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		return;
+	}
 	for (unsigned port = 0; port < (intv.ecs ? 4u : 2u); port++) {
 		for (size_t i = 0; i < sizeof(buttons) / sizeof(*buttons); i++) {
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, buttons[i].id, buttons[i].name };
@@ -210,6 +270,7 @@ static void giveDescriptors(void) {
 
 static void readOptions(void) {
 	swapControllers = optionIs(environ_cb, "arq_clsc_intv_swap", "enabled");
+	swapJoysticks = optionIs(environ_cb, "arq_clsc_o2_swap", "enabled");
 	bool const stick = !optionIs(environ_cb, "arq_clsc_intv_keypad_stick", "disabled");
 	if (stick != keypadStick) {
 		keypadStick = stick;
@@ -396,6 +457,102 @@ static uint64_t readKeyboard(void) {
 	return held;
 }
 
+// The Odyssey²: a pad's joystick (D-pad, or the left stick past halfway) and button, and the keys its
+// other buttons press on the keyboard
+static uint8_t readJoystick(unsigned port) {
+	uint8_t bits = 0;
+	static const struct {
+		unsigned id;
+		uint8_t bit;
+	} directions[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_UP, O2_UP }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, O2_RIGHT },
+		{ RETRO_DEVICE_ID_JOYPAD_DOWN, O2_DOWN }, { RETRO_DEVICE_ID_JOYPAD_LEFT, O2_LEFT },
+		{ RETRO_DEVICE_ID_JOYPAD_B, O2_FIRE }, { RETRO_DEVICE_ID_JOYPAD_A, O2_FIRE },
+	};
+	for (size_t i = 0; i < sizeof(directions) / sizeof(*directions); i++) {
+		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, directions[i].id)) {
+			bits |= directions[i].bit;
+		}
+	}
+	int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+	int const y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+	if (pushed(x, y)) {
+		// Within 67.5 degrees of an axis counts for it, so diagonals take both
+		double const ax = fabs((double) x), ay = fabs((double) y);
+		if (ax > ay * 0.4142) {
+			bits |= x < 0 ? O2_LEFT : O2_RIGHT;
+		}
+		if (ay > ax * 0.4142) {
+			bits |= y < 0 ? O2_UP : O2_DOWN;
+		}
+	}
+	return bits;
+}
+
+static void readO2Keys(void) {
+	static const struct {
+		unsigned key;
+		uint8_t o2Key;
+	} keys[] = {
+		{ RETROK_0, O2_KEY_0 }, { RETROK_1, O2_KEY_1 }, { RETROK_2, O2_KEY_2 }, { RETROK_3, O2_KEY_3 },
+		{ RETROK_4, O2_KEY_4 }, { RETROK_5, O2_KEY_5 }, { RETROK_6, O2_KEY_6 }, { RETROK_7, O2_KEY_7 },
+		{ RETROK_8, O2_KEY_8 }, { RETROK_9, O2_KEY_9 },
+		{ RETROK_KP0, O2_KEY_0 }, { RETROK_KP1, O2_KEY_1 }, { RETROK_KP2, O2_KEY_2 }, { RETROK_KP3, O2_KEY_3 },
+		{ RETROK_KP4, O2_KEY_4 }, { RETROK_KP5, O2_KEY_5 }, { RETROK_KP6, O2_KEY_6 }, { RETROK_KP7, O2_KEY_7 },
+		{ RETROK_KP8, O2_KEY_8 }, { RETROK_KP9, O2_KEY_9 },
+		{ RETROK_a, O2_KEY_A }, { RETROK_b, O2_KEY_B }, { RETROK_c, O2_KEY_C }, { RETROK_d, O2_KEY_D },
+		{ RETROK_e, O2_KEY_E }, { RETROK_f, O2_KEY_F }, { RETROK_g, O2_KEY_G }, { RETROK_h, O2_KEY_H },
+		{ RETROK_i, O2_KEY_I }, { RETROK_j, O2_KEY_J }, { RETROK_k, O2_KEY_K }, { RETROK_l, O2_KEY_L },
+		{ RETROK_m, O2_KEY_M }, { RETROK_n, O2_KEY_NO }, { RETROK_o, O2_KEY_O }, { RETROK_p, O2_KEY_P },
+		{ RETROK_q, O2_KEY_Q }, { RETROK_r, O2_KEY_R }, { RETROK_s, O2_KEY_S }, { RETROK_t, O2_KEY_T },
+		{ RETROK_u, O2_KEY_U }, { RETROK_v, O2_KEY_V }, { RETROK_w, O2_KEY_W }, { RETROK_x, O2_KEY_X },
+		{ RETROK_y, O2_KEY_YES }, { RETROK_z, O2_KEY_Z },
+		{ RETROK_SPACE, O2_KEY_SPACE }, { RETROK_SLASH, O2_KEY_QUESTION }, { RETROK_QUESTION, O2_KEY_QUESTION },
+		{ RETROK_PERIOD, O2_KEY_PERIOD }, { RETROK_KP_PERIOD, O2_KEY_PERIOD },
+		{ RETROK_PLUS, O2_KEY_PLUS }, { RETROK_KP_PLUS, O2_KEY_PLUS }, { RETROK_MINUS, O2_KEY_MINUS },
+		{ RETROK_KP_MINUS, O2_KEY_MINUS }, { RETROK_ASTERISK, O2_KEY_TIMES }, { RETROK_KP_MULTIPLY, O2_KEY_TIMES },
+		{ RETROK_KP_DIVIDE, O2_KEY_DIVIDE }, { RETROK_EQUALS, O2_KEY_EQUALS }, { RETROK_KP_EQUALS, O2_KEY_EQUALS },
+		{ RETROK_BACKSPACE, O2_KEY_CLEAR }, { RETROK_DELETE, O2_KEY_CLEAR },
+		{ RETROK_RETURN, O2_KEY_ENTER }, { RETROK_KP_ENTER, O2_KEY_ENTER },
+	};
+	static const struct {
+		unsigned id;
+		uint8_t o2Key;
+	} buttons[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_START, O2_KEY_1 }, { RETRO_DEVICE_ID_JOYPAD_SELECT, O2_KEY_ENTER },
+		{ RETRO_DEVICE_ID_JOYPAD_L, O2_KEY_1 }, { RETRO_DEVICE_ID_JOYPAD_R, O2_KEY_2 },
+		{ RETRO_DEVICE_ID_JOYPAD_L2, O2_KEY_3 }, { RETRO_DEVICE_ID_JOYPAD_R2, O2_KEY_4 },
+		{ RETRO_DEVICE_ID_JOYPAD_L3, O2_KEY_0 }, { RETRO_DEVICE_ID_JOYPAD_R3, O2_KEY_5 },
+		{ RETRO_DEVICE_ID_JOYPAD_X, O2_KEY_YES }, { RETRO_DEVICE_ID_JOYPAD_Y, O2_KEY_NO },
+	};
+	memset(o2.keys, 0, sizeof(o2.keys));
+	bool typing = false;
+	for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
+		if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, keys[i].key)) {
+			o2.keys[keys[i].o2Key >> 3] |= (uint8_t) (1 << (keys[i].o2Key & 7));
+			typing = true;
+		}
+	}
+	// While the keyboard has a key down, the pads' keys are left alone: a frontend that has Return as
+	// Start, or a digit as L, would otherwise press two keys for one
+	for (unsigned port = 0; port < 2 && !typing; port++) {
+		for (size_t i = 0; i < sizeof(buttons) / sizeof(*buttons); i++) {
+			if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[i].id)) {
+				o2.keys[buttons[i].o2Key >> 3] |= (uint8_t) (1 << (buttons[i].o2Key & 7));
+			}
+		}
+	}
+}
+
+// The Odyssey²'s RAM for achievements, as RetroAchievements lays it out: the 8048's 64 bytes, then the
+// 128 beside it
+static uint8_t o2Memory[0x40 + 0x80];
+
+static void refreshO2Memory(void) {
+	memcpy(o2Memory, o2.m.cpu.ram, 0x40);
+	memcpy(o2Memory + 0x40, o2.m.ram, 0x80);
+}
+
 // For achievements, memory as RetroAchievements reads an Intellivision: 128 bytes of (unused) video
 // memory, then each 16-bit word at its address times 4, as a little-endian 32-bit value. Kept up to
 // date after each frame.
@@ -534,11 +691,38 @@ static void choosePrinterPath(const char* game) {
 	snprintf(printerPath, sizeof(printerPath), "%s/%.*s (printer).txt", folder, length, name);
 }
 
+static void runO2(void) {
+	uint8_t const first = readJoystick(0), second = readJoystick(1);
+	// Controller 1 is the joystick P20-P22 = 0 picks (the one 77 of the set's 132 games read, 12 the
+	// other alone) unless they're swapped
+	o2.joy[0] = swapJoysticks ? second : first;
+	o2.joy[1] = swapJoysticks ? first : second;
+	readO2Keys();
+	o2RunFrame(&o2);
+	refreshO2Memory();
+	if (o2.soundFrames) {
+		audio_batch_cb(o2.sound, (size_t) o2.soundFrames);
+	}
+	int av = RETRO_AV_ENABLE_VIDEO;
+	bool dupe = false;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av) && !(av & RETRO_AV_ENABLE_VIDEO) &&
+		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
+		video_cb(NULL, O2_WIDTH, O2_HEIGHT, O2_WIDTH * sizeof(uint16_t));
+		return;
+	}
+	toRgb565(o2.picture, video, O2_WIDTH * O2_HEIGHT);
+	video_cb(video, O2_WIDTH, O2_HEIGHT, O2_WIDTH * sizeof(uint16_t));
+}
+
 void retro_run(void) {
 	input_poll_cb();
 	bool updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
 		readOptions();
+	}
+	if (isO2) {
+		runO2();
+		return;
 	}
 	struct IntvPad const first = readPad(0), second = readPad(1);
 	// Controller 1 is the left hand controller unless they're swapped
@@ -672,9 +856,9 @@ static bool unpack(const struct retro_game_info* game, const uint8_t** data, siz
 	return *data != NULL;
 }
 
-// A BIOS from the system folder, wanted bytes long: by FreeIntv's and MAME's name, loose, or in MAME's
-// intv.zip under the name it has there; or by No-Intro's, loose or in its own .zip. NULL without it.
-static uint8_t* bios(const char* loose, const char* inZip, const char* noIntro, size_t wanted) {
+// A BIOS from the system folder, wanted bytes long: by the usual loose name, or in MAME's zip (mameZip)
+// under the name it has there; or by No-Intro's, loose or in its own .zip. NULL without it.
+static uint8_t* biosIn(const char* mameZip, const char* loose, const char* inZip, const char* noIntro, size_t wanted) {
 	const char* system = NULL;
 	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) || !system) {
 		return NULL;
@@ -690,7 +874,7 @@ static uint8_t* bios(const char* loose, const char* inZip, const char* noIntro, 
 			continue;
 		} else {
 			if (i == 1) {
-				snprintf(path, sizeof(path), "%s/intv.zip", system);
+				snprintf(path, sizeof(path), "%s/%s", system, mameZip);
 			} else {
 				snprintf(path, sizeof(path), "%s/%.*s.zip", system, (int) (strlen(noIntro) - 4), noIntro);
 			}
@@ -702,6 +886,10 @@ static uint8_t* bios(const char* loose, const char* inZip, const char* noIntro, 
 		free(data);
 	}
 	return NULL;
+}
+
+static uint8_t* bios(const char* loose, const char* inZip, const char* noIntro, size_t wanted) {
+	return biosIn("intv.zip", loose, inZip, noIntro, wanted);
 }
 
 // The ECS's ROM: as jzIntv names it, or No-Intro, or the three pieces of MAME's intv.zip
@@ -729,8 +917,93 @@ static uint8_t* ecsRom(void) {
 	return ecs;
 }
 
+// Whether a game is the Odyssey²'s: whole kilobytes, 16K at most, without a .cfg, and not made of an
+// Intellivision's 10-bit words, whose high bytes (0 to 3) are most of an Intellivision dump's even bytes
+// (over half in every one there is) but a third at most of an Odyssey² game's
+static bool looksLikeO2(const uint8_t* data, size_t size) {
+	if (!size || size % 0x400 || size > 0x4000 || unpackedCfg || data[0] == 0xA8) {
+		return false;
+	}
+	size_t low = 0;
+	for (size_t i = 0; i < size; i += 2) {
+		low += data[i] <= 3;
+	}
+	return low * 2 * 100 < size * 42;
+}
+
+// The Videopac for a game released only in Europe: its name's first region in brackets names a European
+// country (or Europe) and no country with an NTSC console
+static bool europeanName(const char* path) {
+	const char* const name = path ? path_basename(path) : NULL;
+	const char* const open = name ? strchr(name, '(') : NULL;
+	const char* const close = open ? strchr(open, ')') : NULL;
+	if (!close) {
+		return false;
+	}
+	char regions[256];
+	snprintf(regions, sizeof(regions), "%.*s", (int) (close - open), open);
+	static const char* const ntsc[] = { "USA", "Brazil", "Canada", "Japan" };
+	static const char* const pal[] = { "Europe", "France", "Germany", "Netherlands", "Sweden", "Italy", "Spain", "United Kingdom" };
+	for (size_t i = 0; i < sizeof(ntsc) / sizeof(*ntsc); i++) {
+		if (strstr(regions, ntsc[i])) {
+			return false;
+		}
+	}
+	for (size_t i = 0; i < sizeof(pal) / sizeof(*pal); i++) {
+		if (strstr(regions, pal[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void giveColors(uint32_t (*color)(int)) {
+	for (int i = 0; i < 16; i++) {
+		uint32_t const c = color(i);
+		colors[i] = (uint16_t) ((c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x001F));
+		colorLow[i] = (uint8_t) colors[i];
+		colorHigh[i] = (uint8_t) (colors[i] >> 8);
+	}
+}
+
+// The Odyssey²: its BIOS (O2EM's name, MAME's, or No-Intro's) and the 8244's character set (MAME's
+// i8244.zip, or loose) from the system folder
+static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size_t size) {
+	static const char* const noIntro = "[BIOS] Magnavox Odyssey2 (USA, Europe).bin";
+	uint8_t* rom = biosIn("odyssey2.zip", "o2rom.bin", "o2bios.rom", noIntro, 0x400);
+	if (!rom) {
+		rom = biosIn("videopac.zip", "o2rom.bin", "o2bios.rom", noIntro, 0x400);
+	}
+	uint8_t* charset = biosIn("i8244.zip", "charset_i8244.bin", "charset_i8244.bin", "charset_i8244.bin", 0x200);
+	if (!charset) {
+		charset = biosIn("i8245.zip", "charset_i8244.bin", "charset_i8244.bin", "charset_i8244.bin", 0x200);
+	}
+	if (!rom || !charset) {
+		free(rom);
+		free(charset);
+		struct retro_message message = { "arqCLSC: the Odyssey² needs its BIOS and the 8244's characters in the system "
+			"folder: o2rom.bin (or No-Intro's [BIOS] Magnavox Odyssey2) and MAME's i8244.zip", 480 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		return false;
+	}
+	memcpy(o2.bios, rom, sizeof(o2.bios));
+	memcpy(o2.charset, charset, sizeof(o2.charset));
+	free(rom);
+	free(charset);
+	// The region's read here, as the console's timing can't change while it runs
+	o2.pal = optionIs(environ_cb, "arq_clsc_o2_region", "PAL") ||
+		(!optionIs(environ_cb, "arq_clsc_o2_region", "NTSC") && europeanName(game->path));
+	if (!o2Load(&o2, data, size)) {
+		return false;
+	}
+	o2Power(&o2);
+	giveColors(o2Color);
+	return true;
+}
+
 bool retro_load_game(const struct retro_game_info* game) {
 	loaded = false;
+	isO2 = false;
 	if (!game || (!game->data && !game->path)) {
 		return false;
 	}
@@ -738,23 +1011,45 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
 		return false;
 	}
+	const uint8_t* data = NULL;
+	size_t size = 0;
+	bool ok = unpack(game, &data, &size);
+	if (ok && looksLikeO2(data, size)) {
+		isO2 = true;
+		ok = loadO2(game, data, size);
+		free(unpacked);
+		unpacked = NULL;
+		if (!ok) {
+			isO2 = false;
+			return false;
+		}
+		loaded = true;
+		readOptions();
+		giveDescriptors();
+		showOptions();
+		refreshO2Memory();
+		bool achievements = true;
+		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
+		return true;
+	}
 	uint8_t* exec = bios("exec.bin", "exec.bin", "[BIOS] Intellivision Executive ROM (World).bin", INTV_EXEC_SIZE);
 	uint8_t* grom = bios("grom.bin", "ro-3-9503-003.u21", "[BIOS] Intellivision Graphic ROM (World).bin", INTV_GROM_SIZE);
 	if (!exec || !grom) {
 		free(exec);
 		free(grom);
+		free(unpacked);
+		unpacked = NULL;
+		free(unpackedCfg);
+		unpackedCfg = NULL;
 		struct retro_message message = { "arqCLSC: the Intellivision needs its EXEC and GROM in the system folder: exec.bin and "
 			"grom.bin, intv.zip, or No-Intro's [BIOS] Intellivision Executive ROM and Graphic ROM", 480 };
 		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 		return false;
 	}
-	const uint8_t* data = NULL;
-	size_t size = 0;
 	struct IntvLayout layout;
 	uint8_t* rom = NULL;
 	size_t romSize = 0;
 	uint8_t* ecs = NULL;
-	bool ok = unpack(game, &data, &size);
 	ok = ok && ((unpackedCfg && intvLayoutFromCfg(data, size, unpackedCfg, unpackedCfgSize, &layout, &rom, &romSize)) ||
 		intvLayoutFor(data, size, &layout, &rom, &romSize));
 	if (ok && layout.ecs) {
@@ -789,12 +1084,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 		return false;
 	}
-	for (int i = 0; i < 16; i++) {
-		uint32_t const c = intvColor(i);
-		colors[i] = (uint16_t) ((c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x001F));
-		colorLow[i] = (uint8_t) colors[i];
-		colorHigh[i] = (uint8_t) (colors[i] >> 8);
-	}
+	giveColors(intvColor);
 	loaded = true;
 	choosePrinterPath(game->path);
 	readOptions();
@@ -814,30 +1104,47 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 }
 
 void retro_unload_game(void) {
-	if (loaded) {
+	if (loaded && isO2) {
+		o2Unload(&o2);
+	} else if (loaded) {
 		intvUnload(&intv);
-		loaded = false;
 	}
+	loaded = false;
+	isO2 = false;
 }
 
 unsigned retro_get_region(void) {
-	return intv.pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
+	return (isO2 ? o2.pal : intv.pal) ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
 size_t retro_serialize_size(void) {
-	return loaded ? intvStateSize(&intv) : 0;
+	return !loaded ? 0 : isO2 ? o2StateSize(&o2) : intvStateSize(&intv);
 }
 
 bool retro_serialize(void* data, size_t size) {
-	if (!loaded || size < intvStateSize(&intv)) {
+	if (!loaded || size < retro_serialize_size()) {
 		return false;
 	}
-	intvSave(&intv, data);
+	if (isO2) {
+		o2SaveState(&o2, data);
+	} else {
+		intvSave(&intv, data);
+	}
 	return true;
 }
 
 bool retro_unserialize(const void* data, size_t size) {
-	if (!loaded || !intvLoadState(&intv, data, size)) {
+	if (!loaded) {
+		return false;
+	}
+	if (isO2) {
+		if (!o2LoadState(&o2, data, size)) {
+			return false;
+		}
+		refreshO2Memory();
+		return true;
+	}
+	if (!intvLoadState(&intv, data, size)) {
 		return false;
 	}
 	refreshAchievementMemory();
@@ -858,6 +1165,9 @@ void* retro_get_memory_data(unsigned id) {
 	if (!loaded) {
 		return NULL;
 	}
+	if (isO2) {
+		return id == RETRO_MEMORY_SYSTEM_RAM ? o2Memory : NULL;
+	}
 	if (id == RETRO_MEMORY_SAVE_RAM) {
 		// The JLP board's flash, where a game saves, or the ECS's cassette
 		return intv.flash ? (void*) intv.flash : (void*) intv.tape;
@@ -868,6 +1178,9 @@ void* retro_get_memory_data(unsigned id) {
 size_t retro_get_memory_size(unsigned id) {
 	if (!loaded) {
 		return 0;
+	}
+	if (isO2) {
+		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(o2Memory) : 0;
 	}
 	if (id == RETRO_MEMORY_SAVE_RAM) {
 		return intv.flash ? intv.flashSize : intv.tape ? INTV_TAPE_SIZE : 0;
