@@ -25,8 +25,9 @@ follow, one at a time.
   - The AY-3-8914's three channels, noise and envelope (Arqulators' shared `snd/ay8910`), with the two
     hand controllers on its ports.
   - Cartridges as a raw dump (`.int` or `.bin`), placed in memory as MAME's software list or its hash
-    file for loose dumps has the cartridge, found by its CRC, or else where its jumps land; or as an
-    Intellicart `.rom`, which says where its own pieces and its RAM go. Boards with RAM have it.
+    file for loose dumps has the cartridge, or as the `.rom` of the same game in No-Intro's set has it,
+    found by its CRC, or else where its jumps land; or as an Intellicart `.rom`, which says where its own
+    pieces and its RAM go. Boards with RAM have it. From an archive holding both, the `.rom` is taken.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an

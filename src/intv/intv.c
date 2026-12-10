@@ -671,9 +671,10 @@ void intvReset(struct Intv* v) {
 
 struct IntvKnown {
 	uint32_t crc;
-	uint16_t ramAddress, ramWords;
+	uint16_t ramAddress, ramSpan, ramWords;
+	uint8_t ramBits;
 	int segments;
-	struct IntvSegment segment[4];
+	struct IntvSegment segment[8];
 };
 #include "layouts.inc"
 
@@ -808,17 +809,18 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 	size_t const words = size / 2;
 	uint32_t const crc = (uint32_t) crc32(0, data, (uInt) size);
 	bool known = false;
-	for (size_t k = 0; k < intvKnownCount && !known; k++) {
-		if (intvKnownList[k].crc == crc) {
-			const struct IntvKnown* entry = &intvKnownList[k];
+	for (size_t k = 0; k < intvKnownCount + intvTwinCount && !known; k++) {
+		const struct IntvKnown* entry = k < intvKnownCount ? &intvKnownList[k] : &intvTwinList[k - intvKnownCount];
+		if (entry->crc == crc) {
 			layout->segments = entry->segments;
 			memcpy(layout->segment, entry->segment, sizeof(entry->segment[0]) * (size_t) entry->segments);
 			if (entry->ramWords) {
-				// 8 bits wide, through a 2K-word window
+				// 8 bits wide through a 2K-word window (MAME's boards), or as the twin .rom of a raw dump
+				// has it
 				layout->ramAddress = entry->ramAddress;
-				layout->ramSpan = 0x800;
+				layout->ramSpan = entry->ramSpan;
 				layout->ramWords = entry->ramWords;
-				layout->ramBits = 8;
+				layout->ramBits = entry->ramBits;
 			}
 			known = true;
 		}

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__x86_64__) || defined(__i386__)
@@ -457,8 +458,9 @@ static uint8_t* archiveRead(const char* archive, const char* name, size_t* size)
 	return data;
 }
 
-// The game's file, which a frontend may hand over as a whole .zip or .7z: then the first file in it
-// with a game's extension
+// The game's file, which a frontend may hand over as a whole .zip or .7z: then the first .rom in it,
+// which says where its words go and what RAM its board has, or else the first file with a game's
+// extension (No-Intro's zips of aftermarket games hold a .rom and a raw .bin of the same game)
 static uint8_t* unpacked;
 
 static bool unpack(const struct retro_game_info* game, const uint8_t** data, size_t* size) {
@@ -467,7 +469,14 @@ static bool unpack(const struct retro_game_info* game, const uint8_t** data, siz
 	if (game->path && path_is_compressed_file(game->path)) {
 		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom");
 		if (games && games->size) {
-			unpacked = archiveRead(game->path, games->elems[0].data, size);
+			size_t pick = 0;
+			for (size_t i = games->size; i-- > 0;) {
+				const char* const dot = strrchr(games->elems[i].data, '.');
+				if (dot && !strcasecmp(dot, ".rom")) {
+					pick = i;
+				}
+			}
+			unpacked = archiveRead(game->path, games->elems[pick].data, size);
 		}
 		string_list_free(games);
 		*data = unpacked;
