@@ -3,7 +3,7 @@
 set(APP_ID arq_clsc)
 set(APP_NAME arqCLSC)
 set(APP_WORDMARK ARQCLSC)
-set(APP_ACCENT Orange)
+set(APP_ACCENT Tan)
 set(APP_JAVA_PACKAGE org.arq_clsc.app)
 set(APP_JAVA_CLASS Arq_clsc)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
