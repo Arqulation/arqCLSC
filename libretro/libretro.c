@@ -52,6 +52,10 @@ static bool swapControllers, keypadStick = true;
 // Keys and values match saved configurations; labels are what the menu shows. The sections and their
 // order are Arqulators' (docs/OPTIONS.md), the same in every arq emulator.
 static struct retro_core_option_v2_definition optionDefinitions[] = {
+	{ "arq_clsc_intv_region", "Region", NULL,
+		"NTSC: the American and Japanese consoles, 60 frames a second. PAL: the European ones, 50 a second, "
+		"games a little slower and their music a little higher. Applies on Restart.",
+		NULL, "system", { { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "NTSC" },
 	{ "arq_clsc_intv_swap", "Swap Controllers", NULL,
 		"Off: controller 1 is the left hand controller, as most games want. On: it's the right one, for the "
 		"games played from there.",
@@ -72,6 +76,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 };
 
 static struct retro_core_option_v2_category categories[] = {
+	{ "system", "System", "The console's region." },
 	{ "input", "Input", "Which controller plays first, and the keypad." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
 	{ NULL, NULL, NULL },
@@ -150,8 +155,8 @@ void retro_get_system_info(struct retro_system_info* info) {
 void retro_get_system_av_info(struct retro_system_av_info* info) {
 	memset(info, 0, sizeof(*info));
 	info->geometry = (struct retro_game_geometry) { INTV_WIDTH, INTV_HEIGHT, INTV_WIDTH, INTV_HEIGHT, 4.0f / 3.0f };
-	info->timing.fps = INTV_FPS;
-	info->timing.sample_rate = INTV_SOUND_RATE;
+	info->timing.fps = intv.pal ? INTV_PAL_FPS : INTV_FPS;
+	info->timing.sample_rate = intv.pal ? INTV_PAL_SOUND_RATE : INTV_SOUND_RATE;
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device) {
@@ -416,6 +421,14 @@ static void refreshAchievementMemory(void) {
 	for (unsigned i = 0; intv.layout.ramBits && i < intv.layout.ramWords && i < intv.layout.ramSpan; i++) {
 		putWord(intv.layout.ramAddress + i, intv.m.cartRam[i]);
 	}
+	// The Intellicart's RAM where the map reads and writes it straight
+	for (unsigned page = 0; intv.icartSaved && page < 256; page++) {
+		if ((intv.layout.icartPage[page] & INTV_ICART_WRITE) && !(intv.layout.icartBanked >> (page >> 3) & 1)) {
+			for (unsigned a = page * 256; a < page * 256 + 256; a++) {
+				putWord(a, intv.icart[a]);
+			}
+		}
+	}
 	for (unsigned i = 0; i < sizeof(intv.m.gram); i++) {
 		putWord(0x3800 + i, intv.m.gram[i]);
 	}
@@ -476,6 +489,51 @@ static void toRgb565(const uint8_t* in, uint16_t* out, size_t n) {
 #endif
 #endif
 
+// The ECS's printer: what it prints goes on the end of a text file in the save folder, the game's name
+// with " (printer).txt". A byte is kept once however often its frame runs (run-ahead, rewinding,
+// netplay's replays), by its number among all the bytes printed.
+static char printerPath[4096];
+static uint32_t printedKept;
+
+static void keepPrintout(void) {
+	if (!intv.printoutLength || !printerPath[0]) {
+		return;
+	}
+	uint32_t const first = intv.m.printed - (uint32_t) intv.printoutLength;
+	if (intv.m.printed <= printedKept) {
+		return;
+	}
+	FILE* f = fopen(printerPath, "ab");
+	for (int i = 0; f && i < intv.printoutLength; i++) {
+		if (first + (uint32_t) i >= printedKept) {
+			fputc(intv.printout[i], f);
+		}
+	}
+	if (f) {
+		fclose(f);
+	}
+	printedKept = intv.m.printed;
+}
+
+static void choosePrinterPath(const char* game) {
+	printerPath[0] = 0;
+	printedKept = 0;
+	const char* folder = NULL;
+	if (!game || !environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) || !folder || !folder[0]) {
+		return;
+	}
+	// The game's name: after the last slash (or an archive's #), without its extension
+	const char* name = game;
+	for (const char* p = game; *p; p++) {
+		if (*p == '/' || *p == '\\' || *p == '#') {
+			name = p + 1;
+		}
+	}
+	const char* const dot = strrchr(name, '.');
+	int const length = dot ? (int) (dot - name) : (int) strlen(name);
+	snprintf(printerPath, sizeof(printerPath), "%s/%.*s (printer).txt", folder, length, name);
+}
+
 void retro_run(void) {
 	input_poll_cb();
 	bool updated = false;
@@ -492,6 +550,7 @@ void retro_run(void) {
 		intv.keyboard = readKeyboard();
 	}
 	intvRunFrame(&intv);
+	keepPrintout();
 	refreshAchievementMemory();
 	if (intv.soundFrames) {
 		audio_batch_cb(intv.sound, (size_t) intv.soundFrames);
@@ -544,14 +603,35 @@ static uint8_t* archiveRead(const char* archive, const char* name, size_t* size)
 	return data;
 }
 
+// A raw dump's .cfg: the name with .cfg in place of its extension, in the archive named or loose
+static char* cfgFor(const char* archive, const char* name, size_t* size) {
+	char cfg[4096];
+	const char* const dot = strrchr(name, '.');
+	const char* const slash = strrchr(name, '/');
+	if (!dot || (slash && dot < slash) || !strcasecmp(dot, ".rom") || (size_t) (dot - name) + 5 > sizeof(cfg)) {
+		return NULL;
+	}
+	snprintf(cfg, sizeof(cfg), "%.*s.cfg", (int) (dot - name), name);
+	if (archive) {
+		return (char*) archiveRead(archive, cfg, size);
+	}
+	return path_is_valid(cfg) ? (char*) readFile(cfg, size) : NULL;
+}
+
 // The game's file, which a frontend may hand over as a whole .zip or .7z: then the first .rom in it,
 // which says where its words go and what RAM its board has, or else the first file with a game's
-// extension (No-Intro's zips of aftermarket games hold a .rom and a raw .bin of the same game)
+// extension (No-Intro's zips of aftermarket games hold a .rom and a raw .bin of the same game). A raw
+// dump's .cfg beside it, or in the archive with it, comes too (NULL without one).
 static uint8_t* unpacked;
+static char* unpackedCfg;
+static size_t unpackedCfgSize;
 
 static bool unpack(const struct retro_game_info* game, const uint8_t** data, size_t* size) {
 	free(unpacked);
 	unpacked = NULL;
+	free(unpackedCfg);
+	unpackedCfg = NULL;
+	unpackedCfgSize = 0;
 	if (game->path && path_is_compressed_file(game->path)) {
 		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom");
 		if (games && games->size) {
@@ -563,10 +643,26 @@ static bool unpack(const struct retro_game_info* game, const uint8_t** data, siz
 				}
 			}
 			unpacked = archiveRead(game->path, games->elems[pick].data, size);
+			unpackedCfg = unpacked ? cfgFor(game->path, games->elems[pick].data, &unpackedCfgSize) : NULL;
 		}
 		string_list_free(games);
 		*data = unpacked;
-	} else if (game->data) {
+		return *data != NULL;
+	}
+	if (game->path) {
+		// A file a frontend took from an archive is named archive#file
+		const char* const hash = strrchr(game->path, '#');
+		char archive[4096];
+		if (hash && (size_t) (hash - game->path) < sizeof(archive)) {
+			snprintf(archive, sizeof(archive), "%.*s", (int) (hash - game->path), game->path);
+		}
+		if (hash && (size_t) (hash - game->path) < sizeof(archive) && path_is_compressed_file(archive)) {
+			unpackedCfg = cfgFor(archive, hash + 1, &unpackedCfgSize);
+		} else {
+			unpackedCfg = cfgFor(NULL, game->path, &unpackedCfgSize);
+		}
+	}
+	if (game->data) {
 		*data = game->data;
 		*size = game->size;
 	} else {
@@ -658,7 +754,9 @@ bool retro_load_game(const struct retro_game_info* game) {
 	uint8_t* rom = NULL;
 	size_t romSize = 0;
 	uint8_t* ecs = NULL;
-	bool ok = unpack(game, &data, &size) && intvLayoutFor(data, size, &layout, &rom, &romSize);
+	bool ok = unpack(game, &data, &size);
+	ok = ok && ((unpackedCfg && intvLayoutFromCfg(data, size, unpackedCfg, unpackedCfgSize, &layout, &rom, &romSize)) ||
+		intvLayoutFor(data, size, &layout, &rom, &romSize));
 	if (ok && layout.ecs) {
 		ecs = ecsRom();
 		if (!ecs) {
@@ -674,6 +772,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 			"folder as ivoice.bin, in intv.zip, or as No-Intro's [BIOS] Intellivoice", 480 };
 		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 	}
+	// The region's read here, as the console's timing can't change while it runs
+	intv.pal = optionIs(environ_cb, "arq_clsc_intv_region", "PAL");
 	ok = ok && intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs, voice);
 	free(exec);
 	free(grom);
@@ -682,6 +782,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	free(rom);
 	free(unpacked);
 	unpacked = NULL;
+	free(unpackedCfg);
+	unpackedCfg = NULL;
 	if (!ok) {
 		struct retro_message message = { "arqCLSC: this Intellivision game couldn't be loaded", 360 };
 		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
@@ -694,6 +796,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		colorHigh[i] = (uint8_t) (colors[i] >> 8);
 	}
 	loaded = true;
+	choosePrinterPath(game->path);
 	readOptions();
 	giveDescriptors();
 	showOptions();
@@ -718,15 +821,15 @@ void retro_unload_game(void) {
 }
 
 unsigned retro_get_region(void) {
-	return RETRO_REGION_NTSC;
+	return intv.pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
 size_t retro_serialize_size(void) {
-	return loaded ? intvStateSize() : 0;
+	return loaded ? intvStateSize(&intv) : 0;
 }
 
 bool retro_serialize(void* data, size_t size) {
-	if (!loaded || size < intvStateSize()) {
+	if (!loaded || size < intvStateSize(&intv)) {
 		return false;
 	}
 	intvSave(&intv, data);
@@ -756,8 +859,8 @@ void* retro_get_memory_data(unsigned id) {
 		return NULL;
 	}
 	if (id == RETRO_MEMORY_SAVE_RAM) {
-		// The JLP board's flash, where a game saves
-		return intv.flash;
+		// The JLP board's flash, where a game saves, or the ECS's cassette
+		return intv.flash ? (void*) intv.flash : (void*) intv.tape;
 	}
 	return id == RETRO_MEMORY_SYSTEM_RAM ? achievementMemory : id == RETRO_MEMORY_VIDEO_RAM ? achievementPadding : NULL;
 }
@@ -767,7 +870,7 @@ size_t retro_get_memory_size(unsigned id) {
 		return 0;
 	}
 	if (id == RETRO_MEMORY_SAVE_RAM) {
-		return intv.flash ? intv.flashSize : 0;
+		return intv.flash ? intv.flashSize : intv.tape ? INTV_TAPE_SIZE : 0;
 	}
 	return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(achievementMemory) : id == RETRO_MEMORY_VIDEO_RAM ? sizeof(achievementPadding) : 0;
 }

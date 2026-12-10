@@ -24,16 +24,28 @@ follow, one at a time.
     delays, and the bus it takes from the CPU while it draws.
   - The AY-3-8914's three channels, noise and envelope (Arqulators' shared `snd/ay8910`), with the two
     hand controllers on its ports.
+  - The American and Japanese console (NTSC), or with Region set to PAL the European one: 50 frames a
+    second, its longer vertical blank and the timings around it, and its sound clocked from its 4 MHz
+    crystal, so music plays a little higher.
   - Cartridges as a raw dump (`.int` or `.bin`), placed in memory as MAME's software list or its hash
     file for loose dumps has the cartridge, or as the `.rom` of the same game in No-Intro's set has it,
     found by its CRC, or else where its jumps land; or as an Intellicart `.rom`, which says where its own
     pieces and its RAM go. Boards with RAM have it, and ROM switched in pages (written to `$xFFF`, as
     the ECS switches its own) has it switched. From an archive holding both, the `.rom` is taken.
+  - The Intellicart itself, for `.rom` files and `.cfg` ones: its 64K words of RAM, which of its pages
+    read, write or take only 8 bits, and its bank switching, where a 2K window shows any of its RAM.
+  - A `.cfg` beside a raw dump (the same name; or inside its archive), as the Intellicart's tools and
+    jzIntv write them, lays the dump out in place of the table: `[mapping]` (with ECS-style `PAGE`s),
+    `[memattr]`, `[bankswitch]`, `[preload]` and `[vars]` (the ECS, the Intellivoice and the JLP board).
   - The add-ons the games use:
     - The Entertainment Computer System, for the games that need it, with its ROM in the system
       folder (`ecs.bin`, the pieces in MAME's `intv.zip`, or No-Intro's `[BIOS] Entertainment Computer
       System EXEC-BASIC (USA, Europe).bin`): its RAM, its second PSG, its keyboard (or its music
-      keyboard, for the game played on that) and its two more hand controllers.
+      keyboard, for the game played on that) and its two more hand controllers. Its cassette: what
+      BASIC saves with `CSAV` is kept by name and `CLOD` loads it back, all in the game's save RAM (32
+      KiB; not for a game with a JLP board's flash, which is its save RAM); a hand controller's button
+      answers the SET and GO prompts. Its printer: what's printed goes on the end of `<game>
+      (printer).txt` in the save folder, once however often run-ahead or a rewind runs its frame.
     - The Intellivoice, plugged in whenever its ROM is in the system folder (`ivoice.bin`,
       `sp0256-012.bin` in MAME's `intv.zip`, or No-Intro's `[BIOS] Intellivoice (USA, Europe).bin`):
       its SP0256 speech processor (Arqulators' shared `snd/sp0256`) and the SPB640 buffer in front of
@@ -74,6 +86,7 @@ Up and Page Down move both an octave.
 
 | Category | Option | Values (default first) |
 | --- | --- | --- |
+| System | Region | NTSC, PAL (the European console; applies on restart) |
 | Input | Swap Controllers | Off, On |
 | | Keypad on Right Stick | On, Off |
 | Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels) |
@@ -122,7 +135,9 @@ goes in `~/.config/arq_clsc/system`, and states and screenshots in `~/.local/sha
 `clscrun <exec.bin> <grom.bin> <game> <frames> [picture.ppm] [sound.raw]` runs a game headless and
 prints a CRC of each frame's picture, and the cartridge's layout; it writes the last frame and all
 the sound (16-bit stereo) when asked. `INPUT=<file>` presses buttons by a file of lines "frame pad
-disc keys" (see the top of `tests/clscrun.c`); `ECS=` and `VOICE=` name the add-ons' ROMs. `coretest
+disc keys" (see the top of `tests/clscrun.c`); `ECS=` and `VOICE=` name the add-ons' ROMs, `CFG=` a
+`.cfg` to lay the game out by, `TAPE=` and `PRINTER=` files for the ECS's cassette and printer, and
+`PAL=1` runs the European console. `coretest
 <core> <game>` drives any libretro core and checks that a save state taken and loaded again replays
 the same picture and sound; its variables are listed at the top of `tests/coretest.c`.
 
@@ -141,11 +156,14 @@ says which files the table knows.
 
 ## Known gaps
 
-- No Keyboard Component, and no ECS cassette or printer.
-- An Intellicart `.rom` gets its RAM (one block of it) but not the Intellicart's own bank switching.
-- A raw dump whose layout MAME doesn't list and can't be told from its jumps starts in the wrong
-  place. `.cfg` files beside a `.bin` aren't read; its `.rom` twin, where there is one, plays.
-- NTSC only.
+- No Keyboard Component: MAME's is marked as not working, it needs its own tape drive and processor,
+  and No-Intro lists no software for it.
+- A raw dump whose layout MAME doesn't list and can't be told from its jumps, with no `.cfg` beside
+  it, starts in the wrong place.
+- The LTO Flash's own mapper (the `.rom` tag and `.cfg` variable for it) isn't there.
+- The PAL console's colours are the NTSC one's.
+- The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
+  each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
 
 ## Credits
@@ -159,14 +177,17 @@ Code taken from other projects, each under its own license (see License):
   OFL-1.1: the app's fonts.
 
 Written from the manufacturers' documents: General Instrument's CP-1600 Microprocessor Users Manual
-(May 1975), its 1978 GIMINI book of TV game circuits, and its AY-3-8910 family data sheet.
+(May 1975), its 1978 GIMINI book of TV game circuits (the PAL console's too), and its AY-3-8910 family
+data sheet; and Schell's Electronics' manual for the Intellicart, for its `.rom` and `.cfg` files and
+its bank switching.
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,
 cartridge boards, the ECS's keyboards and the Intellivoice's mix) and its software lists and hash file
 (CC0), from which `tools/intvsets.py` makes the table of cartridge layouts; and **jzIntv's
-documentation** (Joe Zbiciak and others), for the STIC's and the hand controllers' details, the ECS,
-switched ROM and the JLP board.
+documentation** (Joe Zbiciak and others), for the STIC's and the hand controllers' details, the ECS
+(its cassette and printer port), switched ROM, the PAL console's timing, the `.cfg` and `.rom` files'
+later additions, and the JLP board.
 
 ## License
 

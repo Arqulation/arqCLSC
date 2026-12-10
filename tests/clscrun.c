@@ -12,8 +12,10 @@
 // it, and VOICE the Intellivoice's (its SP0256-012's), to plug it in. LAYOUT gives the cartridge's
 // layout in place of the one known for it: its segments in the file's order as address:words (hex),
 // address:words/page for switched ROM, then any of ram=address:span:words:bits, ecs, synth, voice,
-// jlp=mode:sectors (as tools/intvlayouts.txt has them). SHOTS=n keeps every nth frame's picture too,
-// as picture.ppm.<frame>.
+// jlp=mode:sectors (as tools/intvlayouts.txt has them). CFG names a .cfg to lay a raw dump out by, as
+// the Intellicart's .cfg files do. PAL=1 runs the PAL console. TAPE names the ECS's cassette, read first
+// if it's there and written at the end; PRINTER a file to get what the ECS's printer prints. SHOTS=n
+// keeps every nth frame's picture too, as picture.ppm.<frame>.
 //
 // clsctrace is the same built to trace, for comparing the CPU with MAME's (tools/intvtrace.lua and
 // intvtrace.py). TRACE names a file to get a line before each instruction (not the interrupt, nor one
@@ -177,9 +179,20 @@ int main(int argc, char** argv) {
 					(uint8_t) (page ? atoi(page + 1) + 1 : 0) };
 			}
 		}
-	} else if (!intvLayoutFor(game, gameSize, &layout, &rom, &romSize)) {
-		fprintf(stderr, "clscrun: not a cartridge\n");
-		return 1;
+	} else {
+		size_t cfgSize = 0;
+		uint8_t* const cfg = getenv("CFG") ? readFile(getenv("CFG"), &cfgSize) : NULL;
+		if (getenv("CFG") && !cfg) {
+			fprintf(stderr, "clscrun: can't read the .cfg\n");
+			return 1;
+		}
+		bool const laid = cfg ? intvLayoutFromCfg(game, gameSize, (const char*) cfg, cfgSize, &layout, &rom, &romSize)
+			: intvLayoutFor(game, gameSize, &layout, &rom, &romSize);
+		free(cfg);
+		if (!laid) {
+			fprintf(stderr, "clscrun: not a cartridge\n");
+			return 1;
+		}
 	}
 	fprintf(stderr, "layout:");
 	for (int s = 0; s < layout.segments; s++) {
@@ -200,6 +213,23 @@ int main(int argc, char** argv) {
 	if (layout.jlp) {
 		fprintf(stderr, " jlp %d:%d", layout.jlp, layout.jlpFlash);
 	}
+	if (layout.intellicart) {
+		// The Intellicart's attributes, a run of pages at a time
+		fprintf(stderr, " intellicart");
+		for (unsigned page = 0; page < 256;) {
+			unsigned end = page + 1;
+			bool const banked = layout.icartBanked >> (page >> 3) & 1;
+			while (end < 256 && layout.icartPage[end] == layout.icartPage[page] && (layout.icartBanked >> (end >> 3) & 1) == banked) {
+				end++;
+			}
+			if (layout.icartPage[page] || banked) {
+				fprintf(stderr, " %04x-%04x:%s%s%s%s", page * 256, end * 256 - 1, layout.icartPage[page] & INTV_ICART_READ ? "r" : "",
+					layout.icartPage[page] & INTV_ICART_WRITE ? "w" : "", layout.icartPage[page] & INTV_ICART_NARROW ? "8" : "",
+					banked ? "b" : "");
+			}
+			page = end;
+		}
+	}
 	fprintf(stderr, "\n");
 	size_t ecsSize = 0;
 	uint8_t* const ecs = getenv("ECS") ? readFile(getenv("ECS"), &ecsSize) : NULL;
@@ -217,6 +247,7 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	static struct Intv intv;
+	intv.pal = getenv("PAL") && getenv("PAL")[0] && strcmp(getenv("PAL"), "0");
 	bool const loaded = intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs, voice);
 	// The machine keeps its own copies
 	free(exec);
@@ -229,6 +260,16 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "clscrun: can't load\n");
 		return 1;
 	}
+	const char* const tapeName = getenv("TAPE");
+	if (tapeName && intv.tape) {
+		size_t tapeSize = 0;
+		uint8_t* const tape = readFile(tapeName, &tapeSize);
+		if (tape) {
+			memcpy(intv.tape, tape, tapeSize < INTV_TAPE_SIZE ? tapeSize : INTV_TAPE_SIZE);
+			free(tape);
+		}
+	}
+	FILE* const printer = getenv("PRINTER") ? fopen(getenv("PRINTER"), "wb") : NULL;
 	int const frames = atoi(argv[4]);
 	FILE* sound = argc > 6 ? fopen(argv[6], "wb") : NULL;
 	FILE* input = getenv("INPUT") ? fopen(getenv("INPUT"), "r") : NULL;
@@ -292,6 +333,19 @@ int main(int argc, char** argv) {
 		}
 		if (sound) {
 			fwrite(intv.sound, sizeof(int16_t) * 2, (size_t) intv.soundFrames, sound);
+		}
+		if (printer && intv.printoutLength) {
+			fwrite(intv.printout, 1, (size_t) intv.printoutLength, printer);
+		}
+	}
+	if (printer) {
+		fclose(printer);
+	}
+	if (tapeName && intv.tape) {
+		FILE* const f = fopen(tapeName, "wb");
+		if (f) {
+			fwrite(intv.tape, 1, INTV_TAPE_SIZE, f);
+			fclose(f);
 		}
 	}
 	if (argc > 5) {

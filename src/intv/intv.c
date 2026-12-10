@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "intv.h"
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <zlib.h>
 
 #ifndef INTV_GROM_HIGH
@@ -33,15 +35,24 @@ int INTV_TRACE_FRAME(INTV_TRACE)(const struct Intv*);
 // they stay open. The picture is drawn at the frame's end from what the STIC fetched.
 //
 // The timings follow MAME 0.285's Intellivision (mame/mattel/intv*.cpp, stic.cpp), which are
-// approximate: bus copy's length, when the rows are fetched and how long each fetch holds the CPU.
+// approximate: bus copy's length, when the rows are fetched and how long each fetch holds the CPU. For
+// PAL, which MAME doesn't have, nothing measured is on hand (jzIntv's notes give its own as guesses):
+// the display's 192 lines end the frame as for NTSC, so VBLANK is 120 lines rather than 70, and each
+// timing is as many scan lines from the display's start, or as many lines long, as NTSC's.
 
-enum {
-	BUS_COPY_END = 3790,
+struct Timing {
+	// The frame's cycles, and when bus copy ends
+	int32_t frame, busCopyEnd;
 	// A short bus request before the first row's fetch (and a row's worth more with no vertical delay)
-	FRAME_REQUEST = 3891, FRAME_REQUEST_CYCLES = 42,
-	// The rows' fetches: the first's time, each row's (16 scan lines), and how long each holds the CPU
-	FIRST_FETCH = 3933, ROW_CYCLES = 16 * 57, FETCH_CYCLES = 110,
+	int32_t frameRequest, frameRequestCycles;
+	// The rows' fetches: the first's time, each row's (16 scan lines), how long each holds the CPU, and
+	// each line of vertical delay's (two scan lines)
+	int32_t firstFetch, rowCycles, fetchCycles, delayCycles;
 };
+static const struct Timing ntscTiming = { 262 * 57, 3790, 3891, 42, 3933, 16 * 57, 110, 2 * 57 };
+// The display starting at 7680 rather than 3990: bus copy ends 3.5 lines before it, the frame's request
+// 1.74 and the first fetch 1; the requests' lengths 0.74 and 1.93 lines
+static const struct Timing palTiming = { 312 * 64, 7455, 7569, 47, 7616, 16 * 64, 124, 2 * 64 };
 
 // The palette MAME 0.285 gives the STIC's 16 colours
 static const uint32_t palette[16] = {
@@ -172,7 +183,7 @@ static __attribute__((noinline)) void voiceMix(struct Intv* v, int from) {
 	struct IntvMachine* m = &v->m;
 	for (int i = from; i < v->soundFrames; i++) {
 		uint32_t const was = m->voicePhase;
-		m->voicePhase += INTV_VOICE_STEP;
+		m->voicePhase += v->pal ? INTV_PAL_VOICE_STEP : INTV_VOICE_STEP;
 		if (m->voicePhase < was) {
 			// Its next sample is due (never more than one: it makes fewer than the sound)
 			int16_t sample;
@@ -420,6 +431,194 @@ static void jlpPower(struct Intv* v) {
 	v->m.jlpRandom = 1;
 }
 
+// --- The ECS's tape and printer port ---
+//
+// From jzIntv's notes (doc/tech/ecs.html, src/ecs/ecs.c; nothing from Mattel on hand), which come from
+// how the ECS's own BASIC drives a UART at $00E0-$00E2: $00E0 reads its status (bit 0 a byte to be
+// read, bit 1 room to send one; both always set here, as the notes have them, with no timing) and is
+// written to control it; $00E1 reads the byte received and is written with one to send; $00E2 is
+// written to pick the cassette or the printer (bit 4 the cassette's motor relay) and reads back. CSAV
+// writes $39 to $00E2 then $1D to $00E0, and sends the program; CLOD writes $1D to both, and reads it;
+// printing writes $11 to $00E0 and $23 to $00E2, and sends the text. $03 or $11 to $00E0 ends a CSAV
+// or a CLOD. The tape is kept as its programs by name (the name CSAV gives is at $40FA in the ECS's RAM,
+// CLOD's at $4080, up to 4 characters), so CLOD finds one wherever it is.
+
+// A record's name as the ECS's RAM has it from at: up to 4 characters, spaces after them
+static void tapeName(const struct Intv* v, unsigned at, uint8_t name[4]) {
+	bool ended = false;
+	for (unsigned i = 0; i < 4; i++) {
+		uint8_t const c = v->m.ecsRam[at + i];
+		ended = ended || c <= 0x20 || c > 0x7F;
+		name[i] = ended ? 0x20 : c;
+	}
+}
+
+static unsigned tapeLength(const uint8_t* record) {
+	return (unsigned) (record[4] | record[5] << 8);
+}
+
+// Where a record of this name is on the tape, or where the records end (with found false)
+static uint32_t tapeFind(const struct Intv* v, const uint8_t name[4], bool* found) {
+	uint32_t at = 0;
+	*found = false;
+	while (at + 6 <= INTV_TAPE_SIZE && v->tape[at]) {
+		if (!memcmp(v->tape + at, name, 4)) {
+			*found = true;
+			return at;
+		}
+		at += 6 + tapeLength(v->tape + at);
+	}
+	return at > INTV_TAPE_SIZE ? INTV_TAPE_SIZE : at;
+}
+
+static void tapeStart(struct Intv* v, bool saving) {
+	struct IntvMachine* m = &v->m;
+	uint8_t name[4];
+	tapeName(v, saving ? 0xFA : 0x80, name);
+	m->uartState = saving ? INTV_UART_SAVING : INTV_UART_LOADING;
+	m->tapeRecord = INTV_NO_RECORD;
+	m->tapeAt = 0;
+	if (!v->tape) {
+		return;
+	}
+	bool found;
+	uint32_t at = tapeFind(v, name, &found);
+	if (!saving) {
+		m->tapeRecord = found ? at : INTV_NO_RECORD;
+		return;
+	}
+	if (found) {
+		// A program saved again replaces the one of its name (and, on a tape that ends in the middle of
+		// it, what comes after)
+		uint32_t const next = at + 6 + tapeLength(v->tape + at);
+		uint32_t const end = tapeFind(v, (const uint8_t*) "\0\0\0\0", &found);
+		if (next > end) {
+			memset(v->tape + at, 0, INTV_TAPE_SIZE - at);
+		} else {
+			memmove(v->tape + at, v->tape + next, end - next);
+			memset(v->tape + end - (next - at), 0, next - at);
+			at = end - (next - at);
+		}
+	}
+	if (at + 6 <= INTV_TAPE_SIZE) {
+		memcpy(v->tape + at, name, 4);
+		v->tape[at + 4] = v->tape[at + 5] = 0;
+		m->tapeRecord = at;
+	}
+}
+
+static void printByte(struct Intv* v, uint8_t c) {
+	v->m.printed++;
+	if (v->printoutLength < (int) sizeof(v->printout)) {
+		v->printout[v->printoutLength++] = c;
+	}
+}
+
+static __attribute__((noinline, cold)) uint16_t uartRead(struct Intv* v, uint16_t a) {
+	struct IntvMachine* m = &v->m;
+	if (a == 0xE0) {
+		return 3;
+	}
+	if (a == 0xE2) {
+		return m->uartControl[1];
+	}
+	if (a != 0xE1 || m->uartState != INTV_UART_LOADING) {
+		return 0;
+	}
+	// The program's next byte; at its end (or with none), 0, and the load is over
+	if (v->tape && m->tapeRecord <= INTV_TAPE_SIZE - 6 && m->tapeAt < tapeLength(v->tape + m->tapeRecord) &&
+		m->tapeRecord + 6 + m->tapeAt < INTV_TAPE_SIZE) {
+		return v->tape[m->tapeRecord + 6 + m->tapeAt++];
+	}
+	m->uartState = INTV_UART_IDLE;
+	return 0;
+}
+
+static __attribute__((noinline, cold)) void uartWrite(struct Intv* v, uint16_t a, uint16_t value) {
+	struct IntvMachine* m = &v->m;
+	uint8_t const byte = (uint8_t) value;
+	if (a == 0xE0) {
+		if (byte == 0x1D && (m->uartControl[1] == 0x1D || m->uartControl[1] == 0x39)) {
+			tapeStart(v, m->uartControl[1] == 0x39);
+		} else if (byte != 0x11 || m->uartState != INTV_UART_PRINTING) {
+			m->uartState = INTV_UART_IDLE;
+		}
+		m->uartControl[0] = byte;
+	} else if (a == 0xE2) {
+		m->uartControl[1] = byte;
+	} else if (a == 0xE1) {
+		if (m->uartState == INTV_UART_IDLE && m->uartControl[0] == 0x11 && m->uartControl[1] == 0x23) {
+			m->uartState = INTV_UART_PRINTING;
+		}
+		if (m->uartState == INTV_UART_PRINTING) {
+			printByte(v, byte);
+			if (byte == 13) {
+				printByte(v, 10);
+			}
+		} else if (m->uartState == INTV_UART_SAVING && v->tape && m->tapeRecord <= INTV_TAPE_SIZE - 6) {
+			unsigned const length = tapeLength(v->tape + m->tapeRecord);
+			if (m->tapeRecord + 6 + length < INTV_TAPE_SIZE && length < 0xFFFF) {
+				v->tape[m->tapeRecord + 6 + length] = byte;
+				v->tape[m->tapeRecord + 4] = (uint8_t) (length + 1);
+				v->tape[m->tapeRecord + 5] = (uint8_t) ((length + 1) >> 8);
+			}
+		}
+	}
+}
+
+// --- The cartridge's RAM and the Intellicart ---
+//
+// From the Intellicart's manual (Chad Schell's): its 64K words of RAM answer reads, writes or both in
+// each 2K of the map (to a run of its 256-word pages, the fine table's), as its attributes say; a 2K
+// bank-switched shows its words from the offset in its register times 256 (wrapping at 64K), which a
+// program writes and can't read back, the 2K's own attributes still deciding what it answers. The
+// registers' values at power on aren't given (the manual says not to count on them): here each starts
+// at its own 2K, as if it weren't switched.
+
+// Where an address of the map is in the Intellicart's memory
+static inline uint16_t icartAddress(const struct Intv* v, uint16_t a) {
+	if (v->layout.icartBanked >> (a >> 11) & 1) {
+		return (uint16_t) ((a & 0x7FF) + (v->m.icartBank[a >> 11] << 8));
+	}
+	return a;
+}
+
+// Reads and writes in the 2Ks cartSlow has: out of the bus's own code, as few games have them
+static __attribute__((noinline)) uint16_t cartRead(struct Intv* v, uint16_t a) {
+	if (v->icart) {
+		return v->layout.icartPage[a >> 8] & INTV_ICART_READ ? v->icart[icartAddress(v, a)] : 0xFFFF;
+	}
+	if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < v->layout.ramSpan) {
+		uint16_t const word = v->m.cartRam[(a - v->layout.ramAddress) & (v->layout.ramWords - 1)];
+		return v->layout.ramBits == 8 ? word & 0xFF : word;
+	}
+	return v->rom[a];
+}
+
+// The bus reads a page the Intellicart answers straight (not switched, nor slow) from rom: kept the same
+// as its memory there
+static inline bool icartMirrored(const struct Intv* v, unsigned page) {
+	return (v->layout.icartPage[page] & INTV_ICART_READ) && !(v->cartSlow >> (page >> 3) & 1);
+}
+
+static __attribute__((noinline)) void cartWrite(struct Intv* v, uint16_t a, uint16_t value) {
+	if (v->icart) {
+		uint8_t const attributes = v->layout.icartPage[a >> 8];
+		if (attributes & INTV_ICART_WRITE) {
+			uint16_t const to = icartAddress(v, a);
+			v->icart[to] = attributes & INTV_ICART_NARROW ? value & 0xFF : value;
+			// A switched 2K can write where another reads straight
+			if (icartMirrored(v, to >> 8)) {
+				v->rom[to] = v->icart[to];
+			}
+		}
+		return;
+	}
+	if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < v->layout.ramSpan) {
+		v->m.cartRam[(a - v->layout.ramAddress) & (v->layout.ramWords - 1)] = v->layout.ramBits == 8 ? value & 0xFF : value;
+	}
+}
+
 static uint16_t busRead(struct Intv* v, uint16_t a) {
 	struct IntvMachine* m = &v->m;
 	if (a < 0x1000) {
@@ -441,8 +640,14 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 		if (a >= 0xF0 && a < 0x100 && v->ecs) {
 			return intvEcsPsgLoad(&m->ecsPsg, intvEcsPsgRegister(a & 15));
 		}
+		if (a >= 0xE0 && a < 0xE3 && v->ecs) {
+			return uartRead(v, a);
+		}
 		if ((a & 0xFFFE) == 0x80 && v->voice) {
 			return voiceRead(v, a);
+		}
+		if (v->icart && (v->layout.icartPage[a >> 8] & INTV_ICART_READ)) {
+			return cartRead(v, a);
 		}
 		return 0;
 	}
@@ -472,9 +677,8 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 			return page[a & 0xFFF];
 		}
 	}
-	if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < v->layout.ramSpan) {
-		uint16_t const word = m->cartRam[(a - v->layout.ramAddress) & (v->layout.ramWords - 1)];
-		return v->layout.ramBits == 8 ? word & 0xFF : word;
+	if (v->cartSlow >> (a >> 11) & 1) {
+		return cartRead(v, a);
 	}
 	return v->rom[a];
 }
@@ -505,6 +709,16 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 		if (v->voice) {
 			voiceWrite(v, a, value);
 		}
+	} else if (a >= 0xE0 && a < 0xE3) {
+		if (v->ecs) {
+			uartWrite(v, a, value);
+		}
+	} else if ((a & 0xFFE0) == 0x40) {
+		// The Intellicart's bank-switching registers: $0040 + n for the 2K at n * $1000, $0050 + n for
+		// the one after it
+		if (v->icart) {
+			m->icartBank[(a & 15) << 1 | (a >> 4 & 1)] = (uint8_t) value;
+		}
 	} else if (a >= 0x3800 && a < 0x3C00) {
 		if (sticOpen(m)) {
 			m->gram[a & 0x1FF] = (uint8_t) value;
@@ -513,8 +727,8 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 		m->ecsRam[a - 0x4000] = (uint8_t) value;
 	} else if (a >= 0x8000 && a < 0xA000 && v->layout.jlp && (m->jlpOn || a == 0x8033)) {
 		jlpWrite(v, a, value);
-	} else if (v->layout.ramBits && (uint16_t) (a - v->layout.ramAddress) < v->layout.ramSpan) {
-		m->cartRam[(a - v->layout.ramAddress) & (v->layout.ramWords - 1)] = v->layout.ramBits == 8 ? value & 0xFF : value;
+	} else if (v->cartSlow >> (a >> 11) & 1) {
+		cartWrite(v, a, value);
 	}
 }
 
@@ -819,70 +1033,76 @@ static void fetchRow(struct Intv* v, unsigned row) {
 	}
 }
 
-// When the next bus request comes (cycles into the frame), and how long it holds the CPU; false if
-// none is left this frame. Request 0 is the frame's, 1 to 12 the rows'.
-static bool nextRequest(const struct IntvMachine* m, int32_t* when, int* cycles) {
+// When the next bus request comes (cycles into the frame), and how long it holds the CPU; INT32_MAX if
+// none is left this frame. Request 0 is the frame's, 1 to 12 the rows'. Worked out when bus copy ends
+// and after each request, as nothing else changes it: the vertical delay can't change between them,
+// the STIC being closed to the CPU while the display is on.
+static void nextRequest(const struct IntvMachine* m, const struct Timing* t, int32_t* when, int* cycles) {
 	if (!m->displayOn || m->fetchesDone > 12) {
-		return false;
+		*when = INT32_MAX;
+		return;
 	}
-	unsigned const vdelay = m->stic[0x31] & 7;
+	int32_t const vdelay = m->stic[0x31] & 7;
 	if (m->fetchesDone == 0) {
-		*when = FRAME_REQUEST;
-		*cycles = FRAME_REQUEST_CYCLES + (vdelay ? 0 : FETCH_CYCLES);
+		*when = t->frameRequest;
+		*cycles = t->frameRequestCycles + (vdelay ? 0 : t->fetchCycles);
 	} else {
-		*when = FIRST_FETCH + (int32_t) (114 * vdelay + ROW_CYCLES * (m->fetchesDone - 1u));
-		*cycles = FETCH_CYCLES;
+		*when = t->firstFetch + t->delayCycles * vdelay + t->rowCycles * (m->fetchesDone - 1);
+		*cycles = t->fetchCycles;
 	}
-	return true;
 }
 
 void intvRunFrame(struct Intv* v) {
 	struct IntvMachine* m = &v->m;
+	const struct Timing* const t = v->pal ? &palTiming : &ntscTiming;
 	machine = v;
 	v->soundFrames = 0;
+	v->printoutLength = 0;
 	v->psgPending = m->psgCycles;
 	// VBLANK: the interrupt, and bus copy
 	m->busCopy = 1;
 	m->intrm = 1;
 	m->handshake = 0;
 	m->fetchesDone = 0;
+	// No bus request comes in bus copy
+	int32_t when = INT32_MAX;
+	int hold = 0;
 	for (;;) {
 #ifdef INTV_TRACE
 		int const frameEnd = INTV_TRACE_FRAME(INTV_TRACE)(v);
 		if (frameEnd > 0) {
-			m->cycle = INTV_FRAME_CYCLES;
+			m->cycle = t->frame;
 		}
-		if (frameEnd >= 0 ? frameEnd > 0 : m->cycle >= INTV_FRAME_CYCLES) {
+		if (frameEnd >= 0 ? frameEnd > 0 : m->cycle >= t->frame) {
 			break;
 		}
 #else
-		if (m->cycle >= INTV_FRAME_CYCLES) {
+		if (m->cycle >= t->frame) {
 			break;
 		}
 #endif
-		if (m->busCopy && m->cycle >= BUS_COPY_END) {
+		if (m->busCopy && m->cycle >= t->busCopyEnd) {
 			// Bus copy ends: the interrupt goes if not taken, and the display is on if enabled
 			m->busCopy = 0;
 			m->intrm = 0;
 			m->displayOn = m->handshake;
+			nextRequest(m, t, &when, &hold);
 			continue;
 		}
-		int32_t when = INT32_MAX;
-		int hold = 0;
-		bool const request = nextRequest(m, &when, &hold);
 		bool const boundary = m->cpu.interruptible || m->cpu.halted;
-		if (request && m->cycle >= when && boundary) {
+		if (m->cycle >= when && boundary) {
 			// The STIC holds the CPU and fetches a row
 			if (m->fetchesDone) {
 				fetchRow(v, m->fetchesDone - 1u);
 			}
 			m->fetchesDone++;
 			advance(v, hold);
+			nextRequest(m, t, &when, &hold);
 			continue;
 		}
 		if (m->cpu.halted) {
-			int32_t until = m->busCopy ? BUS_COPY_END : INTV_FRAME_CYCLES;
-			if (request && when < until) {
+			int32_t until = m->busCopy ? t->busCopyEnd : t->frame;
+			if (when < until) {
 				until = when;
 			}
 			advance(v, until > m->cycle ? until - m->cycle : 1);
@@ -906,7 +1126,7 @@ void intvRunFrame(struct Intv* v) {
 	}
 	soundRun(v);
 	m->psgCycles = (uint8_t) v->psgPending;
-	m->cycle -= INTV_FRAME_CYCLES;
+	m->cycle -= t->frame;
 	drawPicture(v);
 	m->frames++;
 }
@@ -930,6 +1150,11 @@ void intvReset(struct Intv* v) {
 	m->voicePhase = 0;
 	m->voiceLast = m->voiceNow = 0;
 	m->jlpOn = v->layout.jlp == INTV_JLP_ON || v->layout.jlp == INTV_JLP_ON_FLASH;
+	// The ECS's port idle (what was printed stays printed)
+	m->uartControl[0] = m->uartControl[1] = 0;
+	m->uartState = INTV_UART_IDLE;
+	m->tapeRecord = INTV_NO_RECORD;
+	m->tapeAt = 0;
 }
 
 // --- Cartridges ---
@@ -1038,37 +1263,23 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 			used += count;
 			at += count * 2 + 2;
 		}
-		// The access table, a nibble for each 2K words (bit 0 reads, bit 1 writes, bit 3 bank-switched),
-		// then the fine table, a byte for each 2K words with the first and last 256-word pages answered
-		// (the 2Ks at $x000 first, then those at $x800). The cartridge's RAM is where it takes writes: the
-		// first run of them, 16 bits wide and up to 4K words
+		// The access table, a nibble for each 2K words (bit 0 reads, bit 1 writes, bit 2 8 bits wide for
+		// jzIntv, bit 3 bank-switched; the 2Ks at $x000 in the low nibbles), then the fine table, a byte
+		// for each 2K words with the first and last of its 256-word pages that answer (the 2Ks at $x000
+		// first, then those at $x800)
+		layout->intellicart = true;
 		if (at + 48 <= size) {
 			const uint8_t* const access = data + at;
 			const uint8_t* const fine = data + at + 16;
-			unsigned start = 0, end = 0;
 			for (unsigned w = 0; w < 32; w++) {
 				unsigned const bits = (access[w >> 1] >> (w & 1) * 4) & 15;
 				unsigned const pages = fine[(w & 1) * 16 + (w >> 1)];
-				unsigned const first = w * 0x800 + ((pages >> 4) & 7) * 0x100;
-				unsigned const last = w * 0x800 + ((pages & 7) + 1) * 0x100;
-				if (!(bits & 2) || last <= first) {
-					continue;
+				for (unsigned p = (pages >> 4) & 7; p <= (pages & 7); p++) {
+					layout->icartPage[w * 8 + p] = (uint8_t) (bits & 7);
 				}
-				if (end == 0) {
-					start = first;
-				} else if (first != end) {
-					break;
+				if (bits & 8) {
+					layout->icartBanked |= 1u << w;
 				}
-				end = last - start > 0x1000 ? start + 0x1000 : last;
-			}
-			if (end > start) {
-				layout->ramAddress = (uint16_t) start;
-				layout->ramSpan = (uint16_t) (end - start);
-				layout->ramWords = 1;
-				while (layout->ramWords < layout->ramSpan) {
-					layout->ramWords = (uint16_t) (layout->ramWords << 1);
-				}
-				layout->ramBits = 16;
 			}
 			// Tags after the tables (jzIntv's .rom metadata): each a length (its first byte's top two bits
 			// say how many more bytes it takes), a type, the body and a CRC-16; a 0 ends them. The game
@@ -1085,6 +1296,12 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 					break;
 				}
 				const uint8_t* const body = data + type + 1;
+				if (data[type] == 6 && length >= 1) {
+					// Byte 0's bits 3-2 the Intellivoice's code: 2 for a game that needs it (1 for one it adds
+					// to, 3 for one it breaks). Its top two bits are the ECS's the same way, but aren't taken:
+					// homebrew that plays without the ECS often says it needs it
+					layout->voice = (body[0] >> 2 & 3) == 2;
+				}
 				if (data[type] == 6 && length >= 4) {
 					layout->jlp = body[3] >> 6;
 					layout->jlpFlash = length >= 5 ? (uint16_t) ((body[3] & 3) << 8 | body[4]) : 0;
@@ -1093,6 +1310,13 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 					}
 				}
 				tag = type + 1 + length + 2;
+			}
+		} else {
+			// Without its tables, its segments are read where they load
+			for (int s = 0; s < layout->segments; s++) {
+				for (unsigned p = 0; p < layout->segment[s].words / 256u; p++) {
+					layout->icartPage[(layout->segment[s].address >> 8) + p] = INTV_ICART_READ;
+				}
 			}
 		}
 		*rom = words;
@@ -1140,6 +1364,255 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 	memcpy(*rom, data, size);
 	*romSize = words * 2;
 	return true;
+}
+
+// --- A raw dump's .cfg ---
+//
+// As the Intellicart's manual gives the file: [mapping] lines "$aaaa - $bbbb = $cccc" load the dump's words
+// $aaaa to $bbbb (offsets in it) into the Intellicart's memory from $cccc, and have the map read them there;
+// [preload] the same without reading them; [memattr] lines "$aaaa - $bbbb = RAM" have the map read and
+// write $aaaa to $bbbb; [bankswitch] lines "$aaaa - $bbbb" bank-switch them, and read them. Numbers are
+// hex, and ";" starts a comment. jzIntv's additions: "PAGE n" after a mapping for ROM switched the ECS's
+// way, "RAM 8" or "RAM 16" for RAM's width, "WOM" for memory only written, and [vars] lines "name = value"
+// (decimal) for what the game needs: ecs (1 needs it) or ecs_compat (3 needs it), voice_compat (3 needs
+// the Intellivoice), jlp or jlp_accel (the JLP board's mode, 0-3) and jlp_flash (its sectors).
+
+enum { CFG_NONE, CFG_MAPPING, CFG_PRELOAD, CFG_MEMATTR, CFG_BANKSWITCH, CFG_VARS };
+
+static const char* cfgSpace(const char* p, const char* end) {
+	while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) {
+		p++;
+	}
+	return p;
+}
+
+// A number (hex unless decimal is asked for; "$" or "0x" before it make it hex) after any spaces
+static bool cfgNumber(const char** at, const char* end, bool decimal, unsigned long* value) {
+	const char* p = cfgSpace(*at, end);
+	unsigned base = decimal ? 10 : 16;
+	if (p < end && *p == '$') {
+		p++;
+		base = 16;
+	} else if (end - p > 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+		p += 2;
+		base = 16;
+	}
+	unsigned long n = 0;
+	int digits = 0;
+	for (; p < end; p++, digits++) {
+		int const c = *p;
+		unsigned const d = c >= '0' && c <= '9' ? (unsigned) (c - '0')
+			: c >= 'a' && c <= 'f' ? (unsigned) (c - 'a' + 10)
+			: c >= 'A' && c <= 'F' ? (unsigned) (c - 'A' + 10)
+			: 99;
+		if (d >= base) {
+			break;
+		}
+		n = n * base + d;
+		if (n > 0xFFFFFF) {
+			return false;
+		}
+	}
+	*at = p;
+	*value = n;
+	return digits > 0;
+}
+
+static bool cfgChar(const char** at, const char* end, char c) {
+	const char* const p = cfgSpace(*at, end);
+	if (p < end && *p == c) {
+		*at = p + 1;
+		return true;
+	}
+	return false;
+}
+
+// A word (any case) after any spaces
+static bool cfgWord(const char** at, const char* end, const char* word) {
+	const char* const p = cfgSpace(*at, end);
+	size_t const n = strlen(word);
+	if ((size_t) (end - p) < n || strncasecmp(p, word, n)) {
+		return false;
+	}
+	if (p + n < end && (isalnum((unsigned char) p[n]) || p[n] == '_')) {
+		return false;
+	}
+	*at = p + n;
+	return true;
+}
+
+// "RAM 8", "RAM 16", "WOM 8", "WOM 16" or "ROM" as attributes; 0 for none of them
+static uint8_t cfgAttributes(const char** at, const char* end) {
+	uint8_t attributes = 0;
+	if (cfgWord(at, end, "RAM")) {
+		attributes = INTV_ICART_READ | INTV_ICART_WRITE;
+	} else if (cfgWord(at, end, "WOM")) {
+		attributes = INTV_ICART_WRITE;
+	} else if (cfgWord(at, end, "ROM")) {
+		return INTV_ICART_READ;
+	} else {
+		return 0;
+	}
+	const char* p = *at;
+	unsigned long bits = 16;
+	if (cfgNumber(&p, end, true, &bits)) {
+		*at = p;
+	}
+	return (uint8_t) (attributes | (bits == 8 ? INTV_ICART_NARROW : 0));
+}
+
+static void cfgMark(struct IntvLayout* layout, unsigned long first, unsigned long last, uint8_t attributes) {
+	for (unsigned long page = first >> 8; page <= (last >> 8) && page < 256; page++) {
+		layout->icartPage[page] |= attributes;
+	}
+}
+
+bool intvLayoutFromCfg(const uint8_t* data, size_t size, const char* cfg, size_t cfgSize, struct IntvLayout* layout, uint8_t** rom,
+	size_t* romSize) {
+	memset(layout, 0, sizeof(*layout));
+	*rom = NULL;
+	*romSize = 0;
+	size_t const words = size / 2;
+	// The words as the segments take them, in the order the file gives them
+	uint8_t* out = NULL;
+	size_t used = 0;
+	int section = CFG_NONE;
+	long jlp = -1, jlpFlash = -1;
+	bool ok = true;
+	for (const char* line = cfg; ok && line < cfg + cfgSize;) {
+		const char* end = memchr(line, '\n', (size_t) (cfg + cfgSize - line));
+		const char* const next = end ? end + 1 : cfg + cfgSize;
+		end = end ? end : cfg + cfgSize;
+		const char* const comment = memchr(line, ';', (size_t) (end - line));
+		end = comment ? comment : end;
+		const char* p = cfgSpace(line, end);
+		line = next;
+		if (p == end) {
+			continue;
+		}
+		if (*p == '[') {
+			const char* const close = memchr(p, ']', (size_t) (end - p));
+			size_t const n = close ? (size_t) (close - p + 1) : 0;
+			section = n == 9 && !strncasecmp(p, "[mapping]", n) ? CFG_MAPPING
+				: n == 9 && !strncasecmp(p, "[preload]", n) ? CFG_PRELOAD
+				: n == 9 && !strncasecmp(p, "[memattr]", n) ? CFG_MEMATTR
+				: n == 12 && !strncasecmp(p, "[bankswitch]", n) ? CFG_BANKSWITCH
+				: n == 6 && !strncasecmp(p, "[vars]", n) ? CFG_VARS
+				: CFG_NONE;
+			continue;
+		}
+		if (section == CFG_VARS) {
+			static const char* const names[] = { "ecs", "ecs_compat", "voice_compat", "jlp", "jlp_accel", "jlp_flash" };
+			for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) {
+				const char* q = p;
+				unsigned long value = 0;
+				if (!cfgWord(&q, end, names[i]) || !cfgChar(&q, end, '=') || !cfgNumber(&q, end, true, &value)) {
+					continue;
+				}
+				if (i == 0) {
+					layout->ecs = value == 1;
+				} else if (i == 1) {
+					layout->ecs = value == 3;
+				} else if (i == 2) {
+					layout->voice = value == 3;
+				} else if (i == 3 || i == 4) {
+					jlp = (long) value;
+				} else {
+					jlpFlash = (long) value;
+				}
+			}
+			continue;
+		}
+		if (section == CFG_NONE) {
+			continue;
+		}
+		unsigned long first = 0, last = 0, to = 0;
+		if (!cfgNumber(&p, end, false, &first) || !cfgChar(&p, end, '-') || !cfgNumber(&p, end, false, &last) || last < first ||
+			last > 0xFFFF) {
+			continue;
+		}
+		if (section == CFG_BANKSWITCH) {
+			for (unsigned long k = first >> 11; k <= last >> 11; k++) {
+				layout->icartBanked |= 1u << k;
+			}
+			cfgMark(layout, first, last, INTV_ICART_READ);
+			continue;
+		}
+		if (!cfgChar(&p, end, '=')) {
+			continue;
+		}
+		if (section == CFG_MEMATTR) {
+			// Switched RAM (a PAGE after it) isn't taken
+			uint8_t const attributes = cfgAttributes(&p, end);
+			const char* q = p;
+			if (!cfgWord(&q, end, "PAGE")) {
+				cfgMark(layout, first, last, attributes);
+			}
+			continue;
+		}
+		// [mapping] and [preload]: the dump's words first to last, loaded from to
+		if (!cfgNumber(&p, end, false, &to) || last >= words || to + (last - first) > 0xFFFF) {
+			continue;
+		}
+		unsigned long page = 0;
+		const char* q = p;
+		bool const paged = section == CFG_MAPPING && cfgWord(&q, end, "PAGE") && cfgNumber(&q, end, false, &page) && page < 16;
+		uint8_t attributes = section == CFG_MAPPING && !paged ? INTV_ICART_READ : 0;
+		if (section == CFG_MAPPING && !paged) {
+			uint8_t const given = cfgAttributes(&p, end);
+			attributes = given ? given : attributes;
+		}
+		unsigned long const count = last - first + 1;
+		uint8_t* const grown = realloc(out, (used + count) * 2);
+		if (!grown || used + count > 0x100000) {
+			free(grown);
+			out = NULL;
+			ok = false;
+			break;
+		}
+		out = grown;
+		memcpy(out + used * 2, data + first * 2, count * 2);
+		used += count;
+		// Segments of at most 32K words, as their counts are 16 bits
+		for (unsigned long done = 0; done < count && ok; done += 0x8000) {
+			if (layout->segments == INTV_SEGMENTS) {
+				ok = false;
+				break;
+			}
+			unsigned long const part = count - done < 0x8000 ? count - done : 0x8000;
+			layout->segment[layout->segments++] = (struct IntvSegment) { (uint16_t) (to + done), (uint16_t) part,
+				(uint8_t) (paged ? page + 1 : 0) };
+		}
+		cfgMark(layout, to, to + count - 1, attributes);
+	}
+	if (!ok || !layout->segments) {
+		free(out);
+		memset(layout, 0, sizeof(*layout));
+		return false;
+	}
+	if (jlp > 0 && jlp <= INTV_JLP_ON_FLASH) {
+		layout->jlp = (uint8_t) jlp;
+		if (jlp >= INTV_JLP_OFF_FLASH) {
+			// Four sectors when it gives none; none at all is no flash
+			layout->jlpFlash = (uint16_t) (jlpFlash < 0 ? 4 : jlpFlash > 1023 ? 1023 : jlpFlash);
+			if (!layout->jlpFlash) {
+				layout->jlp = INTV_JLP_ON;
+			}
+		}
+	}
+	layout->intellicart = true;
+	*rom = out;
+	*romSize = used * 2;
+	return true;
+}
+
+// The bus's view of the pages the Intellicart answers straight, from its memory
+static void icartMirror(struct Intv* v) {
+	for (unsigned page = 0; page < 256; page++) {
+		if (icartMirrored(v, page)) {
+			memcpy(v->rom + page * 256, v->icart + page * 256, 256 * sizeof(uint16_t));
+		}
+	}
 }
 
 // A switched page of 4K words, taken from the block (all ones) the first time it's wanted
@@ -1192,6 +1665,17 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 		memcpy(v->voiceRom, voice, INTV_VOICE_SIZE);
 	}
 	v->voice = voice || v->layout.voice;
+	// The Intellicart's memory, which its segments load into
+	free(v->icart);
+	v->icart = NULL;
+	v->icartSaved = false;
+	v->cartSlow = 0;
+	if (v->layout.intellicart) {
+		v->icart = calloc(0x10000, sizeof(uint16_t));
+		if (!v->icart) {
+			return false;
+		}
+	}
 	// Switched ROM: a page for each 4K words a segment or the ECS's ROM puts there
 	free(v->pages);
 	v->pages = NULL;
@@ -1220,6 +1704,8 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 			if (g->page) {
 				pageFor(v, a >> 12, (g->page - 1u) & 15, &used);
 				v->page[a >> 12][(g->page - 1u) & 15][a & 0xFFF] = word;
+			} else if (v->icart) {
+				v->icart[a] = word;
 			} else {
 				v->rom[a] = word;
 				v->romPage[a >> 8] = 1;
@@ -1251,11 +1737,40 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 	if (v->layout.jlp) {
 		jlpPower(v);
 	}
-	// RAM a .rom's segments fill begins with their words
+	// The ECS's cassette, blank, where the saves aren't the JLP board's flash
+	free(v->tape);
+	v->tape = NULL;
+	if (v->ecs && !v->flash) {
+		v->tape = calloc(INTV_TAPE_SIZE, 1);
+		if (!v->tape) {
+			return false;
+		}
+	}
+	// RAM a raw dump's segments fill (where its .rom twin loads words into its RAM) begins with their words
 	for (unsigned i = 0; v->layout.ramBits == 16 && i < v->layout.ramSpan; i++) {
 		uint16_t const a = (uint16_t) (v->layout.ramAddress + i);
 		if (v->romPage[a >> 8]) {
 			v->m.cartRam[i] = v->rom[a];
+		}
+	}
+	if (v->layout.ramBits) {
+		unsigned const last = v->layout.ramAddress + v->layout.ramSpan - 1u;
+		for (unsigned k = v->layout.ramAddress >> 11; k <= (last > 0xFFFF ? 31 : last >> 11); k++) {
+			v->cartSlow |= 1u << k;
+		}
+	}
+	if (v->icart) {
+		// The 2Ks that take writes or are switched go the slow way; the bus reads the rest straight, the
+		// pages that answer as the Intellicart's memory has them; the bank registers start unswitched
+		for (unsigned page = 0; page < 256; page++) {
+			if ((v->layout.icartPage[page] & INTV_ICART_WRITE) || (v->layout.icartBanked >> (page >> 3) & 1)) {
+				v->cartSlow |= 1u << (page >> 3);
+			}
+			v->icartSaved = v->icartSaved || (v->layout.icartPage[page] & INTV_ICART_WRITE);
+		}
+		icartMirror(v);
+		for (unsigned i = 0; i < 32; i++) {
+			v->m.icartBank[i] = (uint8_t) (i << 3);
 		}
 	}
 	intvReset(v);
@@ -1274,23 +1789,36 @@ void intvUnload(struct Intv* v) {
 	v->flashSize = 0;
 	free(v->voiceRom);
 	v->voiceRom = NULL;
+	free(v->icart);
+	v->icart = NULL;
+	v->icartSaved = false;
+	v->cartSlow = 0;
+	free(v->tape);
+	v->tape = NULL;
 }
 
-size_t intvStateSize(void) {
-	return 8 + sizeof(struct IntvMachine);
+size_t intvStateSize(const struct Intv* v) {
+	return 8 + sizeof(struct IntvMachine) + (v->icartSaved ? 0x10000 * sizeof(uint16_t) : 0);
 }
 
 void intvSave(const struct Intv* v, void* data) {
-	memcpy(data, "ARQINTV2", 8);
+	memcpy(data, "ARQINTV3", 8);
 	memcpy((uint8_t*) data + 8, &v->m, sizeof(v->m));
+	if (v->icartSaved) {
+		memcpy((uint8_t*) data + 8 + sizeof(v->m), v->icart, 0x10000 * sizeof(uint16_t));
+	}
 }
 
 bool intvLoadState(struct Intv* v, const void* data, size_t size) {
-	if (size < intvStateSize() || memcmp(data, "ARQINTV2", 8)) {
+	if (size < intvStateSize(v) || memcmp(data, "ARQINTV3", 8)) {
 		return false;
 	}
 	struct IntvMachine* const m = &v->m;
 	memcpy(m, (const uint8_t*) data + 8, sizeof(*m));
+	if (v->icartSaved) {
+		memcpy(v->icart, (const uint8_t*) data + 8 + sizeof(*m), 0x10000 * sizeof(uint16_t));
+		icartMirror(v);
+	}
 	// A state from a file or a netplay host may hold anything: the PSGs' registers and envelopes are
 	// brought into their ranges, the Intellivoice's, the pages and the JLP board's settings too (no
 	// change to one this core saved)

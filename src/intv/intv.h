@@ -24,20 +24,26 @@ enum {
 	INTV_HEIGHT = 192 + 2 * INTV_BORDER_Y,
 };
 
-// NTSC timing: the CPU at the colour burst's 3.579545 MHz over 4, 57 cycles a scan line, 262 lines a frame
+// NTSC timing: the CPU at the colour burst's 3.579545 MHz over 4, 57 cycles a scan line, 262 lines a frame.
+// PAL (the AY-3-8900 STIC, GI's 625-line one, where the NTSC consoles' is the AY-3-8900-1): the CPU at
+// 4 MHz over 4, 64 cycles a line (PAL's 64 microseconds), 312 lines.
 #define INTV_CPU_HZ 894886.25
-enum { INTV_FRAME_CYCLES = 262 * 57 };
+#define INTV_PAL_CPU_HZ 1000000.0
+enum { INTV_FRAME_CYCLES = 262 * 57, INTV_PAL_FRAME_CYCLES = 312 * 64 };
 #define INTV_FPS (INTV_CPU_HZ / INTV_FRAME_CYCLES)
-// The sound, a sample for every 5 of the PSG's steps (it takes one every 4 CPU cycles)
+#define INTV_PAL_FPS (INTV_PAL_CPU_HZ / INTV_PAL_FRAME_CYCLES)
+// The sound, a sample for every 5 of the PSG's steps (it takes one every 4 CPU cycles, either way)
 enum { INTV_SOUND_DIVIDER = 20 };
 #define INTV_SOUND_RATE (INTV_CPU_HZ / INTV_SOUND_DIVIDER)
-// Room for a frame's samples (747 a frame), with some to spare
-enum { INTV_SOUND_MAX = 800 };
-// The Intellivoice's SP0256 makes 10,000 samples a second (its 3.12 MHz over 312), the sound
-// 44,744: how far the voice goes for each of the sound's samples, in 2^32ths of one of its own
-// (2^32 times 800,000 over 3,579,545, the CPU cycles in a sound's sample over those in a voice's,
-// times 40,000)
+#define INTV_PAL_SOUND_RATE (INTV_PAL_CPU_HZ / INTV_SOUND_DIVIDER)
+// Room for a frame's samples (747 a frame, 999 for PAL), with some to spare
+enum { INTV_SOUND_MAX = 1024 };
+// The Intellivoice's SP0256 makes 10,000 samples a second (its 3.12 MHz over 312, its own crystal's
+// whichever the console), the sound 44,744 (50,000 for PAL): how far the voice goes for each of the
+// sound's samples, in 2^32ths of one of its own (2^32 times 800,000 over 3,579,545, the CPU cycles in
+// a sound's sample over those in a voice's, times 40,000; for PAL 2^32 times 10,000 over 50,000)
 #define INTV_VOICE_STEP 959891226u
+#define INTV_PAL_VOICE_STEP 858993459u
 
 enum {
 	INTV_EXEC_SIZE = 0x2000, // 4K 16-bit words, big-endian
@@ -81,7 +87,17 @@ struct IntvLayout {
 	bool ecs, synth, voice;
 	uint8_t jlp;
 	uint16_t jlpFlash;
+	// The Intellicart (a .rom's, or a raw dump's .cfg's): the segments' addresses are then in its own 64K
+	// words, each 256-word page of the map answers as its attributes say (INTV_ICART_*), and each 2K with
+	// its bit in icartBanked (bit n for the 2K at n * $800) is bank-switched, the Intellicart's way: it
+	// shows the 2K words from the offset last written to its register (the low byte of $0040 + n / 2, or
+	// $0050 + n / 2 for the upper 2K of a 4K) times 256, plus its 256-word page within the 2K
+	bool intellicart;
+	uint8_t icartPage[256];
+	uint32_t icartBanked;
 };
+// A page's attributes: read, written, and 8 bits wide (jzIntv's; the Intellicart takes 16 bits)
+enum { INTV_ICART_READ = 1, INTV_ICART_WRITE = 2, INTV_ICART_NARROW = 4 };
 
 // The ECS's keyboard: its keys by the row its PSG's port A drives low to read them (0-6) and the bit of
 // port B each pulls low, as row * 8 + bit
@@ -138,7 +154,19 @@ struct IntvMachine {
 	struct Sp0256 voice;
 	uint32_t voicePhase;
 	int16_t voiceLast, voiceNow;
+	// The Intellicart's bank-switching offsets, for each 2K of the map (a reset leaves them, the Intellicart
+	// not seeing it)
+	uint8_t icartBank[32];
+	// The ECS's tape and printer port (its UART at $00E0-$00E2): the two bytes last written to $00E0 and
+	// $00E2, what it's doing (saving to tape, loading or printing), the record on the tape it saves or
+	// loads (INTV_NO_RECORD for none) and how far into it it is; and every byte sent to the printer since
+	// power on, counted
+	uint8_t uartControl[2], uartState;
+	uint32_t tapeRecord, tapeAt;
+	uint32_t printed;
 };
+enum { INTV_UART_IDLE, INTV_UART_SAVING, INTV_UART_LOADING, INTV_UART_PRINTING };
+#define INTV_NO_RECORD 0xFFFFFFFFu
 
 struct Intv {
 	struct IntvMachine m;
@@ -176,6 +204,21 @@ struct Intv {
 	int32_t psgPending;
 	// The Intellivoice's SP0256-012's ROM, NULL without it (the words it holds are then silent)
 	uint8_t* voiceRom;
+	// The PAL console rather than the NTSC one: set before intvLoad
+	bool pal;
+	// The ECS's cassette, with the ECS and no JLP flash (where it's kept with a game's saves): the
+	// programs CSAV saved, each its name (4 bytes, spaces after it), its length (2 bytes, low first) and
+	// its bytes, the first name byte 0 after the last; NULL without it
+	uint8_t* tape;
+	// What the ECS's printer printed in the frame just run (a line feed after each carriage return)
+	uint8_t printout[256];
+	int printoutLength;
+	// The Intellicart's 64K words, NULL without it; and whether a page takes writes, so they're saved
+	uint16_t* icart;
+	bool icartSaved;
+	// The 2Ks of the map read and written through the cartridge's slower path (bit n for the 2K at n *
+	// $800): its RAM, and the Intellicart's pages that take writes or are bank-switched
+	uint32_t cartSlow;
 };
 
 // The 16 colours as 0xRRGGBB
@@ -188,12 +231,13 @@ uint32_t intvColor(int index);
 // need it.
 bool intvLoad(struct Intv*, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout,
 	const uint8_t* ecs, const uint8_t* voice);
-enum { INTV_ECS_SIZE = 0x6000, INTV_VOICE_SIZE = 0x800 };
+enum { INTV_ECS_SIZE = 0x6000, INTV_VOICE_SIZE = 0x800, INTV_TAPE_SIZE = 0x8000 };
 void intvUnload(struct Intv*);
 void intvReset(struct Intv*);
 void intvRunFrame(struct Intv*);
 
-size_t intvStateSize(void);
+// A state's size: the machine's, and the Intellicart's memory where it takes writes
+size_t intvStateSize(const struct Intv*);
 void intvSave(const struct Intv*, void* data);
 bool intvLoadState(struct Intv*, const void* data, size_t size);
 
@@ -201,3 +245,8 @@ bool intvLoadState(struct Intv*, const void* data, size_t size);
 // say whether it needs the JLP board; for a raw dump (.int or .bin), the layout known for it by CRC,
 // else the common one (8K words at $5000, then $D000, $F000)
 bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, uint8_t** rom, size_t* romSize);
+// A raw dump's layout from the .cfg file beside it (cfg, cfgSize bytes of text): the Intellicart's, as
+// its manual has the file ([mapping], [preload], [memattr], [bankswitch]), with jzIntv's PAGE for
+// switched ROM and [vars] for what the game needs. False if it maps nothing of the dump.
+bool intvLayoutFromCfg(const uint8_t* data, size_t size, const char* cfg, size_t cfgSize, struct IntvLayout* layout, uint8_t** rom,
+	size_t* romSize);
