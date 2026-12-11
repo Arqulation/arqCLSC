@@ -1254,7 +1254,9 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 				return false;
 			}
 			size_t const count = (last - first + 1u) * 256u;
-			if (at + count * 2 + 2 > size) {
+			// The segments together fill at most the Intellicart's 64K words (the buffer), and each fits
+			// a segment's 16-bit count of words; a file whose segments don't is refused
+			if (count > 0xFFFF || used + count > 0x10000 || at + count * 2 + 2 > size) {
 				free(words);
 				return false;
 			}
