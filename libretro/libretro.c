@@ -1866,8 +1866,17 @@ static void runS2(void) {
 		return;
 	}
 	unsigned const height = (unsigned) s2Height(&s2);
-	for (unsigned i = 0; i < S2_WIDTH * height; i++) {
-		video[i] = s2Colors565[s2.picture[i] & (S2_COLORS - 1)];
+	if (s2.model == S2_STUDIO2) {
+		// Its two colours as a choice between them, which the compiler makes many dots at a time (a lookup
+		// it makes one at a time, a sixth of the Studio II's frame on a small ARM core)
+		uint16_t const off = s2Colors565[0], on = s2Colors565[1];
+		for (unsigned i = 0; i < S2_WIDTH * S2_HEIGHT; i++) {
+			video[i] = s2.picture[i] ? on : off;
+		}
+	} else {
+		for (unsigned i = 0; i < S2_WIDTH * height; i++) {
+			video[i] = s2Colors565[s2.picture[i] & (S2_COLORS - 1)];
+		}
 	}
 	video_cb(video, S2_WIDTH, height, S2_WIDTH * sizeof(uint16_t));
 }
