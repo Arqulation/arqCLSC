@@ -17,6 +17,7 @@ set(CORE_SOURCES
 	src/arcadia/arcadia.c
 	src/vc4000/vc4000.c
 	src/pv1000/pv1000.c
+	src/channelf/channelf.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
@@ -51,8 +52,8 @@ if(ipo)
 endif()
 
 # Headless runners for games and test ROMs, the Intellivision's (clscrun), the Odyssey²'s (o2run), the
-# Adventure Vision's (avrun), the Arcadia 2001's (arcrun), the VC 4000's (vcrun) and the PV-1000's
-# (pvrun), and
+# Adventure Vision's (avrun), the Arcadia 2001's (arcrun), the VC 4000's (vcrun), the PV-1000's
+# (pvrun) and the Channel F's (chfrun), and
 # clscrun built to trace each instruction (for comparing with MAME's debugger), its core compiled apart
 # so the library's has no trace in it
 add_executable(clscrun tests/clscrun.c)
@@ -67,11 +68,20 @@ add_executable(vcrun tests/vcrun.c)
 target_link_libraries(vcrun arq_clsc m)
 add_executable(pvrun tests/pvrun.c)
 target_link_libraries(pvrun arq_clsc m)
-# The COP411L's instructions against National's data sheet, and the 2650's against Signetics' manual
+add_executable(chfrun tests/chfrun.c)
+target_link_libraries(chfrun arq_clsc m)
+# The CPUs' instructions against their makers' manuals: the COP411L's (National's data sheet), the 2650's
+# (Signetics'), the F8's (Fairchild's), the CDP1802's (RCA's) and the 6809's (Motorola's)
 add_executable(coptest tests/coptest.c)
 target_include_directories(coptest PRIVATE src)
 add_executable(s2650test tests/s2650test.c)
 target_include_directories(s2650test PRIVATE src)
+add_executable(f8test tests/f8test.c)
+target_include_directories(f8test PRIVATE src)
+add_executable(cdp1802test tests/cdp1802test.c)
+target_include_directories(cdp1802test PRIVATE src)
+add_executable(m6809test tests/m6809test.c)
+target_include_directories(m6809test PRIVATE src)
 add_executable(clsctrace tests/clscrun.c ${CORE_SOURCES})
 target_include_directories(clsctrace PRIVATE src)
 target_compile_definitions(clsctrace PRIVATE INTV_TRACE=intvTrace INTV_GROM_HIGH=0xFF00 CP1610_SWD_LOW)

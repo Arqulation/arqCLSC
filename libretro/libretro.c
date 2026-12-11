@@ -9,6 +9,7 @@
 #include "arcadia/arcadia.h"
 #include "vc4000/vc4000.h"
 #include "pv1000/pv1000.h"
+#include "channelf/channelf.h"
 
 #include <file/archive_file.h>
 #include <file/file_path.h>
@@ -65,15 +66,16 @@ static struct Av av;
 static struct Arc arc;
 static struct Vc vc;
 static struct Pv pv;
+static struct Chf chf;
 // The console the game is for
-static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV } machine;
+static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF } machine;
 static bool loaded;
 static uint16_t colors[16];
 // The 16 colours' low and high bytes, for looking 16 pixels up at once
 static uint8_t colorLow[16], colorHigh[16];
 #define MOST(a, b) ((a) > (b) ? (a) : (b))
 static uint16_t video[MOST(MOST(MOST(MOST(INTV_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT),
-	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT))];
+	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), CHF_WIDTH * CHF_HEIGHT))];
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
 // controller 1 plays the Odyssey²'s other joystick
@@ -103,6 +105,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Auto: a European machine (Tele-Fever, Hanimex, Grandstand and the rest) for a game whose name says "
 		"Europe and not USA, else the Arcadia 2001. NTSC: 60 frames a second. PAL: 50 a second, games a "
 		"little slower. Applies on Restart.",
+		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
+	{ "arq_clsc_chf_region", "Region", NULL,
+		"Auto: a European console (SABA, Luxor, ITT, Ingelen) for the German and Swedish cartridges and a "
+		"game whose name says Europe and not USA, else the Channel F. NTSC: 1.79 MHz, 60 frames a second. "
+		"PAL: 2 MHz, 50 a second, games a little faster and their beeps lower. Applies on Restart.",
 		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_intv_swap", "Swap Controllers", NULL,
 		"Off: controller 1 is the left hand controller, as most games want. On: it's the right one, for the "
@@ -144,7 +151,8 @@ static bool showOptions(void) {
 		// The channel switches are the Intellivision's PSG's
 		bool const intvOnes = !strncmp(d->key, "arq_clsc_intv_", 14) || !strncmp(d->key, "arq_clsc_channel_", 17);
 		if (loaded && ((intvOnes && machine != MACHINE_INTV) || (!strncmp(d->key, "arq_clsc_o2_", 12) && machine != MACHINE_O2) ||
-			(!strncmp(d->key, "arq_clsc_arc_", 13) && machine != MACHINE_ARC))) {
+			(!strncmp(d->key, "arq_clsc_arc_", 13) && machine != MACHINE_ARC) ||
+			(!strncmp(d->key, "arq_clsc_chf_", 13) && machine != MACHINE_CHF))) {
 			show = false;
 		}
 		struct retro_core_option_display display = { d->key, show };
@@ -205,7 +213,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	// RetroArch unpacks archives itself, so achievements identify the game inside; a frontend that
 	// hands over a whole archive still has it opened here
 	info->library_name = "arqCLSC";
-	info->valid_extensions = "int|bin|rom";
+	info->valid_extensions = "int|bin|rom|chf";
 	info->need_fullpath = false;
 	info->block_extract = false;
 }
@@ -246,6 +254,16 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 		info->timing.sample_rate = pvSoundHz();
 		return;
 	}
+	if (machine == MACHINE_CHF) {
+		// A pixel is two clocks of the 4.09 MHz dot clock (3 square pixels each on NTSC; 4 MHz and 3.6875 on
+		// PAL) wide and 4 lines (5) high, a line two square pixels: taller than wide
+		double const wide = chf.pal ? 2.0 * 14750000.0 / 4000000.0 : 2.0 * 3.0, high = chf.pal ? 10.0 : 8.0;
+		info->geometry = (struct retro_game_geometry) { CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH, CHF_HEIGHT,
+			(float) (CHF_WIDTH * wide / (CHF_HEIGHT * high)) };
+		info->timing.fps = chfFps(chf.pal);
+		info->timing.sample_rate = chfSoundHz(chf.pal);
+		return;
+	}
 	if (machine == MACHINE_O2) {
 		info->geometry = (struct retro_game_geometry) { O2_WIDTH, O2_HEIGHT, O2_WIDTH, O2_HEIGHT, 4.0f / 3.0f };
 		info->timing.fps = o2Fps(&o2);
@@ -271,6 +289,8 @@ void retro_reset(void) {
 		vcReset(&vc);
 	} else if (loaded && machine == MACHINE_PV) {
 		pvReset(&pv);
+	} else if (loaded && machine == MACHINE_CHF) {
+		chfReset(&chf);
 	} else if (loaded && machine == MACHINE_O2) {
 		o2Reset(&o2);
 	} else if (loaded) {
@@ -348,6 +368,32 @@ static void giveDescriptors(void) {
 				RETRO_DEVICE_ID_ANALOG_X, "Keypad 1-9" };
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Keypad 1-9" };
+		}
+		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		return;
+	}
+	if (machine == MACHINE_CHF) {
+		// Controller 1 is the right hand controller, which the games give player 1
+		static const struct {
+			unsigned id;
+			const char* name;
+		} chfButtons[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_UP, "Up" }, { RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },
+			{ RETRO_DEVICE_ID_JOYPAD_B, "Push Down" }, { RETRO_DEVICE_ID_JOYPAD_A, "Pull Up" },
+			{ RETRO_DEVICE_ID_JOYPAD_L, "Twist Left" }, { RETRO_DEVICE_ID_JOYPAD_R, "Twist Right" },
+			{ RETRO_DEVICE_ID_JOYPAD_Y, "Console 1 (Time)" }, { RETRO_DEVICE_ID_JOYPAD_X, "Console 2 (Hold)" },
+			{ RETRO_DEVICE_ID_JOYPAD_SELECT, "Console 3 (Mode)" }, { RETRO_DEVICE_ID_JOYPAD_START, "Console 4 (Start)" },
+		};
+		for (unsigned port = 0; port < 2; port++) {
+			for (size_t i = 0; i < sizeof(chfButtons) / sizeof(*chfButtons); i++) {
+				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, chfButtons[i].id, chfButtons[i].name };
+			}
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
 		}
 		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
 		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
@@ -1121,6 +1167,63 @@ static void runVc(void) {
 	video_cb(video, VC_WIDTH, VC_HEIGHT, VC_WIDTH * sizeof(uint16_t));
 }
 
+// The Channel F: each controller's eight ways (the left stick or the pad for the four directions), and the
+// console's four buttons from either
+static void runChf(void) {
+	static const struct {
+		unsigned id;
+		uint8_t bit;
+	} ways[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_UP, CHF_UP }, { RETRO_DEVICE_ID_JOYPAD_DOWN, CHF_DOWN },
+		{ RETRO_DEVICE_ID_JOYPAD_LEFT, CHF_LEFT }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, CHF_RIGHT },
+		{ RETRO_DEVICE_ID_JOYPAD_B, CHF_PUSH }, { RETRO_DEVICE_ID_JOYPAD_A, CHF_PULL },
+		{ RETRO_DEVICE_ID_JOYPAD_L, CHF_TWIST_LEFT }, { RETRO_DEVICE_ID_JOYPAD_R, CHF_TWIST_RIGHT },
+	}, console[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_Y, CHF_TIME }, { RETRO_DEVICE_ID_JOYPAD_X, CHF_HOLD },
+		{ RETRO_DEVICE_ID_JOYPAD_SELECT, CHF_MODE }, { RETRO_DEVICE_ID_JOYPAD_START, CHF_START },
+	};
+	chf.buttons = 0;
+	for (unsigned port = 0; port < 2; port++) {
+		uint8_t held = 0;
+		for (size_t i = 0; i < sizeof(ways) / sizeof(*ways); i++) {
+			if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, ways[i].id)) {
+				held |= ways[i].bit;
+			}
+		}
+		int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+		int const y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+		held |= (uint8_t) ((x < -0x4000 ? CHF_LEFT : x > 0x4000 ? CHF_RIGHT : 0) | (y < -0x4000 ? CHF_UP : y > 0x4000 ? CHF_DOWN : 0));
+		chf.pad[port] = held;
+		for (size_t i = 0; i < sizeof(console) / sizeof(*console); i++) {
+			if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, console[i].id)) {
+				chf.buttons |= console[i].bit;
+			}
+		}
+	}
+	chfRunFrame(&chf);
+	if (chf.soundFrames) {
+		audio_batch_cb(chf.samples, (size_t) chf.soundFrames);
+	}
+	int enabled = RETRO_AV_ENABLE_VIDEO;
+	bool dupe = false;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && !(enabled & RETRO_AV_ENABLE_VIDEO) &&
+		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
+		video_cb(NULL, CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH * sizeof(uint16_t));
+		return;
+	}
+	// Black, white, red, green, blue, light grey, light green, light blue (MAME's measured palette)
+#define CHF_RGB(r, g, b) (uint16_t) (((r) >> 3) << 11 | ((g) >> 2) << 5 | (b) >> 3)
+	static const uint16_t palette[CHF_COLORS] = {
+		CHF_RGB(0x10, 0x10, 0x10), CHF_RGB(0xFD, 0xFD, 0xFD), CHF_RGB(0xFF, 0x31, 0x53), CHF_RGB(0x02, 0xCC, 0x5D),
+		CHF_RGB(0x4B, 0x3F, 0xF3), CHF_RGB(0xE0, 0xE0, 0xE0), CHF_RGB(0x91, 0xFF, 0xA6), CHF_RGB(0xCE, 0xD0, 0xFF),
+	};
+#undef CHF_RGB
+	for (unsigned i = 0; i < CHF_WIDTH * CHF_HEIGHT; i++) {
+		video[i] = palette[chf.picture[i] & 7];
+	}
+	video_cb(video, CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH * sizeof(uint16_t));
+}
+
 static void runPv(void) {
 	static const struct {
 		unsigned id;
@@ -1179,6 +1282,10 @@ void retro_run(void) {
 	}
 	if (machine == MACHINE_PV) {
 		runPv();
+		return;
+	}
+	if (machine == MACHINE_CHF) {
+		runChf();
 		return;
 	}
 	if (machine == MACHINE_O2) {
@@ -1580,6 +1687,40 @@ static bool vcPath(const char* path) {
 	return strstr(lower, "vc4000") || strstr(lower, "vc 4000") || strstr(lower, "vc-4000") || strstr(lower, "interton");
 }
 
+// Whether a game's path names the Channel F (MAME's list's name for it, the console's, its maker's)
+static bool chfPath(const char* path) {
+	char lower[4096];
+	size_t n = 0;
+	for (; path && path[n] && n < sizeof(lower) - 1; n++) {
+		lower[n] = (char) tolower((unsigned char) path[n]);
+	}
+	lower[n] = 0;
+	return strstr(lower, "channelf") || strstr(lower, "channel f") || strstr(lower, "channel-f") || strstr(lower, "fairchild");
+}
+
+// The Channel F's BIOS: the first PSU's ROM (SL31253, or the later SL90025 for a European console, either
+// standing in for the other) and the second's (SL31254), loose, in MAME's channelf.zip or as No-Intro has
+// them
+static uint8_t* chfBios(bool pal) {
+	static const char* const first[2][2] = {
+		{ "sl31253.rom", "[BIOS] Fairchild Channel F (USA) (SL31253).bin" },
+		{ "sl90025.rom", "[BIOS] Fairchild Channel F (USA) (SL90025).bin" },
+	};
+	uint8_t* low = biosIn("channelf.zip", first[pal][0], first[pal][0], first[pal][1], 0x400);
+	if (!low) {
+		low = biosIn("channelf.zip", first[!pal][0], first[!pal][0], first[!pal][1], 0x400);
+	}
+	uint8_t* const high = biosIn("channelf.zip", "sl31254.rom", "sl31254.rom", "[BIOS] Fairchild Channel F (USA) (SL31254).bin", 0x400);
+	uint8_t* const both = low && high ? malloc(0x800) : NULL;
+	if (both) {
+		memcpy(both, low, 0x400);
+		memcpy(both + 0x400, high, 0x400);
+	}
+	free(low);
+	free(high);
+	return both;
+}
+
 // Whether a game's path names the PV-1000 (MAME's list's name for it, and the console's)
 static bool pvPath(const char* path) {
 	char lower[4096];
@@ -1659,6 +1800,35 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		vcPower(&vc);
 		refreshVcMemory();
+		loaded = true;
+		readOptions();
+		giveDescriptors();
+		showOptions();
+		bool achievements = true;
+		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
+		return true;
+	}
+	// The Channel F's, by MAME's list or by a path that names it
+	if (ok && (chfKnows(data, size) || (size <= 0x40000 && chfPath(game->path)))) {
+		machine = MACHINE_CHF;
+		bool const pal = optionIs(environ_cb, "arq_clsc_chf_region", "PAL") ||
+			(!optionIs(environ_cb, "arq_clsc_chf_region", "NTSC") && (chfEuropean(data, size) || europeanName(game->path)));
+		uint8_t* const biosRom = chfBios(pal);
+		ok = biosRom && chfLoad(&chf, data, size, biosRom);
+		free(biosRom);
+		free(unpacked);
+		unpacked = NULL;
+		free(unpackedCfg);
+		unpackedCfg = NULL;
+		if (!ok) {
+			struct retro_message message = { biosRom ? "arqCLSC: this Channel F game couldn't be loaded (256K at most)"
+				: "arqCLSC: the Channel F needs its BIOS in the system folder: sl31253.rom (or sl90025.rom) and "
+				"sl31254.rom, or MAME's channelf.zip, or No-Intro's [BIOS] Fairchild Channel F files", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+			machine = MACHINE_INTV;
+			return false;
+		}
+		chfPower(&chf, pal);
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -1788,6 +1958,8 @@ void retro_unload_game(void) {
 		vcUnload(&vc);
 	} else if (loaded && machine == MACHINE_PV) {
 		pvUnload(&pv);
+	} else if (loaded && machine == MACHINE_CHF) {
+		chfUnload(&chf);
 	} else if (loaded && machine == MACHINE_INTV) {
 		intvUnload(&intv);
 	}
@@ -1797,13 +1969,14 @@ void retro_unload_game(void) {
 
 unsigned retro_get_region(void) {
 	bool const pal = machine == MACHINE_O2 ? o2.pal : machine == MACHINE_ARC ? arc.pal : machine == MACHINE_VC ? true
-		: machine == MACHINE_INTV && intv.pal;
+		: machine == MACHINE_CHF ? chf.pal : machine == MACHINE_INTV && intv.pal;
 	return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
 size_t retro_serialize_size(void) {
 	return !loaded ? 0 : machine == MACHINE_AV ? avStateSize(&av) : machine == MACHINE_ARC ? arcStateSize(&arc)
-		: machine == MACHINE_VC ? vcStateSize(&vc) : machine == MACHINE_PV ? pvStateSize() : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
+		: machine == MACHINE_VC ? vcStateSize(&vc) : machine == MACHINE_PV ? pvStateSize()
+		: machine == MACHINE_CHF ? chfStateSize() : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
 }
 
 bool retro_serialize(void* data, size_t size) {
@@ -1818,6 +1991,8 @@ bool retro_serialize(void* data, size_t size) {
 		vcSaveState(&vc, data);
 	} else if (machine == MACHINE_PV) {
 		pvSaveState(&pv, data);
+	} else if (machine == MACHINE_CHF) {
+		chfSaveState(&chf, data);
 	} else if (machine == MACHINE_O2) {
 		o2SaveState(&o2, data);
 	} else {
@@ -1854,6 +2029,9 @@ bool retro_unserialize(const void* data, size_t size) {
 	}
 	if (machine == MACHINE_PV) {
 		return pvLoadState(&pv, data, size);
+	}
+	if (machine == MACHINE_CHF) {
+		return chfLoadState(&chf, data, size);
 	}
 	if (machine == MACHINE_O2) {
 		if (!o2LoadState(&o2, data, size)) {
@@ -1896,6 +2074,10 @@ void* retro_get_memory_data(unsigned id) {
 		// The 2K of RAM, as the Z80 sees it at $B800-$BFFF
 		return id == RETRO_MEMORY_SYSTEM_RAM ? pv.m.ram : NULL;
 	}
+	if (machine == MACHINE_CHF) {
+		// The F8's 64 bytes of scratchpad, the console's only RAM
+		return id == RETRO_MEMORY_SYSTEM_RAM ? chf.m.cpu.r : NULL;
+	}
 	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? o2Memory : NULL;
 	}
@@ -1921,6 +2103,9 @@ size_t retro_get_memory_size(unsigned id) {
 	}
 	if (machine == MACHINE_PV) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(pv.m.ram) : 0;
+	}
+	if (machine == MACHINE_CHF) {
+		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(chf.m.cpu.r) : 0;
 	}
 	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(o2Memory) : 0;

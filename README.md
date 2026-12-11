@@ -3,7 +3,8 @@
 A libretro core, with its own standalone app, for classic consoles of the late 1970s and early
 1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, the Magnavox Odyssey² (Philips
 Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, the Emerson Arcadia
-2001 and the Interton VC 4000 (with their clones) and the Casio PV-1000; more consoles of its time are to follow, one at a time.
+2001 and the Interton VC 4000 (with their clones), the Casio PV-1000 and the Fairchild Channel F (with
+its European versions); more consoles of its time are to follow, one at a time.
 
 ## Legal
 
@@ -11,8 +12,8 @@ Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, t
   dumped from your own cartridges or bought legally. arqCLSC doesn't support or promote piracy.
 - **Nothing is shared in netplay.** Each player needs their own copy of the game and of the BIOS.
 - **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment,
-  Atari, Magnavox, Philips, Entex, Emerson, Interton or Casio. Intellivision, Odyssey², Videopac,
-  Adventure Vision, Arcadia, VC 4000 and PV-1000 are
+  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio or Fairchild. Intellivision, Odyssey²,
+  Videopac, Adventure Vision, Arcadia, VC 4000, PV-1000 and Channel F are
   trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
   copyright.
 
@@ -125,6 +126,19 @@ Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, t
     the display turned off (and the Z80 running faster then), drawn a line at a time; the three square
     waves, their mute and XOR modes, their levels and the board's filters; the controllers' matrix.
   - Cartridges of 8K and 16K (up to 32K), mirrored; the 2K of RAM at all eight of its places.
+- Channel F games (`.bin` or `.chf`, known by the CRCs of MAME's list, which No-Intro's set matches,
+  or by a folder or name that says `channelf`, `channel f` or `fairchild`); its BIOS goes in the
+  system folder: `sl31253.rom` (or the later `sl90025.rom`) and `sl31254.rom`, loose, in MAME's
+  `channelf.zip`, or as No-Intro names them:
+  - The F8 (written from Fairchild's F8 manuals and the 3850's data sheet) at 1.79 MHz, or 2 MHz on a
+    European console.
+  - The video RAM's 128 by 64 pixels written through the ports, in each row's palette of four (chosen by
+    columns 125 and 126), drawn a row at a time as the beam reaches it; the three tones, taken from the
+    picture's line count, with the beeper's decay; the hand controllers' eight ways and the console's
+    four buttons.
+  - Cartridges of 2K to 6K, the 2102 RAM on two of them, the 2K of RAM at 2800 that the chess cartridge
+    and homebrew games have, and the multicart's banks. NTSC (60 frames a second) or PAL (50), by the
+    cartridge, its name or the option.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
@@ -203,6 +217,16 @@ On the PV-1000, controllers 1 and 2 are the console's two.
 | B, A | Attack buttons 1 and 2 |
 | Start, Select | Start, Select |
 
+On the Channel F, controller 1 is the right hand controller, which the games give player 1, and
+controller 2 the left; the console's buttons answer to either.
+
+| Button | What it does |
+| --- | --- |
+| D-pad, left stick | The controller pushed forward, back, left and right |
+| B, A | Pushed down, pulled up |
+| L, R | Twisted left, twisted right |
+| Y, X, Select, Start | The console's buttons 1 to 4 (Time, Hold, Mode, Start) |
+
 ## Options
 
 | Category | Option | Values (default first) |
@@ -211,6 +235,7 @@ On the PV-1000, controllers 1 and 2 are the console's two.
 | | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac+ (Auto: the Videopac+ for the games made for it; applies on restart) |
 | | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+ is always PAL; applies on restart) |
 | | Region (Arcadia 2001) | Auto, NTSC, PAL (Auto: a European machine for a game whose name says it's European only; applies on restart) |
+| | Region (Channel F) | Auto, NTSC, PAL (Auto: a European console for the German and Swedish cartridges and a game whose name says it's European only; applies on restart) |
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
 | | Swap Joysticks (Odyssey²) | Off, On |
@@ -285,6 +310,12 @@ Signetics' manual. `vcrun` runs the VC 4000 the same way
 top of `tests/vcrun.c`), and `pvrun` the PV-1000 (`INPUT=` lines `frame pad n hex` with the
 `PV_*` buttons; see the top of `tests/pvrun.c`).
 
+`chfrun <bios> <game> <frames> [picture.ppm] [sound.raw]` runs the Channel F the same way (the BIOS's
+2K as one file; `PAL=1`, `INPUT=` lines for the hand controllers and the console's buttons, `STATE=n`;
+see the top of `tests/chfrun.c`). `f8test`, `cdp1802test` and `m6809test` check the F8's, the
+CDP1802's and the 6809's instructions, cycles and interrupts against Fairchild's, RCA's and Motorola's
+manuals.
+
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
 presses the controllers; `tools/intvtrace.py schedule` takes from its trace where MAME took each
@@ -328,6 +359,11 @@ says which files the table knows.
 - VC 4000: the length of vertical reset (43 lines) and the objects' and score's places come from the
   data sheet and MAME where the 2621 sync generator's timing isn't documented here; with the background
   turned off the screen is white (the data sheet's 111), where MAME keeps its colour.
+- Channel F: a write to the video RAM takes effect at once (a real console needs a short wait after
+  each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' and the 3853's
+  timers and interrupts aren't there (no known game uses them). The tones' decay is MAME's
+  measurement and the beeper's least sounding time its estimate. Achievements see only the F8's 64
+  bytes of scratchpad.
 - PV-1000: the controllers answer at once (the console's take a few dozen of the Z80's clocks), and
   turning the display on in the middle of a line doesn't draw the few pixels of noise the console does.
   The Z80's clock is MAME's (the notes don't give it).
@@ -378,6 +414,13 @@ pages (measured timings, the gate array's registers, the picture's fetches, the 
 filters), and, read for behaviour without code taken where those are silent, **MAME 0.289's PV-1000
 driver** (BSD-3-Clause: Wilbert Pol, with plgDavid's and lidnariq's findings) and its software list
 (CC0).
+
+For the Channel F (Fairchild published nothing on the console): Fairchild's F8 Guide to Programming
+and F8 User's Guide (1977) and its F3850 CPU data sheet (1982), the VES wiki's hardware pages (the video
+RAM, the palettes, the tones) and Sean Riddle's Channel F notes (the cartridges, the 2102's wiring);
+and, read for behaviour without code taken where those are silent, **MAME 0.289's Channel F driver**
+(GPL-2.0-or-later: Juergen Buchmueller, Frank Palazzolo, Sean Riddle; the ports, the palette, the
+sound's decay) and its **cartridges** (BSD-3-Clause, Fabio Priuli), and its software list (CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,
