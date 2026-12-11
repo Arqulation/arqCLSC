@@ -330,15 +330,16 @@ static void drawLine(struct Vc* o, int32_t line) {
 		}
 		if (objects & (objects - 1)) m->statusObjects |= pairBits(objects);
 	}
-	// The colours. The PVI's C1-C3 are open-drain: a 0 in a colour pulls its line low, so objects shown
-	// together are the AND of their colours, and with the background off it puts out 111 for the bars and
-	// the screen, leaving the lines to another PVI. The console shows the lines inverted while OBJ/SCR is
-	// active, for objects and the score (MAME's wiring): an object's 000 is white, the screen's black. The
-	// bars have bits 6-4 of 1FC6 and the screen bits 2-0, as in the data sheet's figure 2 (its text has
-	// them the other way); the score has the bars' colour.
+	// The colours. The PVI's pins are /C1-/C3, open-drain and active low: a 1 in a colour pulls its line
+	// low, so objects shown together are the OR of their colours (the data sheet's wire-OR), and with the
+	// background off the pins are let go (its "111", leaving the lines to another PVI), which is a colour
+	// of 000 for the bars and the screen. The console shows the lines inverted while OBJ/SCR is active,
+	// for objects and the score (MAME's wiring): an object's 000 is white, the screen's black. The bars
+	// have bits 6-4 of 1FC6 and the screen bits 2-0, as in the data sheet's figure 2 (its text has them
+	// the other way); the score has the bars' colour.
 	bool const enabled = p[PVI_BACKGROUND] & 8;
-	unsigned const barColour = enabled ? p[PVI_BACKGROUND] >> 4 & 7 : 7;
-	uint8_t const screen = (uint8_t) (7 ^ code(enabled ? p[PVI_BACKGROUND] & 7u : 7u));
+	unsigned const barColour = enabled ? p[PVI_BACKGROUND] >> 4 & 7 : 0;
+	uint8_t const screen = (uint8_t) (7 ^ code(enabled ? p[PVI_BACKGROUND] & 7u : 0));
 	uint8_t const bars = (uint8_t) (7 ^ code(barColour)), score = code(barColour);
 	uint8_t colour[4];
 	for (int i = 0; i < 4; i++)
@@ -348,9 +349,9 @@ static void drawLine(struct Vc* o, int32_t line) {
 		unsigned const v = video[PICTURE_LEFT + px], objects = v & 0x0F;
 		uint8_t c;
 		if (objects) {
-			c = 7;
+			c = 0;
 			for (int i = 0; i < 4; i++)
-				if (objects >> i & 1) c &= colour[i];
+				if (objects >> i & 1) c |= colour[i];
 		} else {
 			c = (v & 0x20) ? score : (v & 0x10) ? bars : screen;
 		}

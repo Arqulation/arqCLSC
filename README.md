@@ -459,8 +459,10 @@ says which files the table knows.
   MAME; the PAL machines' timing is the NTSC one's with 50 more lines, unchecked. The Palladium and
   the other clones' extra keys aren't there.
 - VC 4000: the length of vertical reset (43 lines) and the objects' and score's places come from the
-  data sheet and MAME where the 2621 sync generator's timing isn't documented here; with the background
-  turned off the screen is white (the data sheet's 111), where MAME keeps its colour.
+  data sheet and MAME where the 2621 sync generator's timing isn't documented here. Bit 5 of 1E80
+  isn't wired to the picture: on a clone it's documented to invert the screen's and bars' colours, but
+  on the VC 4000 itself it's said to change their brightness, by an amount not found; nor are the
+  screen and bars dimmer than the objects, as the VC 4000 is said to show them.
 - Channel F: a write to the video RAM takes effect at once (a real console needs a short wait after
   each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' and the 3853's
   timers and interrupts aren't there (no known game uses them). The tones' decay is MAME's
