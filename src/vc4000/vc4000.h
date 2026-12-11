@@ -1,0 +1,112 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ARQCLSC_VC4000_H
+#define ARQCLSC_VC4000_H
+
+#include "s2650/s2650.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// The Interton VC 4000 (and its many clones): a Signetics 2650 running the cartridge, and a 2636
+// Programmable Video Interface (PVI) making the picture and the sound from its own 256 bytes: four objects
+// of 8 clocks by 10 lines (up to eight times larger) that repeat down the screen, a background of
+// vertical bars, a four-digit score, and a square wave. The PVI also converts the sticks' pots and
+// interrupts the 2650.
+//
+// After Signetics' 2636 PVI data sheet (a Valvo preliminary specification). The console is PAL only.
+// Time is counted in clocks of the PVI's PCK (3.546875 MHz), 227 to a line; the 2650 runs at a quarter of
+// that, three clocks to each of its cycles, so a cycle is 12 PCK.
+enum { VC_LINE_PCK = 227, VC_CYCLE_PCK = 12, VC_LINES = 312 };
+#define VC_PCK 3546875.0
+// Lines of vertical reset (the 2650's SENSE pin) at the end of each frame: MAME's (a GPL-2.0+ driver,
+// behaviour only); the data sheet leaves it to the 2621 sync generator, which no document here covers
+enum { VC_VRST_LINES = 43 };
+// The picture: every line that isn't vertical reset, and the 176 clocks from 24 left of the background
+// to 24 right of it. A pixel is a PCK clock wide and a line tall.
+enum { VC_WIDTH = 176, VC_HEIGHT = VC_LINES - VC_VRST_LINES };
+// A controller's keypad, as the bits it's read in (three columns of four keys, a byte each at 1E88-1E8A
+// and 1E8C-1E8E, here a nibble each); a key held is 1. The stick's button is wired to key 2.
+enum {
+	VC_KEY_1 = 0x08, VC_KEY_4 = 0x04, VC_KEY_7 = 0x02, VC_KEY_ENTER = 0x01,
+	VC_KEY_2 = 0x80, VC_KEY_5 = 0x40, VC_KEY_8 = 0x20, VC_KEY_0 = 0x10,
+	VC_KEY_3 = 0x800, VC_KEY_6 = 0x400, VC_KEY_9 = 0x200, VC_KEY_CLEAR = 0x100,
+};
+// The console's buttons, as read at 1E8B; a button held is 1. (Its Reset button is vcReset.)
+enum { VC_START = 0x40, VC_SELECT = 0x80 };
+// A stick's pots as the PVI converts them: the data sheet's range, low for left and up, high for right
+// and down, and its middle
+enum { VC_STICK_MIN = 20, VC_STICK_MAX = 225, VC_STICK_CENTRE = 122 };
+// The picture's 3-bit colours, coded as the Arcadia's are: 7 black, 0 white; bit 0 clear is blue, bit 1
+// red, bit 2 green
+enum { VC_COLORS = 8 };
+// Most samples in a frame: a line each
+enum { VC_SOUND_MAX = VC_LINES + 4 };
+// The cartridges: 2K or 4K of ROM at 0000; 4K at 0000 with 1K of RAM at 1000 (mirrored to 15FF and at
+// 1800-1DFF); up to 5.5K at 0000-15FF with 1K of RAM at 1800 (the chess cartridges)
+enum { VC_CART_ROM, VC_CART_RAM, VC_CART_CHESS };
+
+// What's saved: everything but the cartridge's ROM
+struct VcMachine {
+	struct S2650 cpu;
+	// The PVI's 256 bytes (1F00-1FFF) as written, the I/O and control bytes at C0-CF (D0-FF mirror them);
+	// the cartridge's RAM
+	uint8_t pvi[0x100], ram[0x400];
+	// The 2650's time in this frame (PCK; the frame starts with the first picture line) and the frames
+	// since power
+	int32_t pck;
+	uint32_t frame;
+	// The status bytes as they'll be read: 1FCA (object-background collisions in bits 7-4, objects 1-4;
+	// completions in bits 3-0, objects 1-4) and 1FCB (VRLE in bit 6, inter-object collisions in 5-0)
+	uint8_t status, statusObjects;
+	// Each object's progress down the screen: the lines still to skip before its next image, how far into
+	// the image it is (eighths of a shape byte, -1 while skipping), and whether that image is a duplicate
+	int32_t objWait[4], objRow[4];
+	uint8_t objDup[4];
+	// The interrupt request, held until the 2650 acknowledges it or vertical reset ends
+	uint8_t intreq;
+	// Which pots the A/D converters read this frame (the 2650's FLAG as the picture started: 0 the
+	// sticks' horizontal pots, 1 their vertical ones)
+	uint8_t potFlag;
+	// The sound: the period the square wave is running at (a change waits for its next edge), the lines
+	// counted towards that edge and its level
+	uint8_t soundPeriod, soundCount, soundLevel;
+};
+
+struct Vc {
+	struct VcMachine m;
+	// The cartridge: its ROM (at most 6K) and its type (VC_CART_*)
+	uint8_t* rom;
+	uint32_t romSize;
+	int cart;
+	// The controllers' keys (VC_KEY_*), the console's buttons (VC_START, VC_SELECT), and the sticks: each
+	// pot's value as the PVI converts it (VC_STICK_MIN-VC_STICK_MAX), the first controller's horizontal
+	// then vertical, then the second's
+	uint16_t keys[2];
+	uint8_t panel;
+	uint8_t stick[2][2];
+	// The picture (VC_WIDTH by VC_HEIGHT, colours 0-7) and the frame's sound (stereo pairs, a sample a
+	// line)
+	uint8_t picture[VC_WIDTH * VC_HEIGHT];
+	int16_t samples[VC_SOUND_MAX * 2];
+	int soundFrames;
+};
+
+// The picture's height, the frame rate and the sound's
+int vcHeight(const struct Vc*);
+double vcFps(const struct Vc*);
+double vcSoundHz(const struct Vc*);
+// Whether a game (by its ROM) is one of the VC 4000's
+bool vcKnows(const uint8_t* rom, size_t size);
+// False for a ROM that's empty or larger than 6K; the ROM is copied, and the sticks centred
+bool vcLoad(struct Vc*, const uint8_t* rom, size_t size);
+void vcUnload(struct Vc*);
+void vcPower(struct Vc*);
+void vcReset(struct Vc*);
+void vcRunFrame(struct Vc*);
+size_t vcStateSize(const struct Vc*);
+void vcSaveState(const struct Vc*, uint8_t* out);
+bool vcLoadState(struct Vc*, const uint8_t* in, size_t size);
+
+#endif

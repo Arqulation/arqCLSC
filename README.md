@@ -2,8 +2,8 @@
 
 A libretro core, with its own standalone app, for classic consoles of the late 1970s and early
 1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, the Magnavox Odyssey² (Philips
-Videopac G7000) and the Philips Videopac+ (G7400), and the Entex Adventure Vision; more consoles of its
-time are to follow, one at a time.
+Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, the Emerson Arcadia
+2001 and the Interton VC 4000 (with their clones) and the Casio PV-1000; more consoles of its time are to follow, one at a time.
 
 ## Legal
 
@@ -11,7 +11,8 @@ time are to follow, one at a time.
   dumped from your own cartridges or bought legally. arqCLSC doesn't support or promote piracy.
 - **Nothing is shared in netplay.** Each player needs their own copy of the game and of the BIOS.
 - **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment,
-  Atari, Magnavox, Philips or Entex. Intellivision, Odyssey², Videopac and Adventure Vision are
+  Atari, Magnavox, Philips, Entex, Emerson, Interton or Casio. Intellivision, Odyssey², Videopac,
+  Adventure Vision, Arcadia, VC 4000 and PV-1000 are
   trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
   copyright.
 
@@ -93,6 +94,37 @@ time are to follow, one at a time.
     time it was lit in each 20-microsecond column, so a game's own column timing shows as it would.
   - The sound: the COP411L (written from National's data sheet) playing its program on the speaker,
     reset and told which sound by the 8048.
+- Arcadia 2001 games (`.bin`, known by the CRCs of MAME's list and No-Intro's set, or by a folder or
+  name that says `arcadia`); no BIOS:
+  - The Signetics 2650 (written from Signetics' 1975 manual) at a quarter of the video clock, stopped
+    for each of the video chip's DMAs, with SENSE on its vertical reset.
+  - The 2637 UVI (written from Signetics' preliminary specification): 13 or 26 rows of 16
+    characters, 8 or 16 lines high, from its own font and eight programmable characters, both colour
+    modes, graphics mode and its switching codes, the row-by-row shift; four objects of 8 by 8 or 8 by
+    16, their colours wire-ORed, and the object-object and object-character collisions; the pots read
+    in vertical reset through the multiplexer; the keypads; and the square wave and noise at eight
+    volumes.
+  - Cartridges of 2K to 12K, and the golf game's, whose last 2K is at 4000. NTSC (60 frames a second)
+    or PAL (50), by the game's name or the option.
+- VC 4000 games (`.bin`, known by the CRCs of MAME's list, or by a folder or name that says `vc4000`,
+  `vc 4000` or `interton`); no BIOS:
+  - The same 2650 at a quarter of the 2636 PVI's clock, with SENSE on its vertical reset and its
+    interrupts (vector 3) from the PVI.
+  - The 2636 PVI (written from its data sheet): four objects of 8 by 10 at four sizes, with their
+    duplicates down the screen and the completion interrupts; the background's bars and extensions;
+    the four-digit score; the collisions; the pots, chosen by the 2650's FLAG; the square wave.
+  - Cartridges of 2K and 4K, 4K with 1K of RAM, and the chess cartridges' 6K with RAM, by MAME's list.
+    PAL (50 frames a second), as the console was sold only there.
+- PV-1000 games (`.bin`, known by the CRCs of MAME's list, which No-Intro's set matches, or by a folder
+  or name that says `pv1000` or `pv-1000`); no BIOS:
+  - The Z80 (Arqulators' shared one) at 3.58 MHz, held off the bus while the picture's tiles are
+    fetched on each of the 192 active lines, and interrupted 16 times a frame for the controllers'
+    matrix and once before the picture.
+  - The D65010 gate array: 28 by 24 tiles in eight colours from the cartridge's patterns and the RAM's,
+    with the tile map and pattern RAM where the game puts them, the pattern base, the border colour,
+    the display turned off (and the Z80 running faster then), drawn a line at a time; the three square
+    waves, their mute and XOR modes, their levels and the board's filters; the controllers' matrix.
+  - Cartridges of 8K and 16K (up to 32K), mirrored; the 2K of RAM at all eight of its places.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
@@ -148,6 +180,29 @@ wired together).
 | D-pad, left stick | The joystick (4 ways) |
 | B, A, Y, X | Buttons 1, 2, 3 and 4 |
 
+On the Arcadia 2001, controllers 1 and 2 are the console's two (both side buttons are key 2, as on the
+real ones), and either one presses the console's buttons.
+
+| Button | What it does |
+| --- | --- |
+| D-pad, left stick | The stick (the D-pad pushes it all the way) |
+| B, A | The side buttons (key 2) |
+| L, R | Clear, Enter |
+| Right stick | Keys 1 to 9 as they're laid out |
+| R3, L3 | 5, 0 |
+| Start, Select, Y | The console's Start, Select and Option |
+
+The VC 4000 is the same, with L Enter and R Clear (its keypads have them the other way round from the
+Arcadia's) and no Option button.
+
+On the PV-1000, controllers 1 and 2 are the console's two.
+
+| Button | What it does |
+| --- | --- |
+| D-pad | The stick |
+| B, A | Attack buttons 1 and 2 |
+| Start, Select | Start, Select |
+
 ## Options
 
 | Category | Option | Values (default first) |
@@ -155,6 +210,7 @@ wired together).
 | System | Region (Intellivision) | NTSC, PAL (the European console; applies on restart) |
 | | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac+ (Auto: the Videopac+ for the games made for it; applies on restart) |
 | | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+ is always PAL; applies on restart) |
+| | Region (Arcadia 2001) | Auto, NTSC, PAL (Auto: a European machine for a game whose name says it's European only; applies on restart) |
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
 | | Swap Joysticks (Odyssey²) | Off, On |
@@ -221,6 +277,14 @@ top of `tests/o2run.c`).
 Vision (`INPUT=`, `SHOTS=` and `DUMP=` as `o2run`'s; see the top of `tests/avrun.c`), and `coptest`
 checks the COP411L's instructions against National's data sheet.
 
+`arcrun <game> <frames> [picture.ppm] [sound.raw]` does the same for the Arcadia 2001 (`PAL=1`, and
+`INPUT=` with lines for the keys, the console's buttons and the sticks; see the top of
+`tests/arcrun.c`), and `s2650test` checks the 2650's instructions, cycles and interrupts against
+Signetics' manual. `vcrun` runs the VC 4000 the same way
+(`INPUT=` as `arcrun`'s, the sticks' horizontal pot first; `STATE=n` checks a save state's replay; see the
+top of `tests/vcrun.c`), and `pvrun` the PV-1000 (`INPUT=` lines `frame pad n hex` with the
+`PV_*` buttons; see the top of `tests/pvrun.c`).
+
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
 presses the controllers; `tools/intvtrace.py schedule` takes from its trace where MAME took each
@@ -256,6 +320,18 @@ says which files the table knows.
   without the flicker of the real thing. The wiring, the mirror's sync pulse and how soon the LEDs go
   dark are known only from MAME's driver.
 
+- Arcadia 2001: the UVI's own font hasn't been dumped, so its 56 characters are drawn after the
+  specification's figures; the length of vertical reset (19 lines) comes from notes measured on a
+  console, and the objects' offsets, the pots' 10-line delay and the noise's shift register from
+  MAME; the PAL machines' timing is the NTSC one's with 50 more lines, unchecked. The Palladium and
+  the other clones' extra keys aren't there.
+- VC 4000: the length of vertical reset (43 lines) and the objects' and score's places come from the
+  data sheet and MAME where the 2621 sync generator's timing isn't documented here; with the background
+  turned off the screen is white (the data sheet's 111), where MAME keeps its colour.
+- PV-1000: the controllers answer at once (the console's take a few dozen of the Z80's clocks), and
+  turning the display on in the middle of a line doesn't draw the few pixels of noise the console does.
+  The Z80's clock is MAME's (the notes don't give it).
+
 ## Credits
 
 Code taken from other projects, each under its own license (see License):
@@ -284,6 +360,24 @@ For the Adventure Vision: National's COP410L/COP411L data sheet (March 1992), an
 for how the hardware behaves, without code taken, **MAME 0.289's Adventure Vision driver**
 (BSD-3-Clause: Dan Boris, hap; the console's wiring, the LEDs' latches and timing, the mirror's sync,
 the controller and the sound's volume) and its software list (CC0).
+
+For the Arcadia 2001: Signetics' 2650 Microprocessor manual (1975) and its 1982 MOS Microprocessor
+Data Manual, and its 2637 UVI preliminary specification (with the notes measured on a console written
+on the copy passed around). Read for how the hardware behaves where those are silent, without code
+taken, **MAME 0.289's Arcadia driver** (GPL-2.0-or-later: Peter Trauner, with notes by Manfred
+Schneider, Paul Robson and plgDavid; the memory map and keypads, the colours, the objects' offsets,
+the pots, the noise) and its **2650** (BSD-3-Clause), and its software list (CC0).
+
+For the VC 4000: Signetics' 2636 PVI data sheet (Valvo's preliminary specification), and, read for
+behaviour without code taken, **MAME 0.289's VC 4000 driver** (GPL-2.0-or-later: Peter Trauner and Robbbert,
+with thanks to Manfred Schneider) and its **s2636** (BSD-3-Clause, Vas Crabb), and its software list
+(CC0).
+
+For the PV-1000 (Casio published nothing): the hardware notes on the Obscure nesdev wiki's Casio PV-1000
+pages (measured timings, the gate array's registers, the picture's fetches, the sound's mixing and
+filters), and, read for behaviour without code taken where those are silent, **MAME 0.289's PV-1000
+driver** (BSD-3-Clause: Wilbert Pol, with plgDavid's and lidnariq's findings) and its software list
+(CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,

@@ -1,0 +1,475 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "vc4000.h"
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+
+// The PVI's bytes (its F00-FFF): the four objects' descriptors (10 shape bytes, then HC, HCB, VC and VCB),
+// the background's 40 vertical bar bytes and 5 horizontal extension bytes, and the I/O and control bytes:
+// the objects' sizes and colours, the score's format and position, the background's enable and colours,
+// the sound's period, the score's four digits, the two status bytes and the two pots
+static const uint8_t objectAt[4] = { 0x00, 0x10, 0x20, 0x40 };
+enum { OBJ_HC = 10, OBJ_HCB = 11, OBJ_VC = 12, OBJ_VCB = 13 };
+enum { PVI_BARS = 0x80, PVI_EXTEND = 0xA8, PVI_IO = 0xC0 };
+enum { PVI_SIZES = 0xC0, PVI_COLOURS12 = 0xC1, PVI_COLOURS34 = 0xC2, PVI_SCORE_FORMAT = 0xC3 };
+enum { PVI_BACKGROUND = 0xC6, PVI_SOUND = 0xC7, PVI_SCORE12 = 0xC8, PVI_SCORE34 = 0xC9 };
+enum { PVI_STATUS = 0xCA, PVI_STATUS_OBJECTS = 0xCB, PVI_POT1 = 0xCC, PVI_POT2 = 0xCD };
+// The background's top-left is at 32H, 20V, the 32nd clock of a line and its 20th line (the data sheet:
+// "the clocks and lines to skip to position an object at this location are therefore 31 and 19"). It's
+// 20 sets of 16 bars, a bar every 8 clocks, the sets 2 and 18 lines high in turn: 128 clocks by 200
+// lines.
+enum { BACKGROUND_LEFT = 31, BACKGROUND_TOP = 19, BACKGROUND_LINES = 200 };
+// The score: four digits 12 clocks by 20 lines, 28 clocks right of the background's left, on its first
+// 20 lines or its lines 180-199
+enum { SCORE_LEFT = BACKGROUND_LEFT + 28, SCORE_TOP = BACKGROUND_TOP, SCORE_BOTTOM = BACKGROUND_TOP + 180 };
+// The picture's first clock: 24 left of the background
+enum { PICTURE_LEFT = BACKGROUND_LEFT - 24 };
+// The interrupt's vector: the second byte of the ZBSR, so the 2650 calls 0003 (the data sheet's
+// "interrupt address H'0003'")
+enum { VECTOR = 0x03 };
+// The square wave's high level (the low one is 0)
+enum { SOUND_HIGH = 0x4000 };
+
+// The score's digits, after the data sheet's figure 9: three columns of 4 clocks (bit 2 the left one) and
+// five rows of 4 lines. 10-15 are blank.
+static const uint8_t digitRows[10][5] = {
+	{ 7, 5, 5, 5, 7 }, { 1, 1, 1, 1, 1 }, { 7, 1, 7, 4, 7 }, { 7, 1, 7, 1, 7 }, { 5, 5, 7, 1, 1 },
+	{ 7, 4, 7, 1, 7 }, { 7, 4, 7, 5, 7 }, { 7, 1, 1, 1, 1 }, { 7, 5, 7, 5, 7 }, { 7, 5, 7, 1, 7 },
+};
+// Each digit's left from the score's: two fields of two (FORM 0) or one of four (FORM 1); 4 clocks
+// between digits, 20 between the fields (figure 8)
+static const uint8_t digitLeft[2][4] = { { 0, 16, 48, 64 }, { 0, 16, 32, 48 } };
+
+// The cartridges known to be the VC 4000's, by CRC-32 (MAME 0.289's software list); of those, the ones
+// with 1K of RAM, and the chess cartridges (MAME's "ram1k" and "chess2" types, which the files don't
+// show). The rest are ROM alone, mapped to their size.
+static const uint32_t knownRoms[] = {
+	0x05AF8228, 0x08209D98, 0x08CD8135, 0x0AB80F3E, 0x11DD7F0D, 0x1B948AEB, 0x27CCE96F, 0x306E37BB,
+	0x31978AD4, 0x468E4779, 0x4D3F9CFB, 0x50FD6A18, 0x52B8C6E7, 0x55011F0A, 0x5C7F11E0, 0x619C07C9,
+	0x66C5975E, 0x682B876A, 0x7B868473, 0x8AB96827, 0x922C9F0D, 0x9497204A, 0xA46C2F9E, 0xA47FE1BF,
+	0xA640A330, 0xAAEA290F, 0xADD99C6E, 0xB1C31F9A, 0xB3ED1129, 0xBDD652B7, 0xD399CE07, 0xD68DA80A,
+	0xE38E0C03, 0xE9C53288, 0xEA8F717F, 0xEC2A91B3, 0xF3D37699,
+};
+static const uint32_t ramRoms[] = {
+	0x08CD8135, 0x11DD7F0D, 0x27CCE96F, 0x306E37BB, 0x55011F0A, 0x7B868473, 0xBDD652B7, 0xD399CE07,
+};
+static const uint32_t chessRoms[] = { 0x1B948AEB, 0xE9C53288 };
+
+static const char stateMagic[8] = { 'A', 'R', 'Q', 'V', 'C', '4', 'S', '1' };
+
+int vcHeight(const struct Vc* o) {
+	(void) o;
+	return VC_HEIGHT;
+}
+
+double vcFps(const struct Vc* o) {
+	(void) o;
+	return VC_PCK / (VC_LINE_PCK * VC_LINES);
+}
+
+double vcSoundHz(const struct Vc* o) {
+	(void) o;
+	return VC_PCK / VC_LINE_PCK;
+}
+
+static bool inList(const uint32_t* list, size_t count, uint32_t crc) {
+	for (size_t i = 0; i < count; i++)
+		if (list[i] == crc) return true;
+	return false;
+}
+
+bool vcKnows(const uint8_t* rom, size_t size) {
+	if (!size) return false;
+	uint32_t const crc = (uint32_t) crc32(0, rom, (uInt) size);
+	return inList(knownRoms, sizeof knownRoms / sizeof *knownRoms, crc);
+}
+
+// --- The bus
+
+static uint8_t romAt(const struct Vc* o, uint32_t offset) {
+	return offset < o->romSize ? o->rom[offset] : 0xFF;
+}
+
+static bool inVrst(const struct Vc* o) {
+	return o->m.pck / VC_LINE_PCK >= VC_HEIGHT;
+}
+
+// The PVI's CE2 area (1680-16FF, 1E80-1EFF): the keypads, a column of four keys a byte in bits 7-4, and
+// the console's buttons, every 16 bytes (MAME's wiring); nothing else reads there
+static uint8_t keysRead(const struct Vc* o, unsigned offset) {
+	switch (offset) {
+	case 8: case 9: case 10: return (uint8_t) ((o->keys[0] >> (4 * (offset - 8)) & 0x0F) << 4);
+	case 11: return o->panel;
+	case 12: case 13: case 14: return (uint8_t) ((o->keys[1] >> (4 * (offset - 12)) & 0x0F) << 4);
+	default: return 0;
+	}
+}
+
+// The I/O and control bytes are 16, mirrored through C0-FF
+static unsigned pviOffset(unsigned r) {
+	return r >= PVI_IO ? PVI_IO | (r & 0x0F) : r;
+}
+
+static uint8_t pviRead(struct Vc* o, unsigned r) {
+	struct VcMachine* const m = &o->m;
+	uint8_t v;
+	r = pviOffset(r);
+	switch (r) {
+	case PVI_STATUS:
+		// Collisions and completions, cleared when read
+		v = m->status;
+		m->status = 0;
+		return v;
+	case PVI_STATUS_OBJECTS:
+		v = m->statusObjects;
+		m->statusObjects = 0;
+		return v;
+	case PVI_POT1: return o->stick[0][m->potFlag];
+	case PVI_POT2: return o->stick[1][m->potFlag];
+	default: return m->pvi[r];
+	}
+}
+
+static void pviWrite(struct Vc* o, unsigned r, uint8_t v) {
+	r = pviOffset(r);
+	// The status bytes and the pots are only read
+	if (r >= PVI_STATUS && r <= PVI_POT2) return;
+	o->m.pvi[r] = v;
+}
+
+// The cartridge's RAM, if it has one, at 1000-15FF and 1800-1DFF (1K, mirrored); the chess cartridges
+// have their ROM up to 15FF and RAM only from 1800
+static bool ramAt(const struct Vc* o, uint16_t a) {
+	if (o->cart == VC_CART_CHESS) return a >= 0x1800;
+	return o->cart == VC_CART_RAM && a >= 0x1000;
+}
+
+// The 2650's 15-bit address: A13 and A14 aren't decoded, and the PVI sees A12 in place of A11 (MAME's
+// notes), so its 256 bytes are at 1700 and 1F00, its CE2 area at 1680 and 1E80, and the cartridge has the
+// rest from 0000 to 1DFF
+static uint8_t busRead(struct Vc* o, uint16_t a) {
+	a &= 0x1FFF;
+	if ((a & 0x1700) == 0x1700) return pviRead(o, a & 0xFF);
+	if ((a & 0x1780) == 0x1680) return keysRead(o, a & 0x0F);
+	if ((a & 0x1780) == 0x1600) return 0xFF;
+	if (ramAt(o, a)) return o->m.ram[a & 0x3FF];
+	if (o->cart == VC_CART_CHESS ? a < 0x1600 : a < 0x1000) return romAt(o, a);
+	return 0xFF;
+}
+
+static void busWrite(struct Vc* o, uint16_t a, uint8_t v) {
+	a &= 0x1FFF;
+	if ((a & 0x1700) == 0x1700) {
+		pviWrite(o, a & 0xFF, v);
+	} else if ((a & 0x1780) == 0x1680) {
+		// A sound control at 1E80 that MAME logs and ignores; nothing known to do
+	} else if ((a & 0x1780) != 0x1600 && ramAt(o, a)) {
+		o->m.ram[a & 0x3FF] = v;
+	}
+}
+
+// The interrupt's acknowledgment: the PVI drops its request and gives the vector
+static uint8_t acknowledge(struct Vc* o) {
+	o->m.intreq = 0;
+	return VECTOR;
+}
+
+// The 2650's pins: no I/O ports are wired; the PVI interrupts, and SENSE is the vertical reset
+#define S2650_NAME(x) vcCpu##x
+#define S2650_BUS struct Vc
+#define S2650_READ(m, a) busRead((m), (uint16_t) (a))
+#define S2650_WRITE(m, a, v) busWrite((m), (uint16_t) (a), (uint8_t) (v))
+#define S2650_REDC(m) ((void) (m), 0)
+#define S2650_REDD(m) ((void) (m), 0)
+#define S2650_WRTC(m, v) ((void) (m), (void) (v))
+#define S2650_WRTD(m, v) ((void) (m), (void) (v))
+#define S2650_REDE(m, port) ((void) (m), (void) (port), 0)
+#define S2650_WRTE(m, port, v) ((void) (m), (void) (port), (void) (v))
+#define S2650_SENSE(m) (inVrst(m) ? 1 : 0)
+#define S2650_INTREQ(m) ((m)->m.intreq)
+#define S2650_VECTOR(m) acknowledge(m)
+#include "s2650/s2650.inc"
+
+// --- The PVI
+
+// A colour as the PVI gives it (C1, C2 and C3 in bits 2-0: red, green and blue, MAME's palette) coded as
+// the picture has it
+static uint8_t code(unsigned c) {
+	return (uint8_t) ((c & 1) | (c >> 1 & 2) | (c << 1 & 4));
+}
+
+// The trailing edge of vertical reset, as the picture starts: the collision, completion and VRLE bits
+// and the interrupt are reset, each object's VC is taken, and the A/D converters start on the pots FLAG
+// selects
+static void startPicture(struct Vc* o) {
+	struct VcMachine* const m = &o->m;
+	m->status = 0;
+	m->statusObjects = 0;
+	m->intreq = 0;
+	for (int i = 0; i < 4; i++) {
+		m->objWait[i] = m->pvi[objectAt[i] + OBJ_VC];
+		m->objRow[i] = -1;
+		m->objDup[i] = 0;
+	}
+	m->potFlag = (m->cpu.psu & S2650_F) ? 1 : 0;
+}
+
+// The leading edge of vertical reset: VRLE is set and the 2650 interrupted
+static void startVrst(struct Vc* o) {
+	o->m.statusObjects |= 0x40;
+	o->m.intreq = 1;
+}
+
+// Which of 1FCB's bits the objects overlapping set (bit 5 objects 1 and 2, 4 1 and 3, 3 1 and 4, 2 2 and
+// 3, 1 2 and 4, 0 3 and 4)
+static uint8_t pairBits(unsigned objects) {
+	static const uint8_t pairs[6][2] = { { 0, 1 }, { 0, 2 }, { 0, 3 }, { 1, 2 }, { 1, 3 }, { 2, 3 } };
+	uint8_t bits = 0;
+	for (int p = 0; p < 6; p++)
+		if ((objects >> pairs[p][0] & 1) && (objects >> pairs[p][1] & 1)) bits |= (uint8_t) (0x20 >> p);
+	return bits;
+}
+
+// Object i's video on this picture line, if it's showing (into bit i of each clock's video), moving it
+// down its image or its skipped lines
+static void objectLine(struct Vc* o, int i, uint8_t* video) {
+	struct VcMachine* const m = &o->m;
+	uint8_t const* const d = &m->pvi[objectAt[i]];
+	if (m->objRow[i] < 0) {
+		if (m->objWait[i] > 0) {
+			m->objWait[i]--;
+			return;
+		}
+		m->objRow[i] = 0;
+	}
+	// SIZE n makes each shape bit 2^n clocks wide and each shape byte 2^n lines high. HC places the object
+	// (a change shows at once), HCB its duplicates; one starting past the line's end isn't seen.
+	unsigned const size = m->pvi[PVI_SIZES] >> (2 * i) & 3;
+	uint8_t const shape = d[m->objRow[i] >> 3];
+	unsigned const left = d[m->objDup[i] ? OBJ_HCB : OBJ_HC];
+	for (unsigned b = 0; b < 8; b++) {
+		if (!(shape & (0x80 >> b))) continue;
+		for (unsigned x = left + (b << size), end = x + (1u << size); x < end && x < VC_LINE_PCK; x++)
+			video[x] |= (uint8_t) (1 << i);
+	}
+	m->objRow[i] += 8 >> size;
+	if (m->objRow[i] >= 80) {
+		// The image's last line: the completion bit and an interrupt; VCB is taken now, a duplicate
+		// following VCB + 1 lines on (255 none), and so on until vertical reset
+		m->status |= (uint8_t) (8 >> i);
+		m->intreq = 1;
+		m->objRow[i] = -1;
+		m->objDup[i] = 1;
+		m->objWait[i] = (d[OBJ_VCB] + 1) & 0xFF;
+	}
+}
+
+// The background's bars on picture line `line` (into bit 4 of each clock's video)
+static void barsLine(const struct Vc* o, int32_t line, uint8_t* video) {
+	uint8_t const* const p = o->m.pvi;
+	int32_t const row = line - BACKGROUND_TOP;
+	if (!(p[PVI_BACKGROUND] & 8) || row < 0 || row >= BACKGROUND_LINES) return;
+	// Each 20 lines are a set of 2 then one of 18, two bytes each, bit 7 of the first the leftmost bar
+	int32_t const within = row % 20;
+	int32_t const set = row / 20 * 2 + (within >= 2);
+	unsigned const bars = (unsigned) p[PVI_BARS + 2 * set] << 8 | p[PVI_BARS + 2 * set + 1];
+	// A horizontal extension byte for each four sets: bits 7-6 make their bars 1, 2, 1 or 4 clocks wide;
+	// bits 0-5 make 8 clocks of the first set, the second's top 9 lines and its bottom 9, the third, the
+	// fourth's top 9 and its bottom 9
+	uint8_t const extend = p[PVI_EXTEND + row / 40];
+	static const uint8_t eights[4][2] = { { 0x01, 0x01 }, { 0x02, 0x04 }, { 0x08, 0x08 }, { 0x10, 0x20 } };
+	bool const eight = extend & eights[set & 3][within >= 11];
+	unsigned const width = eight ? 8 : (extend & 0xC0) == 0xC0 ? 4 : (extend & 0xC0) == 0x40 ? 2 : 1;
+	for (unsigned b = 0; b < 16; b++) {
+		if (!(bars & (0x8000u >> b))) continue;
+		for (unsigned x = BACKGROUND_LEFT + 8 * b, end = x + width; x < end; x++)
+			video[x] |= 0x10;
+	}
+}
+
+// The score on picture line `line` (into bit 5 of each clock's video): at the top of the background or
+// its bottom by POS, in one field or two by FORM
+static void scoreLine(const struct Vc* o, int32_t line, uint8_t* video) {
+	uint8_t const* const p = o->m.pvi;
+	int32_t const row = line - ((p[PVI_SCORE_FORMAT] & 1) ? SCORE_BOTTOM : SCORE_TOP);
+	if (row < 0 || row >= 20) return;
+	unsigned const form = p[PVI_SCORE_FORMAT] >> 1 & 1;
+	for (int n = 0; n < 4; n++) {
+		unsigned const digit = p[PVI_SCORE12 + n / 2] >> ((n & 1) ? 0 : 4) & 0x0F;
+		if (digit > 9) continue;
+		uint8_t const bits = digitRows[digit][row / 4];
+		for (unsigned c = 0; c < 3; c++) {
+			if (!(bits & (4 >> c))) continue;
+			for (unsigned x = SCORE_LEFT + digitLeft[form][n] + 4 * c, end = x + 4; x < end; x++)
+				video[x] |= 0x20;
+		}
+	}
+}
+
+// Draws picture line `line`: the objects, the background's bars and the score, noting the collisions,
+// then each clock's colour
+static void drawLine(struct Vc* o, int32_t line) {
+	struct VcMachine* const m = &o->m;
+	uint8_t const* const p = m->pvi;
+	// Each clock's video: bits 0-3 the objects', bit 4 the bars', bit 5 the score's
+	uint8_t video[VC_LINE_PCK];
+	memset(video, 0, sizeof video);
+	for (int i = 0; i < 4; i++)
+		objectLine(o, i, video);
+	barsLine(o, line, video);
+	scoreLine(o, line, video);
+	// The collisions, over the whole line: an object's video with the bars' sets its bit in 1FCA (object 1
+	// bit 7), two objects' their pair's in 1FCB
+	for (int x = 0; x < VC_LINE_PCK; x++) {
+		unsigned const v = video[x], objects = v & 0x0F;
+		if (!objects) continue;
+		if (v & 0x10) {
+			m->status |= (uint8_t) ((objects & 1) << 7 | (objects & 2) << 5 | (objects & 4) << 3 | (objects & 8) << 1);
+		}
+		if (objects & (objects - 1)) m->statusObjects |= pairBits(objects);
+	}
+	// The colours. The PVI's C1-C3 are open-drain: a 0 in a colour pulls its line low, so objects shown
+	// together are the AND of their colours, and with the background off it puts out 111 for the bars and
+	// the screen, leaving the lines to another PVI. The console shows the lines inverted while OBJ/SCR is
+	// active, for objects and the score (MAME's wiring): an object's 000 is white, the screen's black. The
+	// bars have bits 6-4 of 1FC6 and the screen bits 2-0, as in the data sheet's figure 2 (its text has
+	// them the other way); the score has the bars' colour.
+	bool const enabled = p[PVI_BACKGROUND] & 8;
+	unsigned const barColour = enabled ? p[PVI_BACKGROUND] >> 4 & 7 : 7;
+	uint8_t const screen = (uint8_t) (7 ^ code(enabled ? p[PVI_BACKGROUND] & 7u : 7u));
+	uint8_t const bars = (uint8_t) (7 ^ code(barColour)), score = code(barColour);
+	uint8_t colour[4];
+	for (int i = 0; i < 4; i++)
+		colour[i] = code(p[PVI_COLOURS12 + i / 2] >> ((i & 1) ? 0 : 3) & 7);
+	uint8_t* const out = &o->picture[line * VC_WIDTH];
+	for (int px = 0; px < VC_WIDTH; px++) {
+		unsigned const v = video[PICTURE_LEFT + px], objects = v & 0x0F;
+		uint8_t c;
+		if (objects) {
+			c = 7;
+			for (int i = 0; i < 4; i++)
+				if (objects >> i & 1) c &= colour[i];
+		} else {
+			c = (v & 0x20) ? score : (v & 0x10) ? bars : screen;
+		}
+		out[px] = c;
+	}
+}
+
+// One line's sound: the square wave flips every N + 1 lines, N the period in 1FC7 (0 is off), a change
+// to it waiting for the next flip
+static void soundLine(struct Vc* o) {
+	struct VcMachine* const m = &o->m;
+	if (!m->soundPeriod) {
+		m->soundPeriod = m->pvi[PVI_SOUND];
+		m->soundCount = 0;
+		m->soundLevel = 0;
+	} else if (m->soundCount >= m->soundPeriod) {
+		m->soundCount = 0;
+		m->soundLevel ^= 1;
+		m->soundPeriod = m->pvi[PVI_SOUND];
+	} else {
+		m->soundCount++;
+	}
+	int16_t const sample = (int16_t) (m->soundPeriod && m->soundLevel ? SOUND_HIGH : 0);
+	if (o->soundFrames >= VC_SOUND_MAX) return;
+	int16_t* const out = &o->samples[o->soundFrames * 2];
+	out[0] = out[1] = sample;
+	o->soundFrames++;
+}
+
+// Runs the 2650 to PCK `to`
+static void run(struct Vc* o, int32_t to) {
+	struct VcMachine* const m = &o->m;
+	while (m->pck < to)
+		m->pck += vcCpuStep(o, &m->cpu) * VC_CYCLE_PCK;
+}
+
+// A frame: the picture's lines, each drawn as it starts (so what the 2650 changes during a line shows on
+// the next), then vertical reset
+void vcRunFrame(struct Vc* o) {
+	struct VcMachine* const m = &o->m;
+	o->soundFrames = 0;
+	for (int32_t line = 0; line < VC_LINES; line++) {
+		if (line == 0) startPicture(o);
+		if (line == VC_HEIGHT) startVrst(o);
+		if (line < VC_HEIGHT) drawLine(o, line);
+		run(o, (line + 1) * VC_LINE_PCK);
+		soundLine(o);
+	}
+	m->pck -= VC_LINES * VC_LINE_PCK;
+	m->frame++;
+}
+
+// --- Loading, power and states
+
+bool vcLoad(struct Vc* o, const uint8_t* rom, size_t size) {
+	if (!size || size > 0x1800) return false;
+	vcUnload(o);
+	o->rom = malloc(size);
+	if (!o->rom) return false;
+	memcpy(o->rom, rom, size);
+	o->romSize = (uint32_t) size;
+	// The type by the CRC, or else by the size as MAME guesses it: RAM with 4K, the chess mapping beyond
+	uint32_t const crc = (uint32_t) crc32(0, rom, (uInt) size);
+	if (inList(chessRoms, sizeof chessRoms / sizeof *chessRoms, crc)) {
+		o->cart = VC_CART_CHESS;
+	} else if (inList(ramRoms, sizeof ramRoms / sizeof *ramRoms, crc)) {
+		o->cart = VC_CART_RAM;
+	} else if (inList(knownRoms, sizeof knownRoms / sizeof *knownRoms, crc)) {
+		o->cart = VC_CART_ROM;
+	} else {
+		o->cart = size > 0x1000 ? VC_CART_CHESS : size > 0x800 ? VC_CART_RAM : VC_CART_ROM;
+	}
+	for (int p = 0; p < 2; p++)
+		o->stick[p][0] = o->stick[p][1] = VC_STICK_CENTRE;
+	return true;
+}
+
+void vcUnload(struct Vc* o) {
+	free(o->rom);
+	o->rom = NULL;
+	o->romSize = 0;
+}
+
+void vcReset(struct Vc* o) {
+	vcCpuReset(&o->m.cpu);
+}
+
+void vcPower(struct Vc* o) {
+	struct VcMachine* const m = &o->m;
+	memset(m, 0, sizeof *m);
+	for (int i = 0; i < 4; i++)
+		m->objRow[i] = -1;
+	vcReset(o);
+}
+
+size_t vcStateSize(const struct Vc* o) {
+	(void) o;
+	return sizeof stateMagic + sizeof(struct VcMachine);
+}
+
+void vcSaveState(const struct Vc* o, uint8_t* out) {
+	memcpy(out, stateMagic, sizeof stateMagic);
+	memcpy(out + sizeof stateMagic, &o->m, sizeof o->m);
+}
+
+bool vcLoadState(struct Vc* o, const uint8_t* in, size_t size) {
+	if (size < vcStateSize(o) || memcmp(in, stateMagic, sizeof stateMagic)) return false;
+	struct VcMachine* const m = &o->m;
+	memcpy(m, in + sizeof stateMagic, sizeof *m);
+	vcCpuLoaded(&m->cpu);
+	// Keep a crafted state's counts in range
+	if (m->pck < 0 || m->pck >= VC_LINES * VC_LINE_PCK) m->pck = 0;
+	for (int i = 0; i < 4; i++) {
+		if (m->objRow[i] < -1 || m->objRow[i] >= 80) m->objRow[i] = -1;
+		if (m->objWait[i] < 0 || m->objWait[i] > 0xFF) m->objWait[i] = 0;
+		m->objDup[i] &= 1;
+	}
+	m->intreq &= 1;
+	m->potFlag &= 1;
+	m->soundLevel &= 1;
+	return true;
+}
