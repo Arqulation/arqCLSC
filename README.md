@@ -4,8 +4,8 @@ A libretro core, with its own standalone app, for classic consoles of the late 1
 1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, the Magnavox Odyssey² (Philips
 Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, the Emerson Arcadia
 2001 and the Interton VC 4000 (with their clones), the Casio PV-1000, the Fairchild Channel F (with
-its European versions), the Bally Astrocade, the RCA Studio II and the GCE Vectrex; more consoles of
-its time are to follow, one at a time.
+its European versions), the Bally Astrocade, the RCA Studio II, the GCE Vectrex and the Epoch Super
+Cassette Vision (with its European version); more consoles of its time are to follow, one at a time.
 
 ## Legal
 
@@ -13,9 +13,9 @@ its time are to follow, one at a time.
   dumped from your own cartridges or bought legally. arqCLSC doesn't support or promote piracy.
 - **Nothing is shared in netplay.** Each player needs their own copy of the game and of the BIOS.
 - **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment,
-  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio, Fairchild, Bally, RCA, GCE or Milton
-  Bradley. Intellivision, Odyssey², Videopac, Adventure Vision, Arcadia, VC 4000, PV-1000, Channel F,
-  Astrocade, Studio II and Vectrex are trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
+  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio, Fairchild, Bally, RCA, GCE, Milton Bradley,
+  Epoch or Yeno. Intellivision, Odyssey², Videopac, Adventure Vision, Arcadia, VC 4000, PV-1000, Channel
+  F, Astrocade, Studio II, Vectrex and Super Cassette Vision are trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
   copyright.
 
 ## What it runs
@@ -171,6 +171,15 @@ its time are to follow, one at a time.
     lit, and the phosphor's glow fading. The DAC's sound with the AY's.
   - Cartridges of up to 32K, and up to 64K switched by the VIA's PB6 (no such cartridge has been
     dumped, so this is untested); two controllers with their analog sticks.
+- Super Cassette Vision games (`.bin`, or MAME's sets, those in two parts put together; known by the
+  CRCs of MAME's list, or a folder or name that says `scv` or `super cassette vision`); its ROMs go in
+  the system folder: MAME's `scv.zip`, or `upd7801g.s01`, `epochtv.chr.s02` and `upd1771c-017.s03`
+  loose:
+  - NEC's uPD7801 (written from NEC's data sheet) at 4 MHz, with its ports, timer and interrupts; the
+    video chip's background of characters and graphics and its 128 sprites, by MAME's account; NEC's
+    uPD1771C sound processor running its own program, with its tones, noise and DAC (speech included).
+  - Cartridges of 8K to 128K, banked as MAME's list has them, with RAM where the cartridge has it; the
+    European console's 50 frames a second.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core. An archive of MAME's that
   holds a cartridge's chips one to a file (`.u1`, `.u2`, or `.0`, `.1`) is put together as one.
@@ -291,6 +300,17 @@ On the Vectrex:
 | A, B, X, Y | Buttons 1, 2, 3 and 4 |
 | L, R, L2, R2 | Buttons 1, 2, 3 and 4 too, in the controller's row's order |
 
+On the Super Cassette Vision, controller 1 also has the console's keypad and Pause button:
+
+| Button | What it does |
+| --- | --- |
+| D-pad, left stick | The lever |
+| B, A | Buttons 1 and 2 |
+| Start, Select | EN and CL |
+| Y, X, L, R | Keys 1, 2, 3 and 4 |
+| L2 | Pause |
+| Keyboard | The digits or the number pad, Enter for EN, Backspace or Delete for CL |
+
 ## Options
 
 | Category | Option | Values (default first) |
@@ -392,6 +412,12 @@ key, `STATE=n`; see the top of `tests/s2run.c`).
 (`-` for the executive's own game; `INPUT=` lines for the buttons and the sticks, `DUMP=` a line a frame
 of the CPU's, the VIA's and the beam's state, `SHOTS=n`, `REPLAY=f`; see the top of `tests/vxrun.c`).
 
+`scvrun <dir> <game> <frames> [picture.ppm] [sound.raw]` runs the Super Cassette Vision the same way
+(the console's three ROMs in the folder by MAME's names; `PAL=1`, `INPUT=` lines for the controllers,
+the keypad and Pause, `DUMP=`, `SHOTS=n`, `STATE=n`, `RESET=n`; see the top of `tests/scvrun.c`).
+`upd7801test` checks the uPD7801's instructions, states, skips and interrupts against NEC's data
+sheet.
+
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
 presses the controllers; `tools/intvtrace.py schedule` takes from its trace where MAME took each
@@ -458,6 +484,10 @@ says which files the table knows.
   a fixed 30,000 cycles, the time the executive ROM paces its refresh to. One prototype's dump calls into
   the middle of an instruction and hangs after about 22 seconds of its attract mode; the other dump of
   the same game plays.
+- Super Cassette Vision: Epoch published nothing, so the video chip and the console's wiring follow
+  MAME, whose screen figures, European console and character ROM are themselves unverified; the window
+  is shown at MAME's 4:3 (by the pixel clock it would be 0.74:1). The sound processor's instructions
+  that the console's program doesn't use do nothing. There's no battery for the cartridges' RAM.
 
 ## Credits
 
@@ -528,6 +558,12 @@ General Instrument's AY-3-8910 family data; and, read for behaviour without code
 silent (GCE published no technical description), **MAME 0.289's Vectrex driver and 6522 VIA**
 (BSD-3-Clause: Mathis Rosenhauer, Peter Trauner; the analog side's scale and delay, the ports' wiring)
 and its software list (CC0).
+
+For the Super Cassette Vision: NEC's uPD7801 data sheet (its 1982 Microcomputer Catalog); and, read
+for behaviour without code taken (Epoch and NEC published nothing else that's been found), **MAME
+0.289's scv driver, its cartridges, its uPD7801 and its uPD1771** (BSD-3-Clause: Wilbert Pol, Fabio
+Priuli, Juergen Buchmueller; the video chip, the console's wiring, the sound processor, the opcodes'
+encodings the data sheet leaves out) and its software list (CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,

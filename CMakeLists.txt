@@ -21,6 +21,8 @@ set(CORE_SOURCES
 	src/astrocade/astrocade.c
 	src/studio2/studio2.c
 	src/vectrex/vectrex.c
+	src/scv/scv.c
+	src/upd1771/upd1771.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
@@ -56,9 +58,10 @@ endif()
 
 # Headless runners for games and test ROMs, the Intellivision's (clscrun), the Odyssey²'s (o2run), the
 # Adventure Vision's (avrun), the Arcadia 2001's (arcrun), the VC 4000's (vcrun), the PV-1000's
-# (pvrun), the Channel F's (chfrun), the Astrocade's (astrorun), the Studio II's (s2run) and the
-# Vectrex's (vxrun), and clscrun built to trace each instruction (for comparing with MAME's debugger),
-# its core compiled apart so the library's has no trace in it
+# (pvrun), the Channel F's (chfrun), the Astrocade's (astrorun), the Studio II's (s2run), the
+# Vectrex's (vxrun) and the Super Cassette Vision's (scvrun), and clscrun built to trace each
+# instruction (for comparing with MAME's debugger), its core compiled apart so the library's has no
+# trace in it
 add_executable(clscrun tests/clscrun.c)
 target_link_libraries(clscrun arq_clsc m)
 add_executable(o2run tests/o2run.c)
@@ -79,6 +82,8 @@ add_executable(s2run tests/s2run.c)
 target_link_libraries(s2run arq_clsc m)
 add_executable(vxrun tests/vxrun.c)
 target_link_libraries(vxrun arq_clsc m)
+add_executable(scvrun tests/scvrun.c)
+target_link_libraries(scvrun arq_clsc m)
 # The CPUs' instructions against their makers' manuals: the COP411L's (National's data sheet), the 2650's
 # (Signetics'), the F8's (Fairchild's), the CDP1802's (RCA's) and the 6809's (Motorola's)
 add_executable(coptest tests/coptest.c)
@@ -91,6 +96,8 @@ add_executable(cdp1802test tests/cdp1802test.c)
 target_include_directories(cdp1802test PRIVATE src)
 add_executable(m6809test tests/m6809test.c)
 target_include_directories(m6809test PRIVATE src)
+add_executable(upd7801test tests/upd7801test.c)
+target_include_directories(upd7801test PRIVATE src)
 add_executable(clsctrace tests/clscrun.c ${CORE_SOURCES})
 target_include_directories(clsctrace PRIVATE src)
 target_compile_definitions(clsctrace PRIVATE INTV_TRACE=intvTrace INTV_GROM_HIGH=0xFF00 CP1610_SWD_LOW)

@@ -11,7 +11,7 @@ set(APP_VERSION 1.0)
 set(APP_BUILD_OPTION ARQ_CLSC_APP)
 set(APP_BUILD_TARGET arq_clsc-app)
 # For the desktop: what it is, and the files it opens.
-set(APP_COMMENT "Mattel Intellivision, Magnavox Odyssey2, Entex Adventure Vision, Emerson Arcadia 2001, Interton VC 4000, Casio PV-1000, Fairchild Channel F, Bally Astrocade, RCA Studio II and GCE Vectrex emulator")
+set(APP_COMMENT "Mattel Intellivision, Magnavox Odyssey2, Entex Adventure Vision, Emerson Arcadia 2001, Interton VC 4000, Casio PV-1000, Fairchild Channel F, Bally Astrocade, RCA Studio II, GCE Vectrex and Epoch Super Cassette Vision emulator")
 set(APP_MIME application/zip)
 # The console's screen: the window is a multiple of it before a game says its own.
 set(APP_WINDOW 176 224)
@@ -20,7 +20,7 @@ set(APP_EXTENSIONS int bin rom chf st2 vec gam zip 7z)
 set(APP_ARCHIVED int bin rom chf st2 vec gam u1 u2 0 1)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case).
-set(APP_SYSTEMS intellivision odyssey2 advision arcadia vc4000 pv1000 channelf astrocade studio2 vectrex)
+set(APP_SYSTEMS intellivision odyssey2 advision arcadia vc4000 pv1000 channelf astrocade studio2 vectrex scv)
 set(APP_SYSTEM_intellivision "Intellivision" intv "mattel intellivision")
 set(APP_SYSTEM_odyssey2 "Odyssey2" o2 videopac "magnavox odyssey2" "philips videopac" "odyssey 2" "videopac+"
 	videopacplus "philips videopac+" g7400)
@@ -32,6 +32,7 @@ set(APP_SYSTEM_pv1000 "PV-1000" pv1000 "casio pv-1000" "pv-1000")
 set(APP_SYSTEM_astrocade "Astrocade" astrocde "bally astrocade" "bally professional arcade")
 set(APP_SYSTEM_studio2 "Studio II" studio2 "rca studio ii" "studio ii")
 set(APP_SYSTEM_vectrex "Vectrex" vectrex "gce vectrex" "milton bradley vectrex")
+set(APP_SYSTEM_scv "Super Cassette Vision" scv scv_pal "epoch super cassette vision" "super cassette vision")
 # The keyboard's default keys, as SDL names them (NONE for none), in libretro's order: B, Y, Select,
 # Start, Up, Down, Left, Right, A, X, L, R, L2, R2, L3, R3. APP_BUTTON_NAMES names them in the menus,
 # - for one the core doesn't use, and APP_BUTTON_ORDER lists them by libretro's numbers.
