@@ -22,6 +22,7 @@ set(CORE_SOURCES
 	src/studio2/studio2.c
 	src/vectrex/vectrex.c
 	src/scv/scv.c
+	src/cv/cv.c
 	src/upd1771/upd1771.c
 )
 
@@ -59,7 +60,7 @@ endif()
 # Headless runners for games and test ROMs, the Intellivision's (clscrun), the Odyssey²'s (o2run), the
 # Adventure Vision's (avrun), the Arcadia 2001's (arcrun), the VC 4000's (vcrun), the PV-1000's
 # (pvrun), the Channel F's (chfrun), the Astrocade's (astrorun), the Studio II's (s2run), the
-# Vectrex's (vxrun) and the Super Cassette Vision's (scvrun), and clscrun built to trace each
+# Vectrex's (vxrun), the Super Cassette Vision's (scvrun) and the Cassette Vision's (cvrun), and clscrun built to trace each
 # instruction (for comparing with MAME's debugger), its core compiled apart so the library's has no
 # trace in it
 add_executable(clscrun tests/clscrun.c)
@@ -84,6 +85,8 @@ add_executable(vxrun tests/vxrun.c)
 target_link_libraries(vxrun arq_clsc m)
 add_executable(scvrun tests/scvrun.c)
 target_link_libraries(scvrun arq_clsc m)
+add_executable(cvrun tests/cvrun.c)
+target_link_libraries(cvrun arq_clsc m)
 # The CPUs' instructions against their makers' manuals: the COP411L's (National's data sheet), the 2650's
 # (Signetics'), the F8's (Fairchild's), the CDP1802's (RCA's) and the 6809's (Motorola's)
 add_executable(coptest tests/coptest.c)

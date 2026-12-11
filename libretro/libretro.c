@@ -14,6 +14,7 @@
 #include "studio2/studio2.h"
 #include "vectrex/vectrex.h"
 #include "scv/scv.h"
+#include "cv/cv.h"
 
 #include <file/archive_file.h>
 #include <file/file_path.h>
@@ -78,15 +79,17 @@ static struct Vx vx;
 static uint16_t vxGrey[256];
 static struct Scv scv;
 static uint16_t scvColors[SCV_COLORS];
+static struct Cv cv;
+static uint16_t cvColors[CV_COLORS];
 // The console the game is for
-static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF, MACHINE_ASTRO, MACHINE_S2, MACHINE_VX, MACHINE_SCV } machine;
+static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF, MACHINE_ASTRO, MACHINE_S2, MACHINE_VX, MACHINE_SCV, MACHINE_CV } machine;
 static bool loaded;
 static uint16_t colors[16];
 // The 16 colours' low and high bytes, for looking 16 pixels up at once
 static uint8_t colorLow[16], colorHigh[16];
 #define MOST(a, b) ((a) > (b) ? (a) : (b))
 static uint16_t video[MOST(MOST(MOST(MOST(INTV_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT),
-	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_HEIGHT), MOST(VX_WIDTH * VX_HEIGHT, SCV_WIDTH * SCV_HEIGHT))))];
+	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_HEIGHT), MOST(VX_WIDTH * VX_HEIGHT, MOST(SCV_WIDTH * SCV_HEIGHT, CV_WIDTH * CV_HEIGHT)))))];
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
 // controller 1 plays the Odyssey²'s other joystick
@@ -230,7 +233,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	// RetroArch unpacks archives itself, so achievements identify the game inside; a frontend that
 	// hands over a whole archive still has it opened here
 	info->library_name = "arqCLSC";
-	info->valid_extensions = "int|bin|rom|chf|st2|vec|gam|u1|u2|0|1";
+	info->valid_extensions = "int|bin|rom|chf|st2|vec|gam|u1|u2|0|1|s01";
 	info->need_fullpath = false;
 	info->block_extract = false;
 }
@@ -286,6 +289,13 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 		info->geometry = (struct retro_game_geometry) { SCV_WIDTH, SCV_HEIGHT, SCV_WIDTH, SCV_HEIGHT, (float) SCV_ASPECT };
 		info->timing.fps = scvFps(scv.pal);
 		info->timing.sample_rate = scvSoundHz(scv.pal);
+		return;
+	}
+	if (machine == MACHINE_CV) {
+		// A dot is 2.5 periods of the colour crystal, drawn as 4 columns; 239 lines of the field
+		info->geometry = (struct retro_game_geometry) { CV_WIDTH, CV_HEIGHT, CV_WIDTH, CV_HEIGHT, (float) CV_ASPECT };
+		info->timing.fps = CV_FPS;
+		info->timing.sample_rate = CV_SOUND_HZ;
 		return;
 	}
 	if (machine == MACHINE_VX) {
@@ -345,6 +355,8 @@ void retro_reset(void) {
 		vxReset(&vx);
 	} else if (loaded && machine == MACHINE_SCV) {
 		scvReset(&scv);
+	} else if (loaded && machine == MACHINE_CV) {
+		cvReset(&cv);
 	} else if (loaded && machine == MACHINE_O2) {
 		o2Reset(&o2);
 	} else if (loaded) {
@@ -479,6 +491,39 @@ static void giveDescriptors(void) {
 				RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
+		}
+		for (size_t i = 0; i < sizeof(consoleButtons) / sizeof(*consoleButtons); i++) {
+			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, consoleButtons[i].id, consoleButtons[i].name };
+		}
+		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		return;
+	}
+	if (machine == MACHINE_CV) {
+		// Each side of the console: its lever, two push buttons and two knobs; on controller 1 also start,
+		// select, option and the slide switch
+		static const char* const names[2][6] = {
+			{ "Left Lever Left", "Left Lever Right", "Push 1", "Push 2", "Upper Left Knob", "Lower Left Knob" },
+			{ "Right Lever Left", "Right Lever Right", "Push 3", "Push 4", "Upper Right Knob", "Lower Right Knob" },
+		};
+		static const unsigned ids[4] = { RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT, RETRO_DEVICE_ID_JOYPAD_B,
+			RETRO_DEVICE_ID_JOYPAD_A };
+		static const struct {
+			unsigned id;
+			const char* name;
+		} consoleButtons[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_START, "Start" }, { RETRO_DEVICE_ID_JOYPAD_SELECT, "Select" },
+			{ RETRO_DEVICE_ID_JOYPAD_X, "Option" }, { RETRO_DEVICE_ID_JOYPAD_L, "Slide Switch Left" },
+			{ RETRO_DEVICE_ID_JOYPAD_R, "Slide Switch Right" },
+		};
+		for (unsigned port = 0; port < 2; port++) {
+			for (unsigned i = 0; i < 4; i++) {
+				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, ids[i], names[port][i] };
+			}
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_X, names[port][4] };
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+				RETRO_DEVICE_ID_ANALOG_X, names[port][5] };
 		}
 		for (size_t i = 0; i < sizeof(consoleButtons) / sizeof(*consoleButtons); i++) {
 			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, consoleButtons[i].id, consoleButtons[i].name };
@@ -1393,6 +1438,61 @@ static void runChf(void) {
 	video_cb(video, CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH * sizeof(uint16_t));
 }
 
+// The Cassette Vision: controller 1 is the console's left side (its lever on the pad, Push 1 on B and Push
+// 2 on A, the left stick turning the upper left knob and the right stick the lower left), controller 2
+// its right side (the other lever, Push 3 and 4, the upper and lower right knobs); controller 1's Start,
+// Select and X are start, select and option, and L and R move the slide switch a step. The knobs and the
+// slide stay where they're left, in the states (as the frontend's inputs aren't).
+static bool cvSlideHeld[2];
+static void runCv(void) {
+	static const uint16_t lever[2][2] = { { CV_LEVER1_LEFT, CV_LEVER1_RIGHT }, { CV_LEVER2_LEFT, CV_LEVER2_RIGHT } };
+	static const uint16_t push[2][2] = { { CV_PUSH1, CV_PUSH2 }, { CV_PUSH3, CV_PUSH4 } };
+	static const unsigned knob[2][2] = { { CV_KNOB_UL, CV_KNOB_LL }, { CV_KNOB_UR, CV_KNOB_LR } };
+	uint16_t held = 0;
+	for (unsigned port = 0; port < 2; port++) {
+		held |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT) ? lever[port][0] : 0;
+		held |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT) ? lever[port][1] : 0;
+		held |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B) ? push[port][0] : 0;
+		held |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A) ? push[port][1] : 0;
+		// A lever is left, off or right: both ways held is off
+		if ((held & lever[port][0]) && (held & lever[port][1])) held &= (uint16_t) ~(lever[port][0] | lever[port][1]);
+		for (unsigned k = 0; k < 2; k++) {
+			int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, k ? RETRO_DEVICE_INDEX_ANALOG_RIGHT : RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_X);
+			if (x < -0x1000 || x > 0x1000) {
+				int const turned = cv.knobs[knob[port][k]] + x / 0x1000;
+				cv.knobs[knob[port][k]] = (uint8_t) (turned < 0 ? 0 : turned > 0xFF ? 0xFF : turned);
+			}
+		}
+	}
+	held |= input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START) ? CV_START : 0;
+	held |= input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT) ? CV_SELECT : 0;
+	held |= input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X) ? CV_OPTION : 0;
+	cv.buttons = held;
+	for (unsigned i = 0; i < 2; i++) {
+		bool const now = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, i ? RETRO_DEVICE_ID_JOYPAD_R : RETRO_DEVICE_ID_JOYPAD_L) != 0;
+		if (now && !cvSlideHeld[i]) {
+			cv.slide = (uint8_t) (i ? (cv.slide < 5 ? cv.slide + 1 : 5) : (cv.slide > 1 ? cv.slide - 1 : 1));
+		}
+		cvSlideHeld[i] = now;
+	}
+	cvRunFrame(&cv);
+	if (cv.soundFrames) {
+		audio_batch_cb(cv.samples, (size_t) cv.soundFrames);
+	}
+	int enabled = RETRO_AV_ENABLE_VIDEO;
+	bool dupe = false;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && !(enabled & RETRO_AV_ENABLE_VIDEO) &&
+		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
+		video_cb(NULL, CV_WIDTH, CV_HEIGHT, CV_WIDTH * sizeof(uint16_t));
+		return;
+	}
+	for (unsigned i = 0; i < CV_WIDTH * CV_HEIGHT; i++) {
+		video[i] = cvColors[cv.picture[i] % CV_COLORS];
+	}
+	video_cb(video, CV_WIDTH, CV_HEIGHT, CV_WIDTH * sizeof(uint16_t));
+}
+
 // The Super Cassette Vision: each controller's lever (the pad or the left stick) and two buttons; on
 // controller 1 also the console's keypad (Start EN, Select CL, Y, X, L and R the keys 1 to 4) and its
 // Pause button (L2), and on the keyboard the keypad: the digits or the number pad, Enter for EN and
@@ -1731,6 +1831,10 @@ void retro_run(void) {
 		runVx();
 		return;
 	}
+	if (machine == MACHINE_CV) {
+		runCv();
+		return;
+	}
 	if (machine == MACHINE_SCV) {
 		runScv();
 		return;
@@ -1848,6 +1952,30 @@ static int byName(const void* a, const void* b) {
 	return strcmp(*(const char* const*) a, *(const char* const*) b);
 }
 
+// A Cassette Vision set as MAME's list has it: an archive of just the program (3840 bytes) and the
+// patterns (1232), joined in that order. NULL for any other archive.
+static uint8_t* cvJoin(const char* archive, size_t* size) {
+	struct string_list* const files = file_archive_get_file_list(archive, NULL);
+	uint8_t* joined = NULL;
+	if (files && files->size == 2) {
+		size_t sizes[2] = { 0, 0 };
+		uint8_t* parts[2];
+		for (unsigned i = 0; i < 2; i++) {
+			parts[i] = archiveRead(archive, files->elems[i].data, &sizes[i]);
+		}
+		int const program = sizes[0] == CV_PROGRAM_BYTES ? 0 : sizes[1] == CV_PROGRAM_BYTES ? 1 : -1;
+		if (parts[0] && parts[1] && program >= 0 && sizes[!program] == CV_PATTERN_BYTES && (joined = malloc(CV_SET_BYTES))) {
+			memcpy(joined, parts[program], CV_PROGRAM_BYTES);
+			memcpy(joined + CV_PROGRAM_BYTES, parts[!program], CV_PATTERN_BYTES);
+			*size = CV_SET_BYTES;
+		}
+		free(parts[0]);
+		free(parts[1]);
+	}
+	string_list_free(files);
+	return joined;
+}
+
 // An archive holding only such parts, as one image: the parts joined in their names' order, as the
 // Studio II's and the Super Cassette Vision's machines take them. NULL for any other archive.
 static uint8_t* joinParts(const char* archive, size_t* size) {
@@ -1894,7 +2022,10 @@ static bool unpack(const struct retro_game_info* game, const uint8_t** data, siz
 	if (game->path && path_is_compressed_file(game->path)) {
 		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom|chf|st2|vec|gam");
 		if (!games || !games->size) {
-			unpacked = joinParts(game->path, size);
+			unpacked = cvJoin(game->path, size);
+			if (!unpacked) {
+				unpacked = joinParts(game->path, size);
+			}
 		} else {
 			size_t pick = 0;
 			for (size_t i = games->size; i-- > 0;) {
@@ -1916,6 +2047,14 @@ static bool unpack(const struct retro_game_info* game, const uint8_t** data, siz
 		char archive[4096];
 		if (hash && (size_t) (hash - game->path) < sizeof(archive)) {
 			snprintf(archive, sizeof(archive), "%.*s", (int) (hash - game->path), game->path);
+		}
+		// One of a Cassette Vision set's two files: both, joined
+		uint8_t* const pair = hash && (size_t) (hash - game->path) < sizeof(archive) && path_is_compressed_file(archive)
+			? cvJoin(archive, size) : NULL;
+		if (pair) {
+			unpacked = pair;
+			*data = unpacked;
+			return true;
 		}
 		if (hash && (size_t) (hash - game->path) < sizeof(archive) && path_is_compressed_file(archive) && isPart(hash + 1)) {
 			// A chip's dump of a cartridge split over several: all of them, joined
@@ -2237,6 +2376,27 @@ static uint8_t* chfBios(bool pal) {
 	return both;
 }
 
+// Whether a game's path names the Cassette Vision (MAME's list's name for it, or the console's, but not the
+// Super Cassette Vision)
+static bool cvPath(const char* path) {
+	char lower[4096];
+	size_t n = 0;
+	for (; path && path[n] && n < sizeof(lower) - 1; n++) {
+		lower[n] = (char) tolower((unsigned char) path[n]);
+	}
+	lower[n] = 0;
+	if (strstr(lower, "cassvisn")) {
+		return true;
+	}
+	for (const char* at = lower; (at = strstr(at, "cassette")) != NULL; at++) {
+		bool const super = (at - lower >= 6 && !strncmp(at - 6, "super ", 6)) || (at - lower >= 5 && !strncmp(at - 5, "super", 5));
+		if (!super && (!strncmp(at, "cassette vision", 15) || !strncmp(at, "cassettevision", 14))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Whether a game's path names the Super Cassette Vision: a folder or name that says so, or a folder
 // named scv (or scv_pal) as MAME's list and frontends name it
 static bool scvPath(const char* path) {
@@ -2459,6 +2619,38 @@ bool retro_load_game(const struct retro_game_info* game) {
 			return false;
 		}
 		s2Power(&s2);
+		loaded = true;
+		readOptions();
+		giveDescriptors();
+		showOptions();
+		bool achievements = true;
+		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
+		return true;
+	}
+	// The Cassette Vision's, by MAME's list or by a path that names it (the program and then the
+	// patterns: a set's two files joined, or MAME's archive of them)
+	if (ok && (cvKnows(data, size) || (cvIsSet(size) && cvPath(game->path)))) {
+		machine = MACHINE_CV;
+		ok = cvLoad(&cv, data, size);
+		free(unpacked);
+		unpacked = NULL;
+		free(unpackedCfg);
+		unpackedCfg = NULL;
+		if (!ok) {
+			machine = MACHINE_INTV;
+			return false;
+		}
+		for (unsigned i = 0; i < CV_COLORS; i++) {
+			uint32_t const c = cvPalette[i];
+			cvColors[i] = (uint16_t) ((c >> 19 & 0x1F) << 11 | (c >> 10 & 0x3F) << 5 | (c >> 3 & 0x1F));
+		}
+		cvPower(&cv);
+		cvSlideHeld[0] = cvSlideHeld[1] = false;
+		// Where achievements find the RAM: the chip's 128 words, from 0
+		static struct retro_memory_descriptor cvRegion;
+		cvRegion = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, cv.m.ram, 0, 0, 0, 0, sizeof(cv.m.ram), NULL };
+		struct retro_memory_map map = { &cvRegion, 1 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -2730,7 +2922,8 @@ size_t retro_serialize_size(void) {
 	return !loaded ? 0 : machine == MACHINE_AV ? avStateSize(&av) : machine == MACHINE_ARC ? arcStateSize(&arc)
 		: machine == MACHINE_VC ? vcStateSize(&vc) : machine == MACHINE_PV ? pvStateSize()
 		: machine == MACHINE_CHF ? chfStateSize() : machine == MACHINE_ASTRO ? astroStateSize(&astro) + sizeof(astroKnob)
-		: machine == MACHINE_S2 ? s2StateSize() : machine == MACHINE_VX ? vxStateSize() : machine == MACHINE_SCV ? scvStateSize() : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
+		: machine == MACHINE_S2 ? s2StateSize() : machine == MACHINE_VX ? vxStateSize() : machine == MACHINE_SCV ? scvStateSize()
+		: machine == MACHINE_CV ? cvStateSize() + CV_KNOBS + 1 : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
 }
 
 bool retro_serialize(void* data, size_t size) {
@@ -2756,6 +2949,10 @@ bool retro_serialize(void* data, size_t size) {
 		vxSaveState(&vx, data);
 	} else if (machine == MACHINE_SCV) {
 		scvSaveState(&scv, data);
+	} else if (machine == MACHINE_CV) {
+		cvSaveState(&cv, data);
+		memcpy((uint8_t*) data + cvStateSize(), cv.knobs, CV_KNOBS);
+		((uint8_t*) data)[cvStateSize() + CV_KNOBS] = cv.slide;
 	} else if (machine == MACHINE_O2) {
 		o2SaveState(&o2, data);
 	} else {
@@ -2812,6 +3009,16 @@ bool retro_unserialize(const void* data, size_t size) {
 	}
 	if (machine == MACHINE_SCV) {
 		return scvLoadState(&scv, data, size);
+	}
+	if (machine == MACHINE_CV) {
+		uint8_t const* const in = data;
+		if (size < cvStateSize() + CV_KNOBS + 1 || !cvLoadState(&cv, in, cvStateSize())) {
+			return false;
+		}
+		memcpy(cv.knobs, in + cvStateSize(), CV_KNOBS);
+		uint8_t const slide = in[cvStateSize() + CV_KNOBS];
+		cv.slide = slide >= 1 && slide <= 5 ? slide : 3;
+		return true;
 	}
 	if (machine == MACHINE_O2) {
 		if (!o2LoadState(&o2, data, size)) {
@@ -2876,6 +3083,10 @@ void* retro_get_memory_data(unsigned id) {
 		if (id == RETRO_MEMORY_SAVE_RAM) return scvBattery(&scv) ? scv.m.cartRam : NULL;
 		return id == RETRO_MEMORY_SYSTEM_RAM ? scv.m.cpu.ram : id == RETRO_MEMORY_VIDEO_RAM ? scv.m.vram : NULL;
 	}
+	if (machine == MACHINE_CV) {
+		// The chip's RAM, 32 words of 4 (a byte each, 7 bits used)
+		return id == RETRO_MEMORY_SYSTEM_RAM ? cv.m.ram : NULL;
+	}
 	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? o2Memory : NULL;
 	}
@@ -2917,6 +3128,9 @@ size_t retro_get_memory_size(unsigned id) {
 	if (machine == MACHINE_SCV) {
 		if (id == RETRO_MEMORY_SAVE_RAM) return scvBattery(&scv) ? sizeof(scv.m.cartRam) : 0;
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(scv.m.cpu.ram) : id == RETRO_MEMORY_VIDEO_RAM ? sizeof(scv.m.vram) : 0;
+	}
+	if (machine == MACHINE_CV) {
+		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(cv.m.ram) : 0;
 	}
 	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(o2Memory) : 0;
