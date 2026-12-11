@@ -372,8 +372,10 @@ bool s2LoadState(struct S2* o, const uint8_t* in, size_t size) {
 //     an execute cycle at horizontal sync, but not which; here it is the next one, so that line's DMA-OUT
 //     comes a cycle sooner. The data sheet ties the DMA requests to the state at sync time and has the
 //     check restore sync "in case it is later lost"; a skip at the line's end would leave a program that
-//     fell out of step a byte short in every line of the window. MAME doesn't check: its lines are
-//     always 14 cycles.
+//     fell out of step a byte short in every line of the window. RCA's patent for the design (US
+//     4,270,125) agrees: its line counter reloads one short when the check fails, which takes the count
+//     out between sync and the DMA request. MAME (until recently) and Emma 02 don't check: their lines
+//     are always 14 cycles.
 //  8. DMA-OUT is asserted through counts 2-9 of each line of the window (the data sheet's "third machine
 //     cycle ... for 8 cycles"), so a burst held up by an instruction still running is a byte short and a
 //     byte to the right: the data sheet's jitter. MAME runs DMA-OUT from a timer started at reset (2
@@ -385,10 +387,14 @@ bool s2LoadState(struct S2* o, const uint8_t* in, size_t size) {
 //     Fig. 4's layout is used, and with it an interrupt cycle at count 1 of line 78 is the text's 29
 //     cycles before the first burst. An interrupt taken late (a 3-cycle instruction running at line 78's
 //     sync, as some homebrew sets have in their main loops) brings the first burst before the BIOS sets
-//     R0, as the data sheet warns.
+//     R0, as the data sheet warns: the BIOS's routine has no cycle to spare. Whichever count the check
+//     drops gives that frame, as lines 78 and 79 carry no DMA. No report of those sets on a real console
+//     says whether they flash; Emma 02 takes the interrupt at a fixed count, so they don't there.
 // 11. The text names SC0 and SC1 the other way round from the 1802 and Fig. 2 (it would have the 1861
 //     look for a DMA cycle at sync and an execute cycle in the burst); Fig. 2 and the 1802's codes are
-//     used. Its "6 cycles following the DMAO assertion" is taken to be the 8 it loads bytes in.
+//     used, as the earlier sheet in RCA's 1978 VIP manual has them (CONTROL A to SC0 and B to SC1, an
+//     execute cycle at sync). Its "6 cycles following the DMAO assertion" is taken to be the 8 it loads
+//     bytes in.
 // 12. CLEAR resets the 1861 as well as the 1802: here that restarts its count at line 0 with the display
 //     off; MAME turns the display off and re-arms its timers against a screen that keeps running.
 // 13. RAM is clear at power (static RAM would hold anything), as in MAME.

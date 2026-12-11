@@ -478,7 +478,8 @@ says which files the table knows.
 - Studio II: the beeper's tone is MAME's 300 Hz (no schematic or measurement was found). The 1861's
   timing follows RCA's data sheet to the cycle, so a game that holds off its interrupt by a long
   instruction at the wrong moment gets the frame the data sheet warns of; three homebrew games of 2000
-  show an all-white frame now and then for it, which real consoles haven't been checked against. The
+  show an all-white frame now and then for it. RCA's documents give that frame; no report from a real
+  console says whether those games flash on one. The
   colour MPT-02 and the other clones aren't there.
 - Vectrex: the 3D Imager isn't there (its four games draw nothing), nor the light pen (its games stop at
   their menus or show nothing), nor the coloured overlays the games came with: the picture is white on
