@@ -86,7 +86,7 @@ static uint16_t colors[16];
 static uint8_t colorLow[16], colorHigh[16];
 #define MOST(a, b) ((a) > (b) ? (a) : (b))
 static uint16_t video[MOST(MOST(MOST(MOST(INTV_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT),
-	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_HEIGHT), MOST(VX_WIDTH * VX_HEIGHT, SCV_WIDTH * SCV_HEIGHT))))];
+	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_MPT_HEIGHT), MOST(VX_WIDTH * VX_HEIGHT, SCV_WIDTH * SCV_HEIGHT))))];
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
 // controller 1 plays the Odyssey²'s other joystick
@@ -122,6 +122,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"game whose name says Europe and not USA, else the Channel F. NTSC: 1.79 MHz, 60 frames a second. "
 		"PAL: 2 MHz, 50 a second, games a little faster and their beeps lower. Applies on Restart.",
 		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
+	{ "arq_clsc_s2_console", "Console", NULL,
+		"Studio II: RCA's console, black and white, 60 frames a second. MPT-02: the Victory MPT-02 and the "
+		"same console sold by Mustang, Sheen, Conic, Academy and Hanimex, in colour on a PAL set, 50 a "
+		"second; it needs MAME's mpt02.zip (or a clone's) in the system folder. Applies on Restart.",
+		NULL, "system", { { "Studio II", NULL }, { "MPT-02", "MPT-02 (Colour)" }, { NULL, NULL } }, "Studio II" },
 	{ "arq_clsc_scv_region", "Region", NULL,
 		"Auto: the European console (Yeno's) for a game whose name says Europe or France and not Japan, else "
 		"the Japanese one. NTSC: the Japanese console, 60 frames a second. PAL: the European one, 50 a "
@@ -169,6 +174,7 @@ static bool showOptions(void) {
 		if (loaded && ((intvOnes && machine != MACHINE_INTV) || (!strncmp(d->key, "arq_clsc_o2_", 12) && machine != MACHINE_O2) ||
 			(!strncmp(d->key, "arq_clsc_arc_", 13) && machine != MACHINE_ARC) ||
 			(!strncmp(d->key, "arq_clsc_chf_", 13) && machine != MACHINE_CHF) ||
+			(!strncmp(d->key, "arq_clsc_s2_", 12) && (machine != MACHINE_S2 || s2.model == S2_VISICOM)) ||
 			(!strncmp(d->key, "arq_clsc_scv_", 13) && machine != MACHINE_SCV))) {
 			show = false;
 		}
@@ -296,10 +302,13 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 		return;
 	}
 	if (machine == MACHINE_S2) {
-		// A dot is a clock of the 1.76 MHz the 1861 counts, about 3.5 times as wide as a line is high
-		info->geometry = (struct retro_game_geometry) { S2_WIDTH, S2_HEIGHT, S2_WIDTH, S2_HEIGHT, (float) S2_ASPECT };
-		info->timing.fps = s2Fps();
-		info->timing.sample_rate = s2SoundHz();
+		// A dot is a clock of the 1802's, about 3.5 times as wide as a line is high on the Studio II, 3.4 on
+		// the Visicom, 4.2 on the MPT-02's PAL set (see studio2.h)
+		unsigned const height = (unsigned) s2Height(&s2);
+		double const aspect = s2.model == S2_MPT02 ? S2_MPT_ASPECT : s2.model == S2_VISICOM ? S2_VISICOM_ASPECT : S2_ASPECT;
+		info->geometry = (struct retro_game_geometry) { S2_WIDTH, height, S2_WIDTH, height, (float) aspect };
+		info->timing.fps = s2Fps(&s2);
+		info->timing.sample_rate = s2SoundHz(&s2);
 		return;
 	}
 	if (machine == MACHINE_ASTRO) {
@@ -1497,9 +1506,13 @@ static void runVx(void) {
 	video_cb(video, VX_WIDTH, VX_HEIGHT, VX_WIDTH * sizeof(uint16_t));
 }
 
-// The Studio II: controller 1 is keypad A and controller 2 keypad B. The pad (or the left stick) presses
-// the key in its direction, 2, 8, 4 or 6, or the corner key between two, 1, 3, 7 or 9; the buttons press
-// 0, 5 and the corner keys. The number pad is keypad A's keys and the row of digits keypad B's.
+// The Studio II's colours (and its clones'), as the frontend's
+static uint16_t s2Colors565[S2_COLORS];
+
+// The Studio II (and the MPT-02 and the Visicom): controller 1 is keypad A and controller 2 keypad B. The
+// pad (or the left stick) presses the key in its direction, 2, 8, 4 or 6, or the corner key between two,
+// 1, 3, 7 or 9; the buttons press 0, 5 and the corner keys. The number pad is keypad A's keys and the row
+// of digits keypad B's.
 static void runS2(void) {
 	static const struct {
 		unsigned id;
@@ -1543,13 +1556,14 @@ static void runS2(void) {
 	bool dupe = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && !(enabled & RETRO_AV_ENABLE_VIDEO) &&
 		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
-		video_cb(NULL, S2_WIDTH, S2_HEIGHT, S2_WIDTH * sizeof(uint16_t));
+		video_cb(NULL, S2_WIDTH, (unsigned) s2Height(&s2), S2_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	for (unsigned i = 0; i < S2_WIDTH * S2_HEIGHT; i++) {
-		video[i] = s2.picture[i] ? 0xFFFF : 0x0000;
+	unsigned const height = (unsigned) s2Height(&s2);
+	for (unsigned i = 0; i < S2_WIDTH * height; i++) {
+		video[i] = s2Colors565[s2.picture[i] & (S2_COLORS - 1)];
 	}
-	video_cb(video, S2_WIDTH, S2_HEIGHT, S2_WIDTH * sizeof(uint16_t));
+	video_cb(video, S2_WIDTH, height, S2_WIDTH * sizeof(uint16_t));
 }
 
 // The Astrocade's knobs as L and R have turned them, kept in its states (as the frontend's inputs aren't)
@@ -2297,6 +2311,50 @@ static uint8_t* s2Bios(void) {
 	return all;
 }
 
+// The MPT-02's ROMs: 86676, 86677b and 87201 in order (3K), loose or in MAME's mpt02.zip or the zip of
+// any of its clones with the built-in games (the same three ROMs); else 86676 alone (1K) from Hanimex's
+// mpt02h.zip, which has none. *size is how much was found.
+static uint8_t* mptBios(size_t* size) {
+	static const char* const zips[] = { "mpt02.zip", "mtc9016.zip", "shmc1200.zip", "cm1200.zip", "apollo80.zip" };
+	static const char* const names[3] = { "86676.ic13", "86677b.ic14", "87201.ic12" };
+	uint8_t* const all = malloc(0xC00);
+	for (size_t z = 0; all && z < sizeof(zips) / sizeof(*zips); z++) {
+		unsigned found = 0;
+		for (; found < 3; found++) {
+			uint8_t* const rom = biosIn(zips[z], names[found], names[found], names[found], 0x400);
+			if (!rom) {
+				break;
+			}
+			memcpy(all + found * 0x400, rom, 0x400);
+			free(rom);
+		}
+		if (found == 3) {
+			*size = 0xC00;
+			return all;
+		}
+	}
+	uint8_t* const first = all ? biosIn("mpt02h.zip", names[0], names[0], names[0], 0x400) : NULL;
+	if (first) {
+		memcpy(all, first, 0x400);
+		free(first);
+		*size = 0x400;
+		return all;
+	}
+	free(all);
+	return NULL;
+}
+
+// Whether a game's path names the Visicom (MAME's list's name for it)
+static bool visicomPath(const char* path) {
+	char lower[4096];
+	size_t n = 0;
+	for (; path && path[n] && n < sizeof(lower) - 1; n++) {
+		lower[n] = (char) tolower((unsigned char) path[n]);
+	}
+	lower[n] = 0;
+	return strstr(lower, "visicom") != NULL;
+}
+
 // Whether a game's path names the Astrocade (MAME's list's name for it, the console's, its maker's)
 static bool astroPath(const char* path) {
 	char lower[4096];
@@ -2440,30 +2498,47 @@ bool retro_load_game(const struct retro_game_info* game) {
 		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
 		return true;
 	}
-	// The Studio II's, by MAME's list, an .ST2 file's header, or a path that names it
-	if (ok && (s2Knows(data, size) || (size >= 4 && !memcmp(data, "RCA2", 4)) || (size <= 0x800 && s2Path(game->path)))) {
+	// The Visicom's, by MAME's list or a path that names it; the Studio II's, by MAME's list, an .ST2 file's
+	// header, or a path that names it, on the Studio II or the MPT-02 as the option says
+	bool const visicom = ok && (s2KnowsVisicom(data, size) || (size <= 0x800 && visicomPath(game->path)));
+	if (visicom || (ok && (s2Knows(data, size) || (size >= 4 && !memcmp(data, "RCA2", 4)) || (size <= 0x800 && s2Path(game->path))))) {
 		machine = MACHINE_S2;
-		uint8_t* const biosRom = s2Bios();
-		ok = biosRom && s2Load(&s2, biosRom, data, size);
+		unsigned const model = visicom ? S2_VISICOM : optionIs(environ_cb, "arq_clsc_s2_console", "MPT-02") ? S2_MPT02 : S2_STUDIO2;
+		size_t biosSize = 0x800;
+		uint8_t* const biosRom = model == S2_MPT02 ? mptBios(&biosSize)
+			: model == S2_VISICOM ? biosIn("visicom.zip", "visicom.q003", "visicom.q003", "visicom.q003", 0x800) : s2Bios();
+		ok = biosRom && s2Load(&s2, model, biosRom, biosSize, data, size);
 		free(biosRom);
 		free(unpacked);
 		unpacked = NULL;
 		free(unpackedCfg);
 		unpackedCfg = NULL;
 		if (!ok) {
-			struct retro_message message = { biosRom ? "arqCLSC: this Studio II game couldn't be loaded (2K at most, or an .ST2 file)"
-				: "arqCLSC: the Studio II needs its BIOS in the system folder: MAME's studio2.zip, or its four ROMs "
-				"(84932.ic11, 84933.ic12, 85456.ic13, 85457.ic14) loose", 480 };
+			static const char* const missing[3] = {
+				"arqCLSC: the Studio II needs its BIOS in the system folder: MAME's studio2.zip, or its four ROMs "
+				"(84932.ic11, 84933.ic12, 85456.ic13, 85457.ic14) loose",
+				"arqCLSC: the MPT-02 needs its ROMs in the system folder: MAME's mpt02.zip (or mtc9016.zip, "
+				"shmc1200.zip, cm1200.zip, apollo80.zip, or mpt02h.zip without the built-in games), or 86676.ic13, "
+				"86677b.ic14 and 87201.ic12 loose",
+				"arqCLSC: the Visicom needs its BIOS in the system folder: MAME's visicom.zip, or visicom.q003 loose",
+			};
+			struct retro_message message = { biosRom ? model == S2_VISICOM ? "arqCLSC: this Visicom game couldn't be loaded (2K at most)"
+				: "arqCLSC: this Studio II game couldn't be loaded (2K at most, or an .ST2 file)" : missing[model], 480 };
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 			machine = MACHINE_INTV;
 			return false;
 		}
 		s2Power(&s2);
+		for (unsigned i = 0; i < S2_COLORS; i++) {
+			uint32_t const c = s2Colors(&s2)[i];
+			s2Colors565[i] = (uint16_t) ((c >> 19 & 0x1F) << 11 | (c >> 10 & 0x3F) << 5 | (c >> 3 & 0x1F));
+		}
 		loaded = true;
 		readOptions();
 		giveDescriptors();
 		showOptions();
-		bool achievements = true;
+		// RetroAchievements has the Studio II (whose games the MPT-02 runs), not the Visicom
+		bool achievements = model != S2_VISICOM;
 		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
 		return true;
 	}
@@ -2722,7 +2797,7 @@ void retro_unload_game(void) {
 
 unsigned retro_get_region(void) {
 	bool const pal = machine == MACHINE_O2 ? o2.pal : machine == MACHINE_ARC ? arc.pal : machine == MACHINE_VC ? true
-		: machine == MACHINE_CHF ? chf.pal : machine == MACHINE_INTV && intv.pal;
+		: machine == MACHINE_CHF ? chf.pal : machine == MACHINE_S2 ? s2.model == S2_MPT02 : machine == MACHINE_INTV && intv.pal;
 	return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
@@ -2863,7 +2938,7 @@ void* retro_get_memory_data(unsigned id) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? astro.m.ram : NULL;
 	}
 	if (machine == MACHINE_S2) {
-		// The 512 bytes of RAM at 0800 (the picture's bit map among them)
+		// The 512 bytes of RAM at 0800 (the picture's bit map among them), or the Visicom's 256 at 1000
 		return id == RETRO_MEMORY_SYSTEM_RAM ? s2.m.ram : NULL;
 	}
 	if (machine == MACHINE_VX) {
@@ -2909,7 +2984,7 @@ size_t retro_get_memory_size(unsigned id) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(astro.m.ram) : 0;
 	}
 	if (machine == MACHINE_S2) {
-		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(s2.m.ram) : 0;
+		return id == RETRO_MEMORY_SYSTEM_RAM ? s2.model == S2_VISICOM ? 0x100 : sizeof(s2.m.ram) : 0;
 	}
 	if (machine == MACHINE_VX) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(vx.m.ram) : 0;

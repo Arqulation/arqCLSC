@@ -4,8 +4,9 @@ A libretro core, with its own standalone app, for classic consoles of the late 1
 1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, the Magnavox Odyssey² (Philips
 Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, the Emerson Arcadia
 2001 and the Interton VC 4000 (with their clones), the Casio PV-1000, the Fairchild Channel F (with
-its European versions), the Bally Astrocade, the RCA Studio II, the GCE Vectrex and the Epoch Super
-Cassette Vision (with its European version); more consoles of its time are to follow, one at a time.
+its European versions), the Bally Astrocade, the RCA Studio II (with its colour clones, the Victory
+MPT-02 and the Toshiba Visicom), the GCE Vectrex and the Epoch Super Cassette Vision (with its European
+version); more consoles of its time are to follow, one at a time.
 
 ## Legal
 
@@ -13,9 +14,10 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   dumped from your own cartridges or bought legally. arqCLSC doesn't support or promote piracy.
 - **Nothing is shared in netplay.** Each player needs their own copy of the game and of the BIOS.
 - **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment,
-  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio, Fairchild, Bally, RCA, GCE, Milton Bradley,
-  Epoch or Yeno. Intellivision, Odyssey², Videopac, Adventure Vision, Arcadia, VC 4000, PV-1000, Channel
-  F, Astrocade, Studio II, Vectrex and Super Cassette Vision are trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
+  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio, Fairchild, Bally, RCA, Soundic, Toshiba,
+  GCE, Milton Bradley, Epoch or Yeno. Intellivision, Odyssey², Videopac, Adventure Vision, Arcadia, VC
+  4000, PV-1000, Channel F, Astrocade, Studio II, Victory, Visicom, Vectrex and Super Cassette Vision are
+  trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
   copyright.
 
 ## What it runs
@@ -160,6 +162,18 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     128 dot bit map on the screen by DMA, with its interrupt, its flag lines and its line timing as RCA's
     data sheet draws them; the beeper; the two ten-key keypads.
   - Cartridges of 512 bytes to 2K (at 0400, and at 0C00 for the larger ones), and `.st2` files.
+  - The Victory MPT-02 (the same console as the Mustang 9016, the Sheen M1200, the Conic M-1200, the
+    Academy Apollo 80 and Hanimex's MPT-02), chosen by the Console option, runs the same games in colour
+    at 50 frames a second; its ROMs go in the system folder: MAME's `mpt02.zip` (or `mtc9016.zip`,
+    `shmc1200.zip`, `cm1200.zip`, `apollo80.zip`), or `86676.ic13`, `86677b.ic14` and `87201.ic12`
+    loose; Hanimex's `mpt02h.zip` has no built-in games (that console had them on a cartridge, which
+    MAME's list has). Its CDP1864 (written from RCA's data sheet) with its 64 by 192 dot window, the
+    colour RAM giving each 8 by 4 dot cell its colour, the four background colours, and the tone
+    generator for the sound.
+- Toshiba Visicom games (`.bin` or `.rom`; known by the CRCs of MAME's list, or a folder or name that
+  says `visicom`); its BIOS goes in the system folder: MAME's `visicom.zip`, or `visicom.q003` loose. The
+  Studio II's CDP1802 and CDP1861, with two bit planes of colour RAM giving each dot one of four
+  colours; the built-in games are there with a cartridge in.
 - Vectrex games (`.vec`, `.bin`, `.gam`; known by the CRCs of MAME's list, the `g GCE` every cartridge
   starts with, or a folder or name that says `vectrex`); its executive ROM goes in the system folder:
   MAME's `vectrex.zip`, or `exec_rom.bin` loose:
@@ -285,7 +299,8 @@ and the computer's keyboard's.
 | Select, Start (controller 1) | Keys 0 and = |
 | Keyboard | Every key: the digits, the number pad's signs and Enter (=); Insert, Home and Page Up for C, up and down; Delete, End and Page Down for MR, MS and CH; Backspace for CE; Shift and 5 for % |
 
-On the Studio II, controller 1 is keypad A and controller 2 keypad B; Restart is the CLEAR key.
+On the Studio II (and the MPT-02 and the Visicom), controller 1 is keypad A and controller 2 keypad B;
+Restart is the CLEAR key.
 
 | Button | What it does |
 | --- | --- |
@@ -408,8 +423,9 @@ the BIOS's own games; `INPUT=` lines for the hand controllers, the knobs, the ke
 `STATE=n`; see the top of `tests/astrorun.c`).
 
 `s2run <bios> <game|-> <frames> [picture.ppm] [sound.raw]` runs the Studio II the same way (the BIOS's
-four ROMs as one 2K file; `-` for the console's own games; `INPUT=` lines for the keypads and the CLEAR
-key, `STATE=n`; see the top of `tests/s2run.c`).
+four ROMs as one 2K file; `-` for the console's own games; `MODEL=mpt02` or `MODEL=visicom` for the
+clones, with their ROMs as one file; `INPUT=` lines for the keypads and the CLEAR key, `STATE=n`; see the
+top of `tests/s2run.c`).
 
 `BIOS=<executive ROM> vxrun <game|-> <frames> [picture.ppm] [sound.raw]` runs the Vectrex the same way
 (`-` for the executive's own game; `INPUT=` lines for the buttons and the sticks, `DUMP=` a line a frame
@@ -482,8 +498,14 @@ says which files the table knows.
   timing follows RCA's data sheet to the cycle, so a game that holds off its interrupt by a long
   instruction at the wrong moment gets the frame the data sheet warns of; three homebrew games of 2000
   show an all-white frame now and then for it. RCA's documents give that frame; no report from a real
-  console says whether those games flash on one. The
-  colour MPT-02 and the other clones aren't there.
+  console says whether those games flash on one. On the MPT-02, colour comes on with the first write to
+  the colour RAM, as RCA's data sheet wires the 1864; the games that never write it (25 of the 36
+  Studio II cartridges in MAME's list) show white dots on the blue background, where MAME turns colour
+  on regardless and shows them in the colour RAM's colour 0 (black); how the console wires it isn't
+  known. The MPT-02's window is centred in the picture's unblanked lines, as the data sheet doesn't give
+  its place to the line; the background's dimming follows MAME's resistor values for the board. The
+  Visicom follows MAME's map and colours, with no document of Toshiba's; its line is kept at the 1861's
+  14 cycles, where MAME measured a line a clock longer, and its beeper is MAME's 300 Hz.
 - Vectrex: the 3D Imager isn't there (its four games draw nothing), nor the light pen (its games stop at
   their menus or show nothing), nor the coloured overlays the games came with: the picture is white on
   black. Cartridges with RAM aren't there either. The screen has no frame of its own, so a frame here is
@@ -562,7 +584,12 @@ Giles, Dirk Best; the palette, the noise and vibrato) and its software list (CC0
 For the Studio II: RCA's CDP1861C data sheet (its timing diagrams and application notes) and its User
 Manual for the CDP1802 COSMAC Microprocessor (MPM-201A); and, read for behaviour without code taken
 where those are silent, **MAME 0.289's Studio II driver and CDP1861** (BSD-3-Clause: Curt Coder; the
-console's wiring, the beeper's tone) and its software list (CC0).
+console's wiring, the beeper's tone) and its software list (CC0). For the MPT-02: RCA's CDP1864C data
+sheet (its block diagram, truth table, display and timing diagrams); and, read for how the board is
+wired without code taken, MAME 0.289's Studio II driver and **CDP1864** (BSD-3-Clause: Curt Coder; the
+memory map, the colour RAM's wiring and the board's resistor values). For the Visicom: MAME 0.289's
+Studio II driver, read the same way (its memory map, ports, colour planes and palette, and its board
+notes), and its Visicom software list (CC0).
 
 For the Vectrex: Motorola's MC6809 data sheets and programming manual, Rockwell's R6522 data sheet, and
 General Instrument's AY-3-8910 family data; and, read for behaviour without code taken where those are
