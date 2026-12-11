@@ -17,6 +17,9 @@ static const uint32_t knownRoms[] = {
 };
 static const uint32_t ram32k[] = { 0xCA965C2B, 0x5971940F, 0xCC4FB04D, 0x84005C4C };
 static const uint32_t ram128k[] = { 0xCB69903D };
+// The three that held their RAM on two AA cells in the cartridge (as the time's sources list them; the
+// fourth with 8K of RAM is left out of those lists)
+static const uint32_t battery[] = { 0xCA965C2B, 0x5971940F, 0xCC4FB04D };
 static const char stateMagic[8] = { 'A', 'R', 'Q', 'S', 'C', 'V', '0', '2' };
 
 // The video chip's registers (as the CPU writes them, the last four bytes of the video RAM): the modes
@@ -29,10 +32,14 @@ enum { MODE_NO_COPY = 0x08, MODE_SPRITES = 0x10 };
 // The video chip's lines: vertical blank (INT2) high from line 248 to line 15, the registers taken at line
 // 257 (as vertical sync starts) and the sprites copied over lines 258-261
 enum { VBLANK_START = 248, VBLANK_END = 16, LATCH_LINE = 257, COPY_LINE = 258, COPY_LINES = 4 };
+// The sprites are drawn a pair of lines at a time, over lines 2-253, in the chip's bus cycles (one each two
+// pixels), 251 of them a pair; its line buffer's column 23 is the picture's first
+enum { SPRITE_FIRST = 2, SPRITE_LAST = 253, SPRITE_CYCLES = 251, SPRITE_LEFT = 23 };
 // The time base (see ScvMachine): a pixel is 21000000 units, a CPU state 3 and a sound cycle 8 times the
 // video crystal's frequency; the byte written to 3600 reaches PA 8 of the sound chip's clocks later
 enum { PIXEL = 21000000, PA_DELAY = 8 };
 #define HALF_LINE ((int64_t) PIXEL * SCV_LINE / 2)
+#define LINE_TIME ((int64_t) PIXEL * SCV_LINE)
 // The sound out's scale (the DAC gives -255 to 255) and the high-pass filter taking out its constant
 // part (a pole of 4087/4096, 11 Hz at two samples a line)
 enum { SOUND_SCALE = 64, FILTER_POLE = 4087 };
@@ -40,11 +47,20 @@ const uint32_t scvPalette[SCV_COLORS] = {
 	0x00009B, 0x000000, 0x0000FF, 0xA100FF, 0x00FF00, 0xA0FF9D, 0x00FFFF, 0x00A100,
 	0xFF0000, 0xFFA100, 0xFF00FF, 0xFFA09F, 0xFFFF00, 0xA3A000, 0xA1A09D, 0xFFFFFF,
 };
-// The two-colour sprites' second colour, for the sprites whose number's bit 4 is 0 and 1 (MAME's tables)
-static const uint8_t twoColour[2][16] = {
-	{ 0, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 1, 1 },
-	{ 0, 1, 8, 11, 2, 3, 10, 9, 4, 5, 12, 13, 6, 7, 14, 15 },
-};
+// The two-colour sprites' second colour: bit 0 the first's, bits 3-1 moved about by the sprite's two
+// size bits (both: inverted)
+static uint8_t secondColour(unsigned c, bool linkX, bool linkY) {
+	unsigned const c1 = c >> 1 & 1, c2 = c >> 2 & 1, c3 = c >> 3 & 1;
+	unsigned high = c >> 1 & 7;
+	if (linkX && linkY) {
+		high ^= 7;
+	} else if (linkX) {
+		high = c1 << 2 | c3 << 1 | c2;
+	} else if (linkY) {
+		high = c2 << 2 | c1 << 1 | c3;
+	}
+	return (uint8_t) (high << 1 | (c & 1));
+}
 
 static bool inList(const uint32_t* list, size_t n, uint32_t crc) {
 	for (size_t i = 0; i < n; i++) {
@@ -99,11 +115,34 @@ static uint16_t videoAddress(uint16_t a) {
 	return (uint16_t) ((a & 0x1FFF) | 0x2000);
 }
 
+// A CPU access to the video RAM while the chip draws sprites takes the RAM's bus from it for the cycles
+// that the access holds it (about RD's or WR's low time), and the sprite fetches they meant get 0s. The
+// access is placed by the instruction's start and the accesses and waits before it in the instruction
+// (taking each access as 3 states).
+static void steal(struct Scv* o, bool write) {
+	struct ScvMachine* const m = &o->m;
+	int64_t const state = 3 * crystal(o);
+	int64_t const at = m->cpuTime + (3 * o->accesses + m->waits) * state - o->windowStart;
+	int64_t const from = at + (write ? 3 : 1) * state / 2 - PIXEL, to = at + (write ? 4 : 5) * state - PIXEL;
+	// The chip's bus cycles fall on odd pixels: cycle j at 2j + 1 pixels into the pair
+	int64_t j = from <= 0 ? 0 : (from + 2 * PIXEL - 1) / (2 * PIXEL);
+	int64_t const end = to <= 0 ? 0 : (to + 2 * PIXEL - 1) / (2 * PIXEL);
+	for (; j < end && j < SPRITE_CYCLES; j++) o->stolen[j] = 1;
+}
+
 static uint8_t busRead(struct Scv* o, uint16_t a) {
-	if (a < 0x1000) return o->bios[a];
-	if (a >= 0x8000) return cartRead(o, a);
+	if (a < 0x1000) {
+		o->accesses++;
+		return o->bios[a];
+	}
+	if (a >= 0x8000) {
+		o->accesses++;
+		return cartRead(o, a);
+	}
 	struct ScvMachine* const m = &o->m;
 	uint16_t const v = videoAddress(a);
+	if (v < 0x3000 && o->spriteWindow) steal(o, false);
+	o->accesses++;
 	m->waits = (uint8_t) (m->waits + (v >= 0x3000 && v < 0x3200 ? 3 : 2));
 	if (v < 0x3200 || (v < 0x3400 && !o->spritesLocked)) return m->vram[v - 0x2000];
 	return 0xFF;
@@ -111,6 +150,7 @@ static uint8_t busRead(struct Scv* o, uint16_t a) {
 
 static void busWrite(struct Scv* o, uint16_t a, uint8_t v) {
 	struct ScvMachine* const m = &o->m;
+	if (a < 0x1000 || a >= 0x8000) o->accesses++;
 	if (a >= 0x8000) {
 		if (m->ramOn && o->cart == SCV_CART_32K_RAM && a >= 0xE000) {
 			m->cartRam[a - 0xE000] = v;
@@ -121,6 +161,8 @@ static void busWrite(struct Scv* o, uint16_t a, uint8_t v) {
 	}
 	if (a < 0x1000) return;
 	uint16_t const w = videoAddress(a);
+	if (w < 0x3000 && o->spriteWindow) steal(o, true);
+	o->accesses++;
 	m->waits++;
 	if (w < 0x3400) {
 		if (w < 0x3200 || !o->spritesLocked) m->vram[w - 0x2000] = v;
@@ -252,8 +294,8 @@ static void putSample(struct Scv* o) {
 
 // --- The picture. The background is drawn a line at a time, in the middle of the line, from the name
 // table as it is then and the registers as the video chip took them (as the chip reads it just before it
-// puts it out); the sprites are drawn as MAME draws them, once as the picture starts, from the chip's copy
-// of their bytes, over the background where they're not colour 0.
+// puts it out). The sprites are drawn as the chip draws them, a pair of lines at a time into its line
+// buffer while the two lines before them go out, and laid over the background where they're not colour 0.
 
 // One line of the background: the graphics' background colour, and each of the name table's 32 by 16
 // cells (8 by 16 pixels) as text or graphics. Text is a character's 8 rows from the character ROM (bit 7
@@ -290,87 +332,78 @@ static void backgroundLine(const struct Scv* o, unsigned y, uint8_t* out) {
 	memcpy(out, line + SCV_FIRST_X, SCV_WIDTH);
 }
 
-static inline void plot(struct Scv* o, unsigned x, unsigned y, uint8_t c) {
-	x -= SCV_FIRST_X;
-	y -= SCV_FIRST_Y;
-	if (x < SCV_WIDTH && y < SCV_HEIGHT) {
-		o->spriteLayer[y * SCV_WIDTH + x] = c;
-		o->spriteRows[y] = true;
-	}
-}
-
-// Four pixels of a sprite's row, bit 3 leftmost, 4 to the left of x and 2 below y (MAME's placing)
-static void spritePart(struct Scv* o, unsigned x, unsigned y, unsigned bits, uint8_t c) {
-	if (x < 4) return;
-	x -= 4;
-	for (unsigned k = 0; k < 4 && x + k < 256; k++) {
-		if (bits >> (3 - k) & 1) plot(o, x + k, y + 2, c);
-	}
-}
-
-// A sprite's pattern (32 bytes in the video RAM, four a pair of rows: the left half's eight pixels in two
-// bytes, then the right's), its halves and quarters as chosen, from row pair clip; positions wrap at 256
-static void sprite(struct Scv* o, unsigned x, unsigned y, unsigned tile, uint8_t c, bool left, bool right, bool top,
-	bool bottom, unsigned clip) {
-	const uint8_t* const p = o->m.vram + tile * 32;
-	y = (y + clip * 2) & 0xFF;
-	for (unsigned j = clip * 4; j < 32; j += 4, y = (y + 2) & 0xFF) {
-		if (j < 16 ? !top : !bottom) continue;
-		unsigned const below = (y + 1) & 0xFF;
-		for (unsigned half = 0; half < 2; half++) {
-			if (half ? !right : !left) continue;
-			unsigned const at = (x + 8 * half) & 0xFF, next = (x + 8 * half + 4) & 0xFF;
-			uint8_t const a = p[j + 2 * half], b = p[j + 2 * half + 1];
-			spritePart(o, at, y, a >> 4, c);
-			spritePart(o, next, y, b >> 4, c);
-			spritePart(o, at, below, a & 15, c);
-			spritePart(o, next, below, b & 15, c);
+// One pair of lines' sprites, the chip's line buffer filled for lines 2k + 2 and 2k + 3 while lines 2k and
+// 2k + 1 go out. In number order (the last drawn on top), each of the 128 (or the first 64, with bit 2 of
+// the modes) takes a bus cycle to look at: it's there if its colour isn't 0 and its Y plus its start line
+// (in pairs of lines, 7 bits) is k. One that's there takes a cycle more, then one for each 4 pixels' fetch
+// of its pattern (a byte: the 4 pixels of the upper line in bits 7-4, bit 7 leftmost, then the lower);
+// as its first fetch begins, its start line goes up by one, back to 0 past its height (so the sprite is
+// there again for the next pair, and its next pair of rows is fetched). Its pattern is 32 bytes: 4 a pair
+// of rows, a byte for each 4 columns. 251 cycles a pair: what doesn't fit isn't drawn, and the sprite
+// drawing then loses the fetches it didn't make, from the right. The sizes: a half sprite (pattern bit 7)
+// is 8 wide (from its right half with X bit 0) and, with pattern bit 6 too, 8 tall (from its lower half
+// with Y bit 0); otherwise X bit 0 makes it twice as wide (the right half from pattern | 8) and Y bit 0
+// twice as tall (the lower half from pattern | 1). In the two-colour mode (bit 5 of the modes) a sprite
+// whose number has bit 5 set is neither: with either bit it draws a second pattern (its pattern with
+// bit 3 and bit 0 flipped by them) over the first in a second colour.
+static void spritePair(struct Scv* o, unsigned k) {
+	struct ScvMachine* const m = &o->m;
+	if (o->spritesDrawn) memset(o->spriteLines, 0, sizeof o->spriteLines);
+	o->spritesDrawn = false;
+	unsigned const mode = m->regs[0];
+	if (!(mode & MODE_SPRITES)) return;
+	// The sprites that are there at each pair, by their Y and start line as they stand: from the frame's
+	// first pair, then moved on as each one's start line is
+	if (k == SPRITE_FIRST / 2) {
+		unsigned const last = (mode & 4) ? 63 : 127;
+		memset(o->spriteDue, 0, sizeof o->spriteDue);
+		for (unsigned i = 0; i <= last; i++) {
+			const uint8_t* const s = m->sprites + i * 4;
+			if (s[1] & 15) o->spriteDue[((s[0] >> 1) + (s[1] >> 4)) & 0x7F][i >> 6] |= (uint64_t) 1 << (i & 63);
 		}
 	}
-}
-
-// The sprites, 128 (or 64) of four bytes: Y (bit 0 twice as tall), the rows to leave off and the colour,
-// X (bit 0 twice as wide), the pattern (bit 7 half of it). In the two-colour mode the sprites from 32 on
-// draw their second pattern over the first in a colour from the tables.
-static void sprites(struct Scv* o) {
-	unsigned const mode = o->m.regs[0], count = (mode & 4) ? 64 : 128;
-	for (unsigned i = 0; i < count; i++) {
-		const uint8_t* const s = o->m.sprites + i * 4;
-		unsigned y = s[0] & 0xFEu, x = s[2] & 0xFEu, clip = s[1] >> 4, tile = s[3] & 0x7Fu;
-		bool tall = s[0] & 1, wide = s[2] & 1;
-		uint8_t c = s[1] & 15;
-		bool left = true, right = true, top = true, bottom = true;
-		if (!c || !y) continue;
-		if (s[3] & 0x80) {
-			if (tile & 0x40) {
-				if (tall) {
-					y = (y - 8) & 0xFF;
-					top = tall = false;
-				} else {
-					bottom = false;
+	// Sprite i is looked at in cycle i plus what the sprites drawn before it took beyond their cycle each
+	unsigned cycle = 0, next = 0;
+	for (unsigned word = 0; word < 2; word++) {
+		for (uint64_t due = o->spriteDue[k][word]; due; due &= due - 1) {
+			unsigned const i = word * 64 + (unsigned) __builtin_ctzll(due);
+			uint8_t* const s = m->sprites + i * 4;
+			unsigned const start = s[1] >> 4, colour = s[1] & 15;
+			cycle += i - next;
+			next = i + 1;
+			if (cycle >= SPRITE_CYCLES || ++cycle >= SPRITE_CYCLES) return;
+			cycle++;
+			bool const linkY = s[0] & 1, linkX = s[2] & 1, half = s[3] & 0x80, two = (mode & 0x20) && (i & 0x20);
+			unsigned const tile = s[3] & 0x7Fu;
+			bool const halfTall = half && (tile & 0x40), wide = !(half || two) && linkX;
+			bool const tall = !(halfTall || two) && linkY, second = two && !half && (linkX || linkY);
+			unsigned const pairs = halfTall ? 4 : tall ? 16 : 8, fetches = (half ? 2 : 4) * (wide || second ? 2 : 1);
+			unsigned const rows = ((start & 7) ^ (halfTall && linkY ? 4 : 0)) * 4;
+			bool const lower = tall && (start & 8), right = half && linkX;
+			uint8_t const c2 = second ? secondColour(colour, linkX, linkY) : 0;
+			for (unsigned f = 0; f < fetches && cycle < SPRITE_CYCLES; f++, cycle++) {
+				if (f == 0) {
+					unsigned const moved = start + 1 < pairs ? start + 1 : 0, at = ((s[0] >> 1) + moved) & 0x7F;
+					s[1] = (uint8_t) (moved << 4 | colour);
+					if (at > k) o->spriteDue[at][i >> 6] |= (uint64_t) 1 << (i & 63);
 				}
-			}
-			if (wide) {
-				x = (x - 8) & 0xFF;
-				left = wide = false;
-			} else {
-				right = false;
-			}
-		}
-		if ((mode & 0x20) && (i & 0x20)) {
-			sprite(o, x, y, tile, c, left, right, top, bottom, clip);
-			if (wide || tall) {
-				c = twoColour[i >> 4 & 1][c];
-				tile ^= 8u * wide + tall;
-				sprite(o, x, y, tile, c, left, right, top, bottom, clip);
-			}
-		} else {
-			sprite(o, x, y, tile, c, left, right, top, bottom, clip);
-			if (wide) sprite(o, (x + 16) & 0xFF, y, tile | 8, c, true, true, top, bottom, clip);
-			if (tall) {
-				clip = (clip & 8) ? clip & 7 : 0;
-				sprite(o, x, (y + 16) & 0xFF, tile | 1, c, left, right, true, true, clip);
-				if (wide) sprite(o, (x + 16) & 0xFF, (y + 16) & 0xFF, tile | 9, c, true, true, true, true, clip);
+				bool const other = f >= 4;
+				unsigned const column = (f & 3) ^ (right ? 2 : 0);
+				unsigned t = tile;
+				if (two) {
+					if (other) t ^= (linkX ? 8u : 0) | (linkY ? 1u : 0);
+				} else {
+					t |= (other ? 8u : 0) | (lower ? 1u : 0);
+				}
+				uint8_t const bits = o->stolen[cycle] ? 0 : m->vram[t * 32 + rows + column];
+				if (!bits) continue;
+				unsigned const x = (s[2] & 0xFEu) + (f & 3) * 4 + (other && !two ? 16 : 0);
+				uint8_t const c = other && two ? c2 : (uint8_t) colour;
+				for (unsigned px = 0; px < 4; px++) {
+					if (bits >> (7 - px) & 1) o->spriteLines[0][(x + px) & 0xFF] = c;
+					if (bits >> (3 - px) & 1) o->spriteLines[1][(x + px) & 0xFF] = c;
+				}
+				o->spritesDrawn = true;
 			}
 		}
 	}
@@ -393,18 +426,18 @@ void scvRunFrame(struct Scv* o) {
 		if (line == LATCH_LINE) memcpy(m->regs, m->vram + MODES, sizeof m->regs);
 		if (line == COPY_LINE && !(m->regs[0] & MODE_NO_COPY)) memcpy(m->sprites, m->vram + SPRITES, sizeof m->sprites);
 		o->spritesLocked = line >= COPY_LINE && line < COPY_LINE + COPY_LINES && !(m->regs[0] & MODE_NO_COPY);
-		if (line == SCV_FIRST_Y) {
-			for (unsigned y = 0; y < SCV_HEIGHT; y++) {
-				if (o->spriteRows[y]) memset(o->spriteLayer + y * SCV_WIDTH, 0, SCV_WIDTH);
-			}
-			memset(o->spriteRows, 0, sizeof o->spriteRows);
-			if (m->regs[0] & MODE_SPRITES) sprites(o);
+		// A pair of lines' sprite window opens: the CPU's accesses to the video RAM are watched from here
+		if (line >= SPRITE_FIRST && line < SPRITE_LAST && !(line & 1)) {
+			if (o->spriteWindow) memset(o->stolen, 0, sizeof o->stolen);
+			o->spriteWindow = (m->regs[0] & MODE_SPRITES) != 0;
+			o->windowStart = (int64_t) line * LINE_TIME;
 		}
 		for (unsigned half = 0; half < 2; half++) {
 			int64_t const end = (int64_t) (2 * line + half + 1) * HALF_LINE;
 			while (m->cpuTime < end) {
 				soundTo(o, m->cpuTime);
 				m->waits = 0;
+				o->accesses = 0;
 				int const states = scvCpuStep(o, &m->cpu);
 				// The CPU's clock runs on while the video chip holds it up, and its timer with it
 				if (m->waits) scvCpuRun(o, &m->cpu, m->waits);
@@ -414,13 +447,19 @@ void scvRunFrame(struct Scv* o) {
 			putSample(o);
 			if (half == 0 && line >= SCV_FIRST_Y && line < SCV_FIRST_Y + SCV_HEIGHT) {
 				uint8_t* const out = o->picture + (line - SCV_FIRST_Y) * SCV_WIDTH;
-				const uint8_t* const sprite = o->spriteLayer + (line - SCV_FIRST_Y) * SCV_WIDTH;
 				backgroundLine(o, line, out);
-				if (o->spriteRows[line - SCV_FIRST_Y]) {
+				if (o->spritesDrawn) {
+					const uint8_t* const sprite = o->spriteLines[line & 1] + SPRITE_LEFT;
 					for (unsigned px = 0; px < SCV_WIDTH; px++) {
 						if (sprite[px]) out[px] = sprite[px];
 					}
 				}
+			}
+			// The pair's sprites, for the next two lines, as its window closes
+			if (half == 1 && line > SPRITE_FIRST && line <= SPRITE_LAST && (line & 1)) {
+				spritePair(o, line >> 1);
+				if (o->spriteWindow) memset(o->stolen, 0, sizeof o->stolen);
+				o->spriteWindow = false;
 			}
 		}
 	}
@@ -456,6 +495,7 @@ bool scvLoad(struct Scv* o, const uint8_t* rom, size_t size, const uint8_t* bios
 	o->cart = IN_LIST(ram32k, crc) ? SCV_CART_32K_RAM : IN_LIST(ram128k, crc) ? SCV_CART_128K_RAM
 		: o->romSize == 0x2000 ? SCV_CART_8K : o->romSize == 0x4000 ? SCV_CART_16K : o->romSize == 0x8000 ? SCV_CART_32K
 		: o->romSize == 0x10000 ? SCV_CART_64K : SCV_CART_128K;
+	o->battery = IN_LIST(battery, crc);
 	memcpy(o->bios, bios, sizeof o->bios);
 	memcpy(o->chr, chr, sizeof o->chr);
 	for (unsigned i = 0; i < UPD1771_PROGRAM_WORDS; i++) {
@@ -476,10 +516,18 @@ void scvPower(struct Scv* o, bool pal) {
 	upd1771Reset(&o->m.sound);
 	scvReset(o);
 	memset(o->picture, 0, sizeof o->picture);
-	memset(o->spriteLayer, 0, sizeof o->spriteLayer);
-	memset(o->spriteRows, 0, sizeof o->spriteRows);
+	memset(o->spriteLines, 0, sizeof o->spriteLines);
+	memset(o->spriteDue, 0, sizeof o->spriteDue);
+	memset(o->stolen, 0, sizeof o->stolen);
+	o->spritesDrawn = o->spriteWindow = false;
+	o->windowStart = 0;
+	o->accesses = 0;
 	o->spritesLocked = false;
 	o->soundFrames = 0;
+}
+
+bool scvBattery(const struct Scv* o) {
+	return o->battery && o->cart == SCV_CART_32K_RAM;
 }
 
 // The CPU's reset: its ports' pins as reset leaves them (PC3 low holds the sound chip), the cartridge's
@@ -519,6 +567,10 @@ bool scvLoadState(struct Scv* o, const uint8_t* in, size_t size) {
 	}
 	m->bank &= 3;
 	m->waits = 0;
+	// Between frames the chip's line buffer holds only lines 254 and 255's sprites, which aren't shown
+	memset(o->spriteLines, 0, sizeof o->spriteLines);
+	memset(o->stolen, 0, sizeof o->stolen);
+	o->spritesDrawn = o->spriteWindow = false;
 	int64_t const state = 3 * crystal(o), cycle = 8 * crystal(o);
 	if (m->cpuTime < 0 || m->cpuTime > 32 * state) m->cpuTime = 0;
 	if (m->soundTime < 0 || m->soundTime > 4 * cycle) m->soundTime = 0;
@@ -570,21 +622,34 @@ bool scvLoadState(struct Scv* o, const uint8_t* in, size_t size) {
 //    name ignored) and then 8 rows of the text's background. Each line is drawn halfway through it from
 //    the name table as it is then (the chip reads a cell just before it puts it out: a write that ends 2
 //    to 4 pixels before the cell's left edge shows); MAME draws the whole picture at once, at line 245.
-// 7. The sprites (MAME's): 128, or 64 with bit 2 of the modes, drawn in number order, each over those
-//    before (as measured: the higher number has the priority); placed 4 pixels left of and 2 lines below
-//    their X and Y, positions wrapping at 256, nothing drawn of a part whose X is under 4; none drawn with
-//    Y or colour 0. A sprite is 16 by 16, twice as wide or tall with bit 0 of X or Y. The rows to leave
-//    off (the second byte's top four bits, in pairs from the top) apply to it, or to a tall one's top
-//    half, and less 8 to its lower half when they're 8 or more. Half sprites (pattern bit 7) are half as
-//    wide: a wide one's right half moved 8 left, else the left half; with pattern bit 6 half as tall too,
-//    likewise. In the two-colour mode (bit 5 of the modes) the sprites whose number has bit 5 set draw
-//    their pattern's other half over the first in a second colour from MAME's two tables, instead of being
-//    wider or taller. They're drawn once, as the picture starts, from the chip's copy of their bytes and
-//    the patterns in the video RAM then. Not here (measured, not yet modelled): the chip draws them two
-//    lines at a time with 251 cycles of its RAM for each pair, so 24 to 41 sprites a line at most and
-//    the last one cut short; it moves a sprite's rows to leave off as it draws it, which shows when the
-//    copy is turned off; and a CPU access to the video RAM takes a sprite's pattern read, leaving 4
-//    pixels of it out. A sprite's sizes and colours past those the probe covers are MAME's.
+// 7. The sprites, as the probe found the chip drawing them (see spritePair): a pair of lines at a time,
+//    over lines 2-253, into a line buffer read out over the next two lines; in number order, the higher
+//    number on top; in 251 cycles of its RAM's bus a pair (one each two pixels), a cycle to look at each
+//    sprite, one more and one for each 4 pixels' fetch of its pattern for each that's there, so 24 to 41
+//    sprites on a line at most, the one that meets the end cut short from the right and those after it
+//    left out (a few pairs in three games do). A sprite is there when its colour isn't 0 and its Y plus
+//    its start line (in pairs of lines) is the pair's; as its first fetch begins, the chip adds one to
+//    the start line in its copy of the sprites, back to 0 past the sprite's height, so it's there again
+//    for the next pair and fetches its next rows, and the start line is how many pairs of its top rows are
+//    left off. The copy is made afresh from the RAM as each frame starts (note 4), unless bit 3 of the
+//    modes turns that off, and then the start lines stay as the last frame left them, as the probe saw.
+//    The pattern is read as each pair is drawn, so a game that changes a sprite's pattern partway down
+//    the picture shows both. A CPU access to the video RAM during the pair takes the bus for the cycles
+//    it holds it (a write two or three, a read four or five, as measured), and the fetches those cycles
+//    meant get 0s: 4 pixels of two lines of a sprite left out, as the probe's core reproduces glitches
+//    seen in games. The access is placed in its instruction by the accesses before it (3 states each)
+//    and the waits, which is as close as this core's CPU times things. A sprite at X, Y (bit 0 of each
+//    cleared) is at the picture's X - 23, Y - 14 (as measured, and MAME's place too), and wraps at the
+//    chip's 256 columns, off the picture. The sizes: a half sprite (pattern bit 7) is 8
+//    wide, its right half with X bit 0, else its left; with pattern bit 6 too it's 8 tall, its lower half
+//    with Y bit 0, else its upper; otherwise X bit 0 makes it 32 wide (pattern | 8 the right half) and Y
+//    bit 0 32 tall (pattern | 1 the lower). In the two-colour mode (bit 5 of the modes) the sprites whose
+//    number has bit 5 set are neither: with X or Y bit 0 they draw a second pattern (the pattern with bit
+//    3 flipped by X bit 0 and bit 0 by Y bit 0) over the first in a second colour, which keeps the
+//    colour's bit 0 and moves its other three by the two bits (X alone: bits 1, 3, 2 to 3, 2, 1; Y alone:
+//    2, 1, 3; both: inverted), as the probe's author found on the console. MAME draws every sprite at
+//    once from the RAM as it is then, with no limit, no start line moving and no lost fetches, and takes
+//    the second colour from two tables by bit 4 of the sprite's number, which gives other colours.
 // 8. The bus: 0000-0FFF the BIOS (the CPU's internal ROM), 0000-7FFF the video chip (see busRead: it has
 //    no A13 or A14, so 2000-3FFF repeats through 0000-7FFF), 8000-FF7F the cartridge, FF80-FFFF the CPU's
 //    internal RAM. MAME has the video chip at 2000-3403 and 3600 alone, reading 0 elsewhere. How the chip
@@ -631,7 +696,8 @@ bool scvLoadState(struct Scv* o, const uint8_t* in, size_t size) {
 //    dropped; the video RAM and the cartridge's RAM are kept. MAME's reset resets every device.
 // 18. A state is the machine with a mark; loading one checks both, and puts right what a crafted state
 //    could leave out of range (the times, the sample's sum, the filter, the bank, the flags, and the
-//    cores' own). Whether it's the European console isn't in it (that's the frontend's choice at power);
+//    cores' own). The chip's sprite line buffer isn't in it: between frames it holds only the sprites of
+//    lines 254 and 255, which aren't shown, so loading clears it. Whether it's the European console isn't in it (that's the frontend's choice at power);
 //    a state from the other kind loads with its times kept in range.
 // 19. Not here: whatever else the cartridge port carries, any difference of the European console beyond
 //    its clock and lines, and the sound chip's instructions the console's program doesn't use (counted

@@ -86,6 +86,8 @@ struct Scv {
 	uint8_t* rom;
 	uint32_t romSize;
 	int cart;
+	// Whether the cartridge keeps its RAM on batteries
+	bool battery;
 	// Whether it's the European console (13.4 MHz crystal, 294 lines)
 	bool pal;
 	// Whether the video chip is copying the sprites (the CPU can't reach them then)
@@ -96,10 +98,19 @@ struct Scv {
 	bool pause;
 	// The picture (colours 0-15) and the frame's sound (stereo pairs, two samples a line)
 	uint8_t picture[SCV_WIDTH * SCV_HEIGHT];
-	// The frame's sprites (colour 0 where there's none), drawn as the picture starts, and which of its
-	// lines they're on
-	uint8_t spriteLayer[SCV_WIDTH * SCV_HEIGHT];
-	bool spriteRows[SCV_HEIGHT];
+	// The video chip's sprite line buffer: the next two lines' sprites (colour 0 where there's none), by
+	// its own columns, and whether any are there
+	uint8_t spriteLines[2][256];
+	bool spritesDrawn;
+	// The sprites there at each pair of lines (bit n of word n / 64 for sprite n), kept over a frame
+	uint64_t spriteDue[128][2];
+	// While the chip draws a pair of lines' sprites: when it began (in the frame's time), and its bus
+	// cycles whose pattern fetch a CPU access to the video RAM took over
+	bool spriteWindow;
+	int64_t windowStart;
+	uint8_t stolen[256];
+	// The bus accesses in the instruction running (to place each in time)
+	uint8_t accesses;
 	int16_t samples[SCV_SOUND_MAX * 2];
 	int soundFrames;
 };
@@ -119,6 +130,9 @@ bool scvLoad(struct Scv*, const uint8_t* rom, size_t size, const uint8_t* bios, 
 	const uint8_t* soundProgram);
 void scvUnload(struct Scv*);
 void scvPower(struct Scv*, bool pal);
+// Whether the cartridge kept its RAM on batteries (three of the 32K cartridges with 8K of RAM): the RAM
+// is then the game's save, m.cartRam, 8K
+bool scvBattery(const struct Scv*);
 void scvReset(struct Scv*);
 void scvRunFrame(struct Scv*);
 size_t scvStateSize(void);

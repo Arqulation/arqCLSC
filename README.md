@@ -176,10 +176,13 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   the system folder: MAME's `scv.zip`, or `upd7801g.s01`, `epochtv.chr.s02` and `upd1771c-017.s03`
   loose:
   - NEC's uPD7801 (written from NEC's data sheet) at 4 MHz, with its ports, timer and interrupts; the
-    video chip's background of characters and graphics and its 128 sprites, by MAME's account; NEC's
-    uPD1771C sound processor running its own program, with its tones, noise and DAC (speech included).
-  - Cartridges of 8K to 128K, banked as MAME's list has them, with RAM where the cartridge has it; the
-    European console's 50 frames a second.
+    video chip's background of characters and graphics, and its 128 sprites drawn two lines at a time
+    as a probe of the chip found (its budget of 24 to 41 a line, the rows it moves on as it draws, the
+    second colours of its two-colour sprites, the pattern reads a CPU access takes); NEC's uPD1771C
+    sound processor running its own program, with its tones, noise and DAC (speech included).
+  - Cartridges of 8K to 128K, banked as MAME's list has them, with RAM where the cartridge has it, kept
+    as the game's save on the three that held it on batteries; the European
+    console's 50 frames a second.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core. An archive of MAME's that
   holds a cartridge's chips one to a file (`.u1`, `.u2`, or `.0`, `.1`) is put together as one.
@@ -488,13 +491,14 @@ says which files the table knows.
   the middle of an instruction and hangs after about 22 seconds of its attract mode; the other dump of
   the same game plays.
 - Super Cassette Vision: Epoch published nothing. The video chip's timing, its hold on the CPU, its
-  registers and its copy of the sprites follow a probe of a real one; the rest follows MAME, and the
-  European console, which nobody has measured, is taken to be the Japanese one at MAME's crystal and 294
-  lines. All 208 by 232 pixels the chip draws are shown, at 1.34:1: a TV hides some of the edges, where a
-  few games keep things not meant to be seen. The sprites aren't held to the chip's budget (24 to 41 on
-  a line) or cut short by the CPU's accesses, and their patterns are read once a frame. The sound
-  processor's instructions that the console's program doesn't use do nothing. There's no battery for the
-  cartridges' RAM.
+  registers and its sprites follow a probe of a real one; the rest follows MAME, and the European
+  console, which nobody has measured, is taken to be the Japanese one at MAME's crystal and 294 lines.
+  All 208 by 232 pixels the chip draws are shown, at 1.34:1: a TV hides some of the edges, where a few
+  games keep things not meant to be seen. Where in an instruction the CPU's access to the video RAM
+  falls, which decides the 4 pixels of a sprite it takes, is placed as closely as the core times the
+  CPU, not to the clock. The sound processor's instructions that the console's program doesn't use do
+  nothing. The cartridges with batteries for their RAM are the three the time's sources name; the
+  other two cartridges with RAM lose it at power off.
 
 ## Credits
 
@@ -569,7 +573,7 @@ and its software list (CC0).
 For the Super Cassette Vision: NEC's uPD7801 data sheet (its 1982 Microcomputer Catalog); **David
 Hunter's notes on probing a console's TV-1** (`doc/epochtv1.txt` of his SuperCassetteVision_MiSTer
 core, GPL-2.0) and that core's TV-1 and console, read for behaviour without code taken (the video
-chip's timing, its waits, registers, sprite copy and address decoding); and, read for behaviour
+chip's timing, its waits, registers, sprite copy, sprite drawing and address decoding); and, read for behaviour
 without code taken (Epoch and NEC published nothing else that's been found), **MAME
 0.289's scv driver, its cartridges, its uPD7801 and its uPD1771** (BSD-3-Clause: Wilbert Pol, Fabio
 Priuli, Juergen Buchmueller; the video chip, the console's wiring, the sound processor, the opcodes'

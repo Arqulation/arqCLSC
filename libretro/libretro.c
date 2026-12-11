@@ -2871,7 +2871,9 @@ void* retro_get_memory_data(unsigned id) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? vx.m.ram : NULL;
 	}
 	if (machine == MACHINE_SCV) {
-		// The CPU's 128 bytes; the memory map gives achievements the video RAM and a cartridge's RAM too
+		// The CPU's 128 bytes; the memory map gives achievements the video RAM and a cartridge's RAM too. A
+		// cartridge that keeps its RAM on batteries saves it.
+		if (id == RETRO_MEMORY_SAVE_RAM) return scvBattery(&scv) ? scv.m.cartRam : NULL;
 		return id == RETRO_MEMORY_SYSTEM_RAM ? scv.m.cpu.ram : id == RETRO_MEMORY_VIDEO_RAM ? scv.m.vram : NULL;
 	}
 	if (machine == MACHINE_O2) {
@@ -2913,6 +2915,7 @@ size_t retro_get_memory_size(unsigned id) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(vx.m.ram) : 0;
 	}
 	if (machine == MACHINE_SCV) {
+		if (id == RETRO_MEMORY_SAVE_RAM) return scvBattery(&scv) ? sizeof(scv.m.cartRam) : 0;
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(scv.m.cpu.ram) : id == RETRO_MEMORY_VIDEO_RAM ? sizeof(scv.m.vram) : 0;
 	}
 	if (machine == MACHINE_O2) {
