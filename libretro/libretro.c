@@ -91,6 +91,10 @@ static bool vxOverlayOn = true;
 static enum { VX_VIEW_LEFT, VX_VIEW_RIGHT, VX_VIEW_ANAGLYPH, VX_VIEW_SIDE } vxView;
 static bool vxPenGun, vxCrosshair = true;
 static int vxAimX = -1, vxAimY = -1;
+// The Astrocade's light pen: whether one is in its socket and on what (the pointer or the light gun), whether
+// its cross is drawn, and where it points (-1 off the picture)
+static bool astroPen, astroPenGun, astroCrosshair = true;
+static int astroAimX = -1, astroAimY = -1;
 static struct Scv scv;
 static uint16_t scvColors[SCV_COLORS];
 // The console the game is for
@@ -190,6 +194,16 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Shows a cross where the light pen points, as a mouse or a touch can't be seen the way a pen in the "
 		"hand is.",
 		NULL, "input_guns", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_clsc_astro_pen", "Light Pen", NULL,
+		"Off: nothing in the light pen's socket, as no cartridge is known to want one. Pointer: the mouse or "
+		"touchscreen, the trigger held while the button is or the screen is touched. Light Gun: the gun and "
+		"its trigger.",
+		NULL, "input_guns", { { "disabled", "Off" }, { "pointer", "Pointer" }, { "lightgun", "Light Gun" }, { NULL, NULL } },
+		"disabled" },
+	{ "arq_clsc_astro_crosshair", "Light Pen Crosshair", NULL,
+		"Shows a cross where the light pen points, as a mouse or a touch can't be seen the way a pen in the "
+		"hand is.",
+		NULL, "input_guns", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ "arq_clsc_channel_selection", "Channel Selection", NULL,
 		"Shows a switch below for each channel, to hear one or a few on their own for ripping music or a "
 		"closer listen; Off plays everything. Only the sound changes, so netplay, run-ahead and states aren't "
@@ -205,7 +219,7 @@ static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The console's model and region." },
 	{ "video", "Video", "The Vectrex's 3D imager pictures and overlays." },
 	{ "input", "Input", "Which controller plays first, the keypad, and the Vectrex's second controller port." },
-	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's light pen." },
+	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's and the Astrocade's light pens." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
 	{ NULL, NULL, NULL },
 };
@@ -224,7 +238,13 @@ static bool showOptions(void) {
 			(!strncmp(d->key, "arq_clsc_chf_", 13) && machine != MACHINE_CHF) ||
 			(!strncmp(d->key, "arq_clsc_s2_", 12) && (machine != MACHINE_S2 || s2.model == S2_VISICOM)) ||
 			(!strncmp(d->key, "arq_clsc_scv_", 13) && machine != MACHINE_SCV) ||
-			(!strncmp(d->key, "arq_clsc_vx_", 12) && machine != MACHINE_VX))) {
+			(!strncmp(d->key, "arq_clsc_vx_", 12) && machine != MACHINE_VX) ||
+			(!strncmp(d->key, "arq_clsc_astro_", 15) && machine != MACHINE_ASTRO))) {
+			show = false;
+		}
+		// The Astrocade's crosshair only with its light pen
+		if (!strcmp(d->key, "arq_clsc_astro_crosshair") && !optionIs(environ_cb, "arq_clsc_astro_pen", "pointer") &&
+			!optionIs(environ_cb, "arq_clsc_astro_pen", "lightgun")) {
 			show = false;
 		}
 		// The imager's view only with the imager, the pen's only with the pen
@@ -420,6 +440,20 @@ void retro_reset(void) {
 }
 
 // What each button does, for the frontend's menus: the same on both ports
+// A light pen's inputs, on the pointer and on the light gun, after the `count` descriptors already given;
+// `against` names what puts it against the screen
+static unsigned penDescriptors(struct retro_input_descriptor* descriptors, unsigned count, const char* against) {
+	descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X, "Light Pen X" };
+	descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y, "Light Pen Y" };
+	descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED, against };
+	descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X,
+		"Light Pen X" };
+	descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y,
+		"Light Pen Y" };
+	descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER, against };
+	return count;
+}
+
 static void giveDescriptors(void) {
 	static const struct {
 		unsigned id;
@@ -577,16 +611,7 @@ static void giveDescriptors(void) {
 				RETRO_DEVICE_ID_ANALOG_Y, "Stick Y" };
 		}
 		if (vx.port2 == VX_LIGHT_PEN) {
-			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X, "Light Pen X" };
-			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y, "Light Pen Y" };
-			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED,
-				"Light Pen Against the Screen" };
-			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X,
-				"Light Pen X" };
-			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y,
-				"Light Pen Y" };
-			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER,
-				"Light Pen Against the Screen" };
+			count = penDescriptors(descriptors, count, "Light Pen Against the Screen");
 		}
 		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
 		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
@@ -643,6 +668,9 @@ static void giveDescriptors(void) {
 				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
 				RETRO_DEVICE_ID_ANALOG_X, "Knob" };
+		}
+		if (astroPen) {
+			count = penDescriptors(descriptors, count, "Light Pen Trigger");
 		}
 		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
 		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
@@ -739,6 +767,17 @@ static void readOptions(void) {
 	vxOverlayOn = !optionIs(environ_cb, "arq_clsc_vx_overlay", "disabled");
 	vxPenGun = optionIs(environ_cb, "arq_clsc_vx_pen", "lightgun");
 	vxCrosshair = !optionIs(environ_cb, "arq_clsc_vx_crosshair", "disabled");
+	// Off unless chosen, as when the frontend gives no value
+	astroPenGun = optionIs(environ_cb, "arq_clsc_astro_pen", "lightgun");
+	bool const pen = astroPenGun || optionIs(environ_cb, "arq_clsc_astro_pen", "pointer");
+	astroCrosshair = !optionIs(environ_cb, "arq_clsc_astro_crosshair", "disabled");
+	if (pen != astroPen) {
+		astroPen = pen;
+		astroAimX = astroAimY = -1;
+		if (loaded && machine == MACHINE_ASTRO) {
+			giveDescriptors();
+		}
+	}
 	unsigned const view = optionIs(environ_cb, "arq_clsc_vx_3d_view", "right") ? VX_VIEW_RIGHT
 		: optionIs(environ_cb, "arq_clsc_vx_3d_view", "anaglyph") ? VX_VIEW_ANAGLYPH
 		: optionIs(environ_cb, "arq_clsc_vx_3d_view", "side") ? VX_VIEW_SIDE : VX_VIEW_LEFT;
@@ -1601,30 +1640,68 @@ static void runScv(void) {
 	video_cb(video, SCV_WIDTH, SCV_HEIGHT, SCV_WIDTH * sizeof(uint16_t));
 }
 
-// The light pen: where the pointer or the light gun points on the picture, and whether it's against the
-// screen (the pointer pressed, the trigger held)
-static void readPen(void) {
-	unsigned const device = vxPenGun ? RETRO_DEVICE_LIGHTGUN : RETRO_DEVICE_POINTER;
-	int16_t const x = input_state_cb(0, device, 0, vxPenGun ? RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X : RETRO_DEVICE_ID_POINTER_X);
-	int16_t const y = input_state_cb(0, device, 0, vxPenGun ? RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y : RETRO_DEVICE_ID_POINTER_Y);
-	bool const off = input_state_cb(0, device, 0, vxPenGun ? RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN
+// Where a light pen points on a picture `width` by `height`, from the pointer or the light gun, and whether
+// it's against the screen (the pointer pressed, the trigger held); false when it's off the picture
+static bool aimPen(bool gun, int width, int height, int* aimX, int* aimY, bool* down) {
+	unsigned const device = gun ? RETRO_DEVICE_LIGHTGUN : RETRO_DEVICE_POINTER;
+	int16_t const x = input_state_cb(0, device, 0, gun ? RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X : RETRO_DEVICE_ID_POINTER_X);
+	int16_t const y = input_state_cb(0, device, 0, gun ? RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y : RETRO_DEVICE_ID_POINTER_Y);
+	bool const off = input_state_cb(0, device, 0, gun ? RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN
 		: RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN) != 0;
-	bool const down = input_state_cb(0, device, 0, vxPenGun ? RETRO_DEVICE_ID_LIGHTGUN_TRIGGER
-		: RETRO_DEVICE_ID_POINTER_PRESSED) != 0;
+	*down = input_state_cb(0, device, 0, gun ? RETRO_DEVICE_ID_LIGHTGUN_TRIGGER : RETRO_DEVICE_ID_POINTER_PRESSED) != 0;
 	// -0x7FFF to 0x7FFF across the picture; 0x8000 (-32768) is off it, and a pointer that's only known
 	// while it touches (0, 0 otherwise) is nowhere until then
-	if (off || x == -0x8000 || y == -0x8000 || (!vxPenGun && !down && !x && !y)) {
-		vxAimX = vxAimY = -1;
-		vx.penDown = false;
+	if (off || x == -0x8000 || y == -0x8000 || (!gun && !*down && !x && !y)) {
+		*aimX = *aimY = -1;
+		*down = false;
+		return false;
+	}
+	int const ax = (int) (((int32_t) x + 0x7FFF) * width / 0xFFFF);
+	int const ay = (int) (((int32_t) y + 0x7FFF) * height / 0xFFFF);
+	*aimX = ax < 0 ? 0 : ax >= width ? width - 1 : ax;
+	*aimY = ay < 0 ? 0 : ay >= height ? height - 1 : ay;
+	return true;
+}
+
+// A pixel of the light pen's cross over the colour `under`: white or light grey over a dark colour, black or
+// dark grey over a light one, the first while the pen is against the screen
+static uint16_t crossOver(uint16_t under, bool down) {
+	unsigned const light = 2 * (under >> 11) + ((under >> 5) & 0x3F) + 2 * (under & 0x1F);
+	return light > 93 ? (down ? 0x0000 : 0x4208) : (down ? 0xFFFF : 0x8410);
+}
+
+// A small cross where a light pen points on the picture in `video` (`width` by `height`), standing out from
+// what it's over, and stronger while it's against the screen (a mouse's pointer, unlike the pen in a
+// player's hand, can't be seen)
+static void drawCrosshair(int width, int height, int aimX, int aimY, bool down) {
+	if (aimX < 0) {
 		return;
 	}
-	vxAimX = (int) (((int32_t) x + 0x7FFF) * VX_WIDTH / 0xFFFF);
-	vxAimY = (int) (((int32_t) y + 0x7FFF) * VX_HEIGHT / 0xFFFF);
-	vxAimX = vxAimX < 0 ? 0 : vxAimX >= VX_WIDTH ? VX_WIDTH - 1 : vxAimX;
-	vxAimY = vxAimY < 0 ? 0 : vxAimY >= VX_HEIGHT ? VX_HEIGHT - 1 : vxAimY;
-	vx.penX = (int16_t) vxAimX;
-	vx.penY = (int16_t) vxAimY;
+	for (int d = -4; d <= 4; d++) {
+		if (d >= -1 && d <= 1) {
+			continue;
+		}
+		int const x = aimX + d, y = aimY + d;
+		if (x >= 0 && x < width) {
+			uint16_t* const p = &video[aimY * width + x];
+			*p = crossOver(*p, down);
+		}
+		if (y >= 0 && y < height) {
+			uint16_t* const p = &video[y * width + aimX];
+			*p = crossOver(*p, down);
+		}
+	}
+}
+
+// The Vectrex's light pen
+static void readPen(void) {
+	bool down;
+	aimPen(vxPenGun, VX_WIDTH, VX_HEIGHT, &vxAimX, &vxAimY, &down);
 	vx.penDown = down;
+	if (vxAimX >= 0) {
+		vx.penX = (int16_t) vxAimX;
+		vx.penY = (int16_t) vxAimY;
+	}
 }
 
 // The Vectrex's picture to show: the grey one (through the overlay when there is one), or the imager's
@@ -1674,23 +1751,9 @@ static void vxVideo(void) {
 	}
 }
 
-// A small cross where the light pen points, bright while it's against the screen (a mouse's pointer, unlike
-// the pen in a player's hand, can't be seen)
 static void vxDrawCrosshair(void) {
-	if (vx.port2 != VX_LIGHT_PEN || !vxCrosshair || vxAimX < 0) {
-		return;
-	}
-	for (int d = -4; d <= 4; d++) {
-		if (d >= -1 && d <= 1) {
-			continue;
-		}
-		int const x = vxAimX + d, y = vxAimY + d;
-		if (x >= 0 && x < VX_WIDTH) {
-			video[vxAimY * VX_WIDTH + x] = vx.penDown ? 0xFFFF : 0x8410;
-		}
-		if (y >= 0 && y < VX_HEIGHT) {
-			video[y * VX_WIDTH + vxAimX] = vx.penDown ? 0xFFFF : 0x8410;
-		}
+	if (vx.port2 == VX_LIGHT_PEN && vxCrosshair) {
+		drawCrosshair(VX_WIDTH, VX_HEIGHT, vxAimX, vxAimY, vx.penDown);
 	}
 }
 
@@ -1895,6 +1958,13 @@ static void runAstro(void) {
 			input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_RSHIFT);
 		astro.keypad |= shift ? ASTRO_KEY_PERCENT : ASTRO_KEY_5;
 	}
+	// The light pen: its trigger held as the scan crosses where it points
+	bool penDown = false;
+	if (astroPen && aimPen(astroPenGun, ASTRO_WIDTH, ASTRO_HEIGHT, &astroAimX, &astroAimY, &penDown)) {
+		astro.penX = (int16_t) astroAimX;
+		astro.penY = (int16_t) astroAimY;
+	}
+	astro.penTrigger = penDown;
 	astroRunFrame(&astro);
 	if (astro.soundFrames) {
 		audio_batch_cb(astro.samples, (size_t) astro.soundFrames);
@@ -1908,6 +1978,9 @@ static void runAstro(void) {
 	}
 	for (unsigned i = 0; i < ASTRO_WIDTH * ASTRO_HEIGHT; i++) {
 		video[i] = astroColors[astro.picture[i]];
+	}
+	if (astroPen && astroCrosshair) {
+		drawCrosshair(ASTRO_WIDTH, ASTRO_HEIGHT, astroAimX, astroAimY, penDown);
 	}
 	video_cb(video, ASTRO_WIDTH, ASTRO_HEIGHT, ASTRO_WIDTH * sizeof(uint16_t));
 }
@@ -3240,6 +3313,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		astroPower(&astro);
 		memset(astroKnob, 0x80, sizeof(astroKnob));
+		astroAimX = astroAimY = -1;
 		loaded = true;
 		readOptions();
 		giveDescriptors();

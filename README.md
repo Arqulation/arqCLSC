@@ -336,7 +336,9 @@ controller 2 the left; the console's buttons answer to either.
 | Y, X, Select, Start | The console's buttons 1 to 4 (Time, Hold, Mode, Start) |
 
 On the Astrocade, controllers 1 to 4 are its four hand controllers, and the keypad is controller 1's
-and the computer's keyboard's.
+and the computer's keyboard's. With Light Pen set to Pointer or Light Gun, a light pen is in its socket:
+the mouse or the touchscreen points it, its trigger held while the button is or the screen is touched,
+or the light gun with its trigger; a crosshair shows where it points (Light Pen Crosshair).
 
 | Button | What it does |
 | --- | --- |
@@ -403,6 +405,8 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | | Controller Port 2 (Vectrex) | Auto, Controller, Light Pen, 3D Imager (Auto: the light pen or the 3D Imager for the games made for them, else a controller; applies on restart) |
 | Input: Light Guns and Mice | Light Pen (Vectrex) | Pointer, Light Gun |
 | | Light Pen Crosshair (Vectrex) | On, Off |
+| | Light Pen (Astrocade) | Off, Pointer, Light Gun (no cartridge is known to want one) |
+| | Light Pen Crosshair (Astrocade) | On, Off |
 | Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels) |
 
 3D Imager View starts as Left Eye: it shows the games' colours on any screen without glasses. The
@@ -590,7 +594,9 @@ says which files the table knows.
 - PV-1000: the controllers answer at once (the console's take a few dozen of the Z80's clocks), and
   turning the display on in the middle of a line doesn't draw the few pixels of noise the console does.
   The Z80's clock is MAME's (the notes don't give it).
-- Astrocade: the light pen isn't on a control yet. The commercial machine, the bank-switched 256K and
+- Astrocade: no cartridge is known to use the light pen, so it was checked only with the BIOS's own
+  feedback; how far from the beam a real pen sees it isn't known, so it latches the pixel it points at.
+  The commercial machine, the bank-switched 256K and
   512K cartridges, the cassette interface and the expansion port's RAM and I/O aren't there. The sound's
   noise and vibrato are MAME's, and the palette is MAME's. Achievements see the 4K of screen RAM, the
   console's only RAM.
