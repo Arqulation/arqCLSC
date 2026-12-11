@@ -3,8 +3,8 @@
 A libretro core, with its own standalone app, for classic consoles of the late 1970s and early
 1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, the Magnavox Odyssey² (Philips
 Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, the Emerson Arcadia
-2001 and the Interton VC 4000 (with their clones), the Casio PV-1000 and the Fairchild Channel F (with
-its European versions); more consoles of its time are to follow, one at a time.
+2001 and the Interton VC 4000 (with their clones), the Casio PV-1000, the Fairchild Channel F (with
+its European versions) and the Bally Astrocade; more consoles of its time are to follow, one at a time.
 
 ## Legal
 
@@ -12,8 +12,8 @@ its European versions); more consoles of its time are to follow, one at a time.
   dumped from your own cartridges or bought legally. arqCLSC doesn't support or promote piracy.
 - **Nothing is shared in netplay.** Each player needs their own copy of the game and of the BIOS.
 - **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment,
-  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio or Fairchild. Intellivision, Odyssey²,
-  Videopac, Adventure Vision, Arcadia, VC 4000, PV-1000 and Channel F are
+  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio, Fairchild or Bally. Intellivision, Odyssey²,
+  Videopac, Adventure Vision, Arcadia, VC 4000, PV-1000, Channel F and Astrocade are
   trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
   copyright.
 
@@ -139,6 +139,18 @@ its European versions); more consoles of its time are to follow, one at a time.
   - Cartridges of 2K to 6K, the 2102 RAM on two of them, the 2K of RAM at 2800 that the chess cartridge
     and homebrew games have, and the multicart's banks. NTSC (60 frames a second) or PAL (50), by the
     cartridge, its name or the option.
+- Astrocade games (`.bin`, known by the CRCs of MAME's list, or by a folder or name that says
+  `astrocade`, `astrocde` or `bally`), and the BIOS's own four; its BIOS goes in the system folder:
+  `astro.bin` loose or in MAME's `astrocde.zip` (or the earlier `ballyhlc.bin` or `bioswhit.bin`):
+  - The Z80 (Arqulators' shared one) at 1.79 MHz, its clock stalled at the start of each line and
+    held for the screen RAM as the designers' handbook says.
+  - The Data and Address chips: the 160 by 102 picture of 2-bit pixels in eight colours from a palette
+    of 256, with the colour boundary, the vertical blank line and the screen interrupt; the magic
+    writes (shift, flop, rotate, expand, OR and XOR, with the intercepts); the light pen's feedback.
+  - The I/O chip: the master oscillator with its vibrato or noise, the three tones and the noise, each
+    at its volume; the four hand controllers' sticks, triggers and knobs, and the 24-key keypad.
+  - Cartridges of up to 8K; 96 of the 133 in MAME's list (those needing a RAM expansion, a second
+    cartridge, a tool's own board or switches, or that don't run as dumped, are left out).
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
@@ -226,6 +238,19 @@ controller 2 the left; the console's buttons answer to either.
 | B, A | Pushed down, pulled up |
 | L, R | Twisted left, twisted right |
 | Y, X, Select, Start | The console's buttons 1 to 4 (Time, Hold, Mode, Start) |
+
+On the Astrocade, controllers 1 to 4 are its four hand controllers, and the keypad is controller 1's
+and the computer's keyboard's.
+
+| Button | What it does |
+| --- | --- |
+| D-pad, left stick | The stick |
+| B, A | The trigger |
+| Right stick | The knob, pointed (it springs back to where L and R left it) |
+| L, R | Turn the knob, moving things left and right |
+| Y, X, L2, R2 (controller 1) | Keys 1 to 4 |
+| Select, Start (controller 1) | Keys 0 and = |
+| Keyboard | Every key: the digits, the number pad's signs and Enter (=); Insert, Home and Page Up for C, up and down; Delete, End and Page Down for MR, MS and CH; Backspace for CE; Shift and 5 for % |
 
 ## Options
 
@@ -316,6 +341,10 @@ see the top of `tests/chfrun.c`). `f8test`, `cdp1802test` and `m6809test` check 
 CDP1802's and the 6809's instructions, cycles and interrupts against Fairchild's, RCA's and Motorola's
 manuals.
 
+`astrorun <bios> <game|-> <frames> [picture.ppm] [sound.raw]` runs the Astrocade the same way (`-` for
+the BIOS's own games; `INPUT=` lines for the hand controllers, the knobs, the keypad and the light pen,
+`STATE=n`; see the top of `tests/astrorun.c`).
+
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
 presses the controllers; `tools/intvtrace.py schedule` takes from its trace where MAME took each
@@ -367,6 +396,10 @@ says which files the table knows.
 - PV-1000: the controllers answer at once (the console's take a few dozen of the Z80's clocks), and
   turning the display on in the middle of a line doesn't draw the few pixels of noise the console does.
   The Z80's clock is MAME's (the notes don't give it).
+- Astrocade: the light pen isn't on a control yet. The commercial machine, the bank-switched 256K and
+  512K cartridges, the cassette interface and the expansion port's RAM and I/O aren't there. The sound's
+  noise and vibrato are MAME's, and the palette is MAME's. Achievements see the 4K of screen RAM, the
+  console's only RAM.
 
 ## Credits
 
@@ -421,6 +454,11 @@ RAM, the palettes, the tones) and Sean Riddle's Channel F notes (the cartridges,
 and, read for behaviour without code taken where those are silent, **MAME 0.289's Channel F driver**
 (GPL-2.0-or-later: Juergen Buchmueller, Frank Palazzolo, Sean Riddle; the ports, the palette, the
 sound's decay) and its **cartridges** (BSD-3-Clause, Fabio Priuli), and its software list (CC0).
+
+For the Astrocade: Dave Nutting Associates' "Home Video Game System" handbook (1978), the designers' own
+manual of the hardware; and, read for behaviour without code taken where it is silent, **MAME 0.289's
+Astrocade drivers and sound device** (BSD-3-Clause: Nicola Salmoria, Mike Coates, Frank Palazzolo, Aaron
+Giles, Dirk Best; the palette, the noise and vibrato) and its software list (CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,

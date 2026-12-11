@@ -10,6 +10,7 @@
 #include "vc4000/vc4000.h"
 #include "pv1000/pv1000.h"
 #include "channelf/channelf.h"
+#include "astrocade/astrocade.h"
 
 #include <file/archive_file.h>
 #include <file/file_path.h>
@@ -67,15 +68,16 @@ static struct Arc arc;
 static struct Vc vc;
 static struct Pv pv;
 static struct Chf chf;
+static struct Astro astro;
 // The console the game is for
-static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF } machine;
+static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF, MACHINE_ASTRO } machine;
 static bool loaded;
 static uint16_t colors[16];
 // The 16 colours' low and high bytes, for looking 16 pixels up at once
 static uint8_t colorLow[16], colorHigh[16];
 #define MOST(a, b) ((a) > (b) ? (a) : (b))
 static uint16_t video[MOST(MOST(MOST(MOST(INTV_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT),
-	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), CHF_WIDTH * CHF_HEIGHT))];
+	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT)))];
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
 // controller 1 plays the Odyssey²'s other joystick
@@ -264,6 +266,14 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 		info->timing.sample_rate = chfSoundHz(chf.pal);
 		return;
 	}
+	if (machine == MACHINE_ASTRO) {
+		// A pixel is two clocks of 7M (the crystal over 2) wide and two lines high
+		info->geometry = (struct retro_game_geometry) { ASTRO_WIDTH, ASTRO_HEIGHT, ASTRO_WIDTH, ASTRO_HEIGHT,
+			(float) ASTRO_ASPECT };
+		info->timing.fps = astroFps(&astro);
+		info->timing.sample_rate = astroSoundHz(&astro);
+		return;
+	}
 	if (machine == MACHINE_O2) {
 		info->geometry = (struct retro_game_geometry) { O2_WIDTH, O2_HEIGHT, O2_WIDTH, O2_HEIGHT, 4.0f / 3.0f };
 		info->timing.fps = o2Fps(&o2);
@@ -291,6 +301,8 @@ void retro_reset(void) {
 		pvReset(&pv);
 	} else if (loaded && machine == MACHINE_CHF) {
 		chfReset(&chf);
+	} else if (loaded && machine == MACHINE_ASTRO) {
+		astroReset(&astro);
 	} else if (loaded && machine == MACHINE_O2) {
 		o2Reset(&o2);
 	} else if (loaded) {
@@ -394,6 +406,38 @@ static void giveDescriptors(void) {
 				RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
+		}
+		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		return;
+	}
+	if (machine == MACHINE_ASTRO) {
+		static const struct {
+			unsigned id;
+			const char* name;
+		} astroButtons[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_UP, "Up" }, { RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },
+			{ RETRO_DEVICE_ID_JOYPAD_B, "Trigger" }, { RETRO_DEVICE_ID_JOYPAD_A, "Trigger" },
+			{ RETRO_DEVICE_ID_JOYPAD_L, "Knob (Left)" }, { RETRO_DEVICE_ID_JOYPAD_R, "Knob (Right)" },
+		}, astroKeys[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_Y, "Key 1" }, { RETRO_DEVICE_ID_JOYPAD_X, "Key 2" },
+			{ RETRO_DEVICE_ID_JOYPAD_L2, "Key 3" }, { RETRO_DEVICE_ID_JOYPAD_R2, "Key 4" },
+			{ RETRO_DEVICE_ID_JOYPAD_SELECT, "Key 0" }, { RETRO_DEVICE_ID_JOYPAD_START, "Key =" },
+		};
+		for (unsigned port = 0; port < 4; port++) {
+			for (size_t i = 0; i < sizeof(astroButtons) / sizeof(*astroButtons); i++) {
+				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, astroButtons[i].id, astroButtons[i].name };
+			}
+			for (size_t i = 0; port == 0 && i < sizeof(astroKeys) / sizeof(*astroKeys); i++) {
+				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, astroKeys[i].id, astroKeys[i].name };
+			}
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+				RETRO_DEVICE_ID_ANALOG_X, "Knob" };
 		}
 		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
 		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
@@ -1224,6 +1268,109 @@ static void runChf(void) {
 	video_cb(video, CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH * sizeof(uint16_t));
 }
 
+// The Astrocade's knobs as L and R have turned them, kept in its states (as the frontend's inputs aren't)
+// so that run-ahead and netplay turn them the same; and its palette as the frontend's colours
+static uint8_t astroKnob[4];
+static uint16_t astroColors[ASTRO_COLORS];
+
+// The Astrocade: each hand controller's stick (the pad or the left stick), trigger (B or A) and knob (the
+// right stick, pushed, points it, and springs back to where L and R, held, have turned it); and the
+// keypad from controller 1's buttons (1-4, 0 and =) and the computer's keyboard (all 24 keys)
+static void runAstro(void) {
+	static const struct {
+		unsigned id;
+		uint8_t bit;
+	} ways[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_UP, ASTRO_UP }, { RETRO_DEVICE_ID_JOYPAD_DOWN, ASTRO_DOWN },
+		{ RETRO_DEVICE_ID_JOYPAD_LEFT, ASTRO_LEFT }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, ASTRO_RIGHT },
+		{ RETRO_DEVICE_ID_JOYPAD_B, ASTRO_TRIGGER }, { RETRO_DEVICE_ID_JOYPAD_A, ASTRO_TRIGGER },
+	};
+	static const struct {
+		unsigned id;
+		uint32_t key;
+	} padKeys[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_Y, ASTRO_KEY_1 }, { RETRO_DEVICE_ID_JOYPAD_X, ASTRO_KEY_2 },
+		{ RETRO_DEVICE_ID_JOYPAD_L2, ASTRO_KEY_3 }, { RETRO_DEVICE_ID_JOYPAD_R2, ASTRO_KEY_4 },
+		{ RETRO_DEVICE_ID_JOYPAD_SELECT, ASTRO_KEY_0 }, { RETRO_DEVICE_ID_JOYPAD_START, ASTRO_KEY_EQUALS },
+	};
+	// The digits, the number pad's signs, and the block above the arrows as the keypad's top two rows
+	// (Insert C, Home up, Page Up down; Delete MR, End MS, Page Down CH); Backspace is CE, Shift and 5 %
+	static const struct {
+		unsigned key;
+		uint32_t astroKey;
+	} keyboard[] = {
+		{ RETROK_KP0, ASTRO_KEY_0 }, { RETROK_KP1, ASTRO_KEY_1 }, { RETROK_KP2, ASTRO_KEY_2 }, { RETROK_KP3, ASTRO_KEY_3 },
+		{ RETROK_KP4, ASTRO_KEY_4 }, { RETROK_KP5, ASTRO_KEY_5 }, { RETROK_KP6, ASTRO_KEY_6 }, { RETROK_KP7, ASTRO_KEY_7 },
+		{ RETROK_KP8, ASTRO_KEY_8 }, { RETROK_KP9, ASTRO_KEY_9 },
+		{ RETROK_0, ASTRO_KEY_0 }, { RETROK_1, ASTRO_KEY_1 }, { RETROK_2, ASTRO_KEY_2 }, { RETROK_3, ASTRO_KEY_3 },
+		{ RETROK_4, ASTRO_KEY_4 }, { RETROK_6, ASTRO_KEY_6 }, { RETROK_7, ASTRO_KEY_7 },
+		{ RETROK_8, ASTRO_KEY_8 }, { RETROK_9, ASTRO_KEY_9 },
+		{ RETROK_KP_PERIOD, ASTRO_KEY_POINT }, { RETROK_PERIOD, ASTRO_KEY_POINT },
+		{ RETROK_KP_ENTER, ASTRO_KEY_EQUALS }, { RETROK_KP_EQUALS, ASTRO_KEY_EQUALS }, { RETROK_EQUALS, ASTRO_KEY_EQUALS },
+		{ RETROK_KP_PLUS, ASTRO_KEY_PLUS }, { RETROK_KP_MINUS, ASTRO_KEY_MINUS }, { RETROK_MINUS, ASTRO_KEY_MINUS },
+		{ RETROK_KP_MULTIPLY, ASTRO_KEY_TIMES }, { RETROK_KP_DIVIDE, ASTRO_KEY_DIVIDE }, { RETROK_SLASH, ASTRO_KEY_DIVIDE },
+		{ RETROK_INSERT, ASTRO_KEY_C }, { RETROK_HOME, ASTRO_KEY_UP }, { RETROK_PAGEUP, ASTRO_KEY_DOWN },
+		{ RETROK_DELETE, ASTRO_KEY_MR }, { RETROK_END, ASTRO_KEY_MS }, { RETROK_PAGEDOWN, ASTRO_KEY_CH },
+		{ RETROK_BACKSPACE, ASTRO_KEY_CE },
+	};
+	for (unsigned port = 0; port < 4; port++) {
+		uint8_t held = 0;
+		for (size_t i = 0; i < sizeof(ways) / sizeof(*ways); i++) {
+			if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, ways[i].id)) {
+				held |= ways[i].bit;
+			}
+		}
+		int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+		int const y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+		held |= (uint8_t) ((x < -0x4000 ? ASTRO_LEFT : x > 0x4000 ? ASTRO_RIGHT : 0) | (y < -0x4000 ? ASTRO_UP : y > 0x4000 ? ASTRO_DOWN : 0));
+		astro.handle[port] = held;
+		// The games move things left as the knob's reading rises, so L raises it and the stick's right lowers
+		int turned = astroKnob[port];
+		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L)) {
+			turned += 4;
+		}
+		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R)) {
+			turned -= 4;
+		}
+		astroKnob[port] = (uint8_t) (turned < 0 ? 0 : turned > 0xFF ? 0xFF : turned);
+		int const knob = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
+		int const pointed = 0x80 - knob / 256;
+		astro.knob[port] = knob < -0x1000 || knob > 0x1000 ? (uint8_t) (pointed < 0 ? 0 : pointed > 0xFF ? 0xFF : pointed)
+			: astroKnob[port];
+	}
+	astro.keypad = 0;
+	for (size_t i = 0; i < sizeof(padKeys) / sizeof(*padKeys); i++) {
+		if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, padKeys[i].id)) {
+			astro.keypad |= padKeys[i].key;
+		}
+	}
+	for (size_t i = 0; i < sizeof(keyboard) / sizeof(*keyboard); i++) {
+		if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, keyboard[i].key)) {
+			astro.keypad |= keyboard[i].astroKey;
+		}
+	}
+	if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_5)) {
+		bool const shift = input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_LSHIFT) ||
+			input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_RSHIFT);
+		astro.keypad |= shift ? ASTRO_KEY_PERCENT : ASTRO_KEY_5;
+	}
+	astroRunFrame(&astro);
+	if (astro.soundFrames) {
+		audio_batch_cb(astro.samples, (size_t) astro.soundFrames);
+	}
+	int enabled = RETRO_AV_ENABLE_VIDEO;
+	bool dupe = false;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && !(enabled & RETRO_AV_ENABLE_VIDEO) &&
+		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
+		video_cb(NULL, ASTRO_WIDTH, ASTRO_HEIGHT, ASTRO_WIDTH * sizeof(uint16_t));
+		return;
+	}
+	for (unsigned i = 0; i < ASTRO_WIDTH * ASTRO_HEIGHT; i++) {
+		video[i] = astroColors[astro.picture[i]];
+	}
+	video_cb(video, ASTRO_WIDTH, ASTRO_HEIGHT, ASTRO_WIDTH * sizeof(uint16_t));
+}
+
 static void runPv(void) {
 	static const struct {
 		unsigned id;
@@ -1286,6 +1433,10 @@ void retro_run(void) {
 	}
 	if (machine == MACHINE_CHF) {
 		runChf();
+		return;
+	}
+	if (machine == MACHINE_ASTRO) {
+		runAstro();
 		return;
 	}
 	if (machine == MACHINE_O2) {
@@ -1721,6 +1872,33 @@ static uint8_t* chfBios(bool pal) {
 	return both;
 }
 
+// Whether a game's path names the Astrocade (MAME's list's name for it, the console's, its maker's)
+static bool astroPath(const char* path) {
+	char lower[4096];
+	size_t n = 0;
+	for (; path && path[n] && n < sizeof(lower) - 1; n++) {
+		lower[n] = (char) tolower((unsigned char) path[n]);
+	}
+	lower[n] = 0;
+	return strstr(lower, "astrocade") || strstr(lower, "astrocde") || strstr(lower, "bally");
+}
+
+// The Astrocade's BIOS: the Professional Arcade's (astro.bin), else the earlier Home Library Computer's
+// or Computer System's, loose or in MAME's zips (split or merged)
+static uint8_t* astroBios(void) {
+	static const char* const files[][2] = {
+		{ "astrocde.zip", "astro.bin" }, { "astrocdl.zip", "ballyhlc.bin" }, { "astrocde.zip", "ballyhlc.bin" },
+		{ "astrocdw.zip", "bioswhit.bin" }, { "astrocde.zip", "bioswhit.bin" },
+	};
+	for (size_t i = 0; i < sizeof(files) / sizeof(*files); i++) {
+		uint8_t* const rom = biosIn(files[i][0], files[i][1], files[i][1], files[i][1], 0x2000);
+		if (rom) {
+			return rom;
+		}
+	}
+	return NULL;
+}
+
 // Whether a game's path names the PV-1000 (MAME's list's name for it, and the console's)
 static bool pvPath(const char* path) {
 	char lower[4096];
@@ -1829,6 +2007,37 @@ bool retro_load_game(const struct retro_game_info* game) {
 			return false;
 		}
 		chfPower(&chf, pal);
+		loaded = true;
+		readOptions();
+		giveDescriptors();
+		showOptions();
+		bool achievements = true;
+		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
+		return true;
+	}
+	// The Astrocade's, by MAME's list or by a path that names it
+	if (ok && (astroKnows(data, size) || (size <= 0x2000 && astroPath(game->path)))) {
+		machine = MACHINE_ASTRO;
+		uint8_t* const biosRom = astroBios();
+		ok = biosRom && astroLoad(&astro, biosRom, 0x2000, data, size);
+		free(biosRom);
+		free(unpacked);
+		unpacked = NULL;
+		free(unpackedCfg);
+		unpackedCfg = NULL;
+		if (!ok) {
+			struct retro_message message = { biosRom ? "arqCLSC: this Astrocade game couldn't be loaded (8K at most)"
+				: "arqCLSC: the Astrocade needs its BIOS in the system folder: astro.bin, or MAME's astrocde.zip", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+			machine = MACHINE_INTV;
+			return false;
+		}
+		for (unsigned i = 0; i < ASTRO_COLORS; i++) {
+			uint32_t const c = astroPalette[i];
+			astroColors[i] = (uint16_t) (((c >> 19) & 0x1F) << 11 | ((c >> 10) & 0x3F) << 5 | ((c >> 3) & 0x1F));
+		}
+		astroPower(&astro);
+		memset(astroKnob, 0x80, sizeof(astroKnob));
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -1960,6 +2169,8 @@ void retro_unload_game(void) {
 		pvUnload(&pv);
 	} else if (loaded && machine == MACHINE_CHF) {
 		chfUnload(&chf);
+	} else if (loaded && machine == MACHINE_ASTRO) {
+		astroUnload(&astro);
 	} else if (loaded && machine == MACHINE_INTV) {
 		intvUnload(&intv);
 	}
@@ -1976,7 +2187,8 @@ unsigned retro_get_region(void) {
 size_t retro_serialize_size(void) {
 	return !loaded ? 0 : machine == MACHINE_AV ? avStateSize(&av) : machine == MACHINE_ARC ? arcStateSize(&arc)
 		: machine == MACHINE_VC ? vcStateSize(&vc) : machine == MACHINE_PV ? pvStateSize()
-		: machine == MACHINE_CHF ? chfStateSize() : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
+		: machine == MACHINE_CHF ? chfStateSize() : machine == MACHINE_ASTRO ? astroStateSize(&astro) + sizeof(astroKnob)
+		: machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
 }
 
 bool retro_serialize(void* data, size_t size) {
@@ -1993,6 +2205,9 @@ bool retro_serialize(void* data, size_t size) {
 		pvSaveState(&pv, data);
 	} else if (machine == MACHINE_CHF) {
 		chfSaveState(&chf, data);
+	} else if (machine == MACHINE_ASTRO) {
+		astroSaveState(&astro, data);
+		memcpy((uint8_t*) data + astroStateSize(&astro), astroKnob, sizeof(astroKnob));
 	} else if (machine == MACHINE_O2) {
 		o2SaveState(&o2, data);
 	} else {
@@ -2032,6 +2247,14 @@ bool retro_unserialize(const void* data, size_t size) {
 	}
 	if (machine == MACHINE_CHF) {
 		return chfLoadState(&chf, data, size);
+	}
+	if (machine == MACHINE_ASTRO) {
+		size_t const own = astroStateSize(&astro);
+		if (size < own + sizeof(astroKnob) || !astroLoadState(&astro, data, own)) {
+			return false;
+		}
+		memcpy(astroKnob, (const uint8_t*) data + own, sizeof(astroKnob));
+		return true;
 	}
 	if (machine == MACHINE_O2) {
 		if (!o2LoadState(&o2, data, size)) {
@@ -2078,6 +2301,10 @@ void* retro_get_memory_data(unsigned id) {
 		// The F8's 64 bytes of scratchpad, the console's only RAM
 		return id == RETRO_MEMORY_SYSTEM_RAM ? chf.m.cpu.r : NULL;
 	}
+	if (machine == MACHINE_ASTRO) {
+		// The 4K of screen RAM at 4000, the console's only RAM, which the games keep their variables in too
+		return id == RETRO_MEMORY_SYSTEM_RAM ? astro.m.ram : NULL;
+	}
 	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? o2Memory : NULL;
 	}
@@ -2106,6 +2333,9 @@ size_t retro_get_memory_size(unsigned id) {
 	}
 	if (machine == MACHINE_CHF) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(chf.m.cpu.r) : 0;
+	}
+	if (machine == MACHINE_ASTRO) {
+		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(astro.m.ram) : 0;
 	}
 	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(o2Memory) : 0;
