@@ -5,8 +5,8 @@ A libretro core, with its own standalone app, for classic consoles of the late 1
 Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, the Emerson Arcadia
 2001 and the Interton VC 4000 (with their clones), the Casio PV-1000, the Fairchild Channel F (with
 its European versions), the Bally Astrocade, the RCA Studio II (with its colour clones, the Victory
-MPT-02 and the Toshiba Visicom), the GCE Vectrex and the Epoch Super Cassette Vision (with its European
-version); more consoles of its time are to follow, one at a time.
+MPT-02 and the Toshiba Visicom), the GCE Vectrex, the Epoch Cassette Vision and the Epoch Super
+Cassette Vision (with its European version); more consoles of its time are to follow, one at a time.
 
 ## Legal
 
@@ -16,8 +16,8 @@ version); more consoles of its time are to follow, one at a time.
 - **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment,
   Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio, Fairchild, Bally, RCA, Soundic, Toshiba,
   GCE, Milton Bradley, Epoch or Yeno. Intellivision, Odyssey², Videopac, Adventure Vision, Arcadia, VC
-  4000, PV-1000, Channel F, Astrocade, Studio II, Victory, Visicom, Vectrex and Super Cassette Vision are
-  trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
+  4000, PV-1000, Channel F, Astrocade, Studio II, Victory, Visicom, Vectrex, Cassette Vision and Super Cassette
+  Vision are trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
   copyright.
 
 ## What it runs
@@ -227,6 +227,15 @@ version); more consoles of its time are to follow, one at a time.
     (`.srm`).
   - Overlays: a PNG of a game's overlay tints its picture, the beam's light through its colour (see
     [Vectrex overlays](#vectrex-overlays)).
+- Cassette Vision games: MAME's sets (an archive of the program and the patterns, 3840 and 1232
+  bytes), or the two joined in that order as one file; known by the CRCs of MAME's list, or a folder or
+  name that says `cassvisn` or `cassette vision`. The console needs no BIOS: it has no processor, each
+  cartridge carrying its own.
+  - NEC's uPD777 in each cartridge (and its uPD774 and uPD778 kin), written from its designer's own
+    notes on it: its instructions at 1.43 MHz, one a clock; its 75 dots across and 239 lines
+    (interlaced), the sprites' patterns with their bent and repeated rows, the line buffers, the
+    colours and the background; its two square-wave tones; the console's push buttons, levers, knobs
+    and slide switch, wired to the chip as each cartridge wires them.
 - Super Cassette Vision games (`.bin`, or MAME's sets, those in two parts put together; known by the
   CRCs of MAME's list, or a folder or name that says `scv` or `super cassette vision`); its ROMs go in
   the system folder: MAME's `scv.zip`, or `upd7801g.s01`, `epochtv.chr.s02` and `upd1771c-017.s03`
@@ -373,6 +382,18 @@ With the light pen or the 3D Imager in the second port there's no second control
 the mouse or the touchscreen (against the screen while the button is held or the screen touched), or,
 with Light Pen set to Light Gun, the light gun (against the screen while the trigger is held). A
 crosshair shows where it points (Light Pen Crosshair).
+
+On the Cassette Vision, each controller is one side of the console:
+
+| Button | What it does |
+| --- | --- |
+| D-pad left, right | The lever (both at once is its middle) |
+| B, A | Push buttons 1 and 2 (controller 2: 3 and 4) |
+| Left stick, right stick (left and right) | Turn the upper and the lower knob |
+| Start, Select, X (controller 1) | Start, select and option |
+| L, R (controller 1) | Move the slide switch a step left or right |
+
+The knobs and the slide switch stay where they're left, and are kept in the save states.
 
 On the Super Cassette Vision, controller 1 also has the console's keypad and Pause button:
 
@@ -525,6 +546,11 @@ top of `tests/s2run.c`).
 of the CPU's, the VIA's, the beam's and the 3D Imager's state, `SHOTS=n`, `REPLAY=f`, `FOLLOW=1`; see
 the top of `tests/vxrun.c`).
 
+`cvrun <set> <frames> [picture.ppm] [sound.raw]` runs a Cassette Vision cartridge (the program and
+the patterns joined; `INPUT=` lines for the buttons, the slide and the knobs, `DUMP=`, `SHOTS=n`,
+`STATE=n`, `RESET=n`; see the top of `tests/cvrun.c`), and says how many instructions the design note
+doesn't list the game ran.
+
 `scvrun <dir> <game> <frames> [picture.ppm] [sound.raw]` runs the Super Cassette Vision the same way
 (the console's three ROMs in the folder by MAME's names; `PAL=1`, `INPUT=` lines for the controllers,
 the keypad and Pause, `DUMP=`, `SHOTS=n`, `STATE=n`, `RESET=n`; see the top of `tests/scvrun.c`).
@@ -622,6 +648,12 @@ says which files the table knows.
   a fixed 30,000 cycles, the time the executive ROM paces its refresh to. One prototype's dump calls into
   the middle of an instruction and hangs after about 22 seconds of its attract mode; the other dump of
   the same game plays.
+- Cassette Vision: Epoch published nothing, and the chip's designer's notes don't cover every
+  instruction or cartridge. Two subtractions the games use are taken as MAME reads them; that comparing
+  a sprite's first word ignores its PRIO bit is inferred from the games; three cartridges' wiring isn't
+  in the designer's table and is taken from how their programs read the controls (see the notes at the
+  end of `src/cv/cv.c`). The sound's filtering and the knobs' range aren't measured on a console. The
+  chip's gun port is never driven, as nothing here has a gun.
 - Super Cassette Vision: Epoch published nothing. The video chip's timing, its hold on the CPU, its
   registers and its sprites follow a probe of a real one; the rest follows MAME, and the European
   console, which nobody has measured, is taken to be the Japanese one at MAME's crystal and 294 lines.
@@ -716,6 +748,12 @@ taken where those are silent, **MAME 0.289's Vectrex driver and 6522 VIA** (BSD-
 Rosenhauer, Peter Trauner; the analog side's scale and delay, the ports' wiring, the 3D Imager's discs
 and the eye each half turn is for, the RAM cartridges)
 and its software list (CC0).
+
+For the Cassette Vision: **the uPD777's designer's notes** (his "uPD777 Design Note", with the
+instruction set and the chip as Verilog he wrote to reproduce it, his "777 to YUV" system design, and
+his drawings of the console and the cartridges, at oguchi-rd.com); and, read for behaviour without code
+taken, **MAME 0.289's cassvisn driver** (the two subtractions the design note leaves out) and its
+software list (CC0).
 
 For the Super Cassette Vision: NEC's uPD7801 data sheet (its 1982 Microcomputer Catalog); **David
 Hunter's notes on probing a console's TV-1** (`doc/epochtv1.txt` of his SuperCassetteVision_MiSTer
