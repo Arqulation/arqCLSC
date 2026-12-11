@@ -61,7 +61,7 @@ void o2ChessRun(struct O2* o, int32_t dot) {
 		return;
 	}
 	// Its clock times 5 a dot, against the dot clock times 5 a clock of its own
-	int64_t const threshold = o->pal ? 35468952 : 35795450;
+	int64_t const threshold = o2DotClock5(o);
 	c->credit += (int64_t) (dot - c->dot) * 22168095;
 	c->dot = dot;
 	if (c->held) {

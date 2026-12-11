@@ -13,6 +13,12 @@ static uint32_t cheevosConsole(const uint8_t* data, size_t size) {
 	return RC_CONSOLE_INTELLIVISION;
 }
 
+// The only files the core takes after a game's loaded are the Home Computer Module's tapes
+static const char* const tapeFiles[] = { "wav", NULL };
+
 const struct AppHooks appHooks = {
 	.cheevosConsole = cheevosConsole,
+	.discMenu = "Tapes",
+	.disc = "Tape",
+	.discFiles = tapeFiles,
 };

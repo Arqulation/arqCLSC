@@ -22,16 +22,23 @@
 // Time is counted in dots, the 8244's pixel clock (its clock times 2: the NTSC console's 7.159 MHz
 // crystal, the PAL one's 17.734 MHz over 5 times 2): 455 a line, 263 lines a frame (the 8245, 456 and
 // 313); the 8048's machine cycle (15 of its clock: the crystal times 3/4 over 15, or 17.734 MHz over 3
-// over 15) is 20 dots (18 on the PAL console).
+// over 15) is 20 dots (18 on the PAL console). The French C52 runs both from a 17.812 MHz crystal
+// instead, so 18 dots still; Brandt's Jopac its 8048 from a 5.911 MHz crystal and its 8245 and EF9340/41
+// from one of 3.5625 MHz, so 18.08 dots (18 and a fraction kept in 5911ths).
 
 // The picture: 360 dots by 243 lines from the top left of the 8244's frame, as MAME shows it; each of the
 // 8244's pixels is two dots wide, but a sprite can be shifted by one
 enum { O2_WIDTH = 360, O2_HEIGHT = 243 };
-#define O2_NTSC_DOT_HZ 7159090.0
-#define O2_PAL_DOT_HZ (17734476.0 / 5 * 2)
+
+// The consoles (O2.console, set before o2Load): the Odyssey² or Videopac (O2.pal picks which); the
+// French Videopac C52 (the Videopac on a crystal of its own, with its own BIOS); the Videopac+ G7400; the
+// Jopac JO7400, Brandt's Videopac+ for France (another clock for its video chips, its own BIOS, and an
+// RGB output); and the Odyssey³ Command Center, Magnavox's prototype of an American Videopac+ (its 8244
+// NTSC, its own BIOS and keyboard)
+enum { O2_CONSOLE_ODYSSEY2, O2_CONSOLE_C52, O2_CONSOLE_G7400, O2_CONSOLE_JOPAC, O2_CONSOLE_ODYSSEY3 };
 
 // The sound, a sample each line (the 8244 clocks its shift register at lines' ends): 15,734 a second,
-// 15,556 for PAL
+// 15,556 for PAL (15,625 on the C52 and the Jopac)
 enum { O2_SOUND_MAX = 320 };
 
 // The joysticks' bits, as the 74156 puts them on the BUS (inverted: 0 for held): up, right, down, left,
@@ -52,6 +59,10 @@ enum {
 	O2_KEY_LESS,
 	O2_KEY_SHIFT = 56, O2_KEY_BREAK, O2_KEY_CONTROL, O2_KEY_ESCAPE = 63,
 	O2_KEYS = 64,
+	// The Odyssey³'s keyboard has row 6 as an American typewriter's: ] (and }), Lock, the comma (<),
+	// the semicolon (:), - (_), the apostrophe ("), [ ({) and = (+)
+	O3_KEY_RIGHT_BRACKET = 48, O3_KEY_COMMA = 50, O3_KEY_SEMICOLON, O3_KEY_MINUS, O3_KEY_QUOTE,
+	O3_KEY_LEFT_BRACKET, O3_KEY_EQUALS,
 };
 
 // The 8244: its registers ($00-$FF as the 8048 reaches them through MOVX with P13 low), and what it keeps
@@ -120,7 +131,43 @@ struct O2Chess {
 	int64_t credit;
 };
 
-// What's saved: everything but the ROMs
+// The Home Computer Module (Philips C7420), for the Videopac+: a Z80 at 3.547 MHz with its own 16K of
+// ROM (its BASIC) and 16K of RAM, which talks to the 8048 through two latches, and the interface of a
+// cassette recorder
+struct O2Computer {
+	struct Z80 cpu;
+	uint8_t ram[0x4000];
+	// The latch the Z80 writes and the 8048 reads, and whether it's been read since (T0 is high until
+	// it is); the latch the 8048 writes and the Z80 reads
+	uint8_t toConsole, fromConsole;
+	bool toConsoleFull;
+	// P10 low pulls its INT; P10 and P11 both low hold it reset
+	bool irq, held;
+	// The cassette port's last write (bit 7 the recorder's motor, bit 0 a tone, bit 1 the tone's
+	// polarity), and whether the recorder records (from the first tone sent with the motor running
+	// until it stops)
+	uint8_t cassette;
+	bool recording;
+	// Its clocks since power, the dot it has run to and the clocks it's owed, in 1/(the dot clock times
+	// 5) of one
+	uint64_t clock;
+	int32_t dot;
+	int64_t credit;
+	// The tape: where it was (in the Z80's clocks since the tape went in) at the clock given, and the
+	// sample up to which a recording has been written
+	uint64_t tapeAt, tapeSince;
+	uint32_t recordedTo;
+};
+
+// The recorder's tape (not saved): signed 8-bit samples, rate a second, centred and scaled so that a
+// tone reaches past half way; changed when a recording has been made on it since it went in
+struct O2Tape {
+	int8_t* samples;
+	uint32_t length, capacity, rate;
+	bool changed;
+};
+
+// What's saved: everything but the ROMs (and the Jopac's fraction of a dot and the C7420's, after)
 struct O2Machine {
 	struct Mcs48 cpu;
 	struct O2Vdc vdc;
@@ -158,8 +205,16 @@ struct O2 {
 	uint8_t* speech;
 	// The Chess Module's 8K of ROM, NULL without it
 	uint8_t* chessRom;
-	// The PAL console (8245) rather than the NTSC one: set before o2Reset
+	// The PAL console (8245) rather than the NTSC one: set before o2Reset; and the console (O2_CONSOLE_*)
 	bool pal;
+	uint8_t console;
+	// The Jopac's dot clock past its whole dots, in 5911ths of one (saved after o2Machine on it)
+	uint32_t dotFraction;
+	// The Home Computer Module's 16K of ROM, NULL without it; the module (saved after o2Machine with it)
+	// and its recorder's tape
+	uint8_t* computerRom;
+	struct O2Computer computer;
+	struct O2Tape tape;
 	// The Videopac+ (set by o2PlugPlus) with the EF9340/41's character set (128 characters, then 128
 	// mosaics, of 10 rows); and the cartridge's B pin (set for the games made for the Videopac+), which
 	// keeps the 8245's colours to where the EF9340 shows a character
@@ -187,9 +242,12 @@ enum { O2_BOARD_ROM, O2_BOARD_DATA, O2_BOARD_LATCH, O2_BOARD_PAGES };
 int32_t o2FrameDots(const struct O2*);
 double o2Fps(const struct O2*);
 double o2SoundRate(const struct O2*);
+// The dot clock times 5 (a whole number of hertz on every console)
+int32_t o2DotClock5(const struct O2*);
 // The colours MAME gives the Odyssey² (measured from a Videopac's picture), by the 8244's colour number,
-// as 0xRRGGBB
+// as 0xRRGGBB; and the 8245's at its RGB pins, as the Jopac shows them
 uint32_t o2Color(int);
+uint32_t o2RgbColor(int);
 // Takes the cartridge (copied), its board known by its CRC (MAME's list); false if it isn't a size it
 // can be
 bool o2Load(struct O2*, const uint8_t* cart, size_t size);
@@ -210,11 +268,34 @@ void o2ChessPort(struct O2*, uint8_t p1);
 void o2ChessPower(struct O2*);
 void o2ChessReset(struct O2*);
 void o2ChessLoaded(struct O2*);
-// Whether a game (by its ROM) was made for the Videopac+: its B pin is set, MAME's list says
+// Whether a game (by its ROM) was made for the Videopac+: its B pin is set, MAME's list says; and the
+// console it was made for (O2_CONSOLE_G7400, O2_CONSOLE_JOPAC for Brandt's, O2_CONSOLE_ODYSSEY3 for the
+// Odyssey³'s prototypes, as MAME's list has them)
 bool o2ForPlus(const uint8_t* cart, size_t size);
-// Makes the console a Videopac+ (before o2Power; the PAL one, its BIOS in bios): the EF9340/41's 2.5K
-// character set, and the cartridge's B pin
+int o2PlusConsole(const uint8_t* cart, size_t size);
+// Makes the console a Videopac+ (before o2Power, with console set to the Jopac or the Odyssey³ for one of
+// those, else the G7400; its BIOS in bios): the EF9340/41's 2.5K character set, and the cartridge's B pin
 void o2PlugPlus(struct O2*, const uint8_t* charset, bool bPin);
+// Whether a game (by its ROM) is the Home Computer Module's (its 8048's 2K), and plugging the module in
+// (before o2Power) with its Z80's 16K of ROM; false without the memory
+bool o2IsComputer(const uint8_t* cart, size_t size);
+bool o2PlugComputer(struct O2*, const uint8_t* rom);
+// The module's side, for o2.c (computer.c): run to a dot of the frame, T0, the latch read and written,
+// P1 written, power, reset, a state put back
+void o2ComputerRun(struct O2*, int32_t dot);
+int o2ComputerT0(struct O2*);
+uint8_t o2ComputerRead(struct O2*);
+void o2ComputerWrite(struct O2*, uint8_t value);
+void o2ComputerPort(struct O2*, uint8_t p1);
+void o2ComputerPower(struct O2*);
+void o2ComputerReset(struct O2*);
+void o2ComputerLoaded(struct O2*);
+// The recorder: a tape put in, rewound (a WAV file of 8-bit or 16-bit PCM, or a blank tape for NULL;
+// false for a file it can't read, or without the memory), and taken out; the tape as a WAV file
+// (malloc'd, its size in size)
+bool o2TapeInsert(struct O2*, const uint8_t* wav, size_t size);
+void o2TapeEject(struct O2*);
+uint8_t* o2TapeWav(const struct O2*, size_t* size);
 void o2Unload(struct O2*);
 // Power on (RAM and registers cleared) and the console's reset button (the 8048 alone)
 void o2Power(struct O2*);

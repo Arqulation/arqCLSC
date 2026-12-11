@@ -114,15 +114,18 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Applies on Restart.",
 		NULL, "system", { { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "NTSC" },
 	{ "arq_clsc_o2_console", "Console", NULL,
-		"Auto: the Videopac+ (G7400) for the games made for it, else the Odyssey² or Videopac. Videopac+: "
-		"every game on it, as some older ones were sold for it too. It needs its BIOS (g7400.bin) and MAME's "
-		"ef9340_1.zip in the system folder, and is always PAL. Applies on Restart.",
-		NULL, "system", { { "Auto", NULL }, { "Odyssey2", "Odyssey² / Videopac" }, { "Videopac+", NULL }, { NULL, NULL } },
+		"Auto: the Videopac+ (G7400) for the games made for it (the Jopac for Brandt's, the Odyssey³ for its "
+		"prototypes), else the Odyssey² or Videopac. The others play every game on that console (the French "
+		"C52 a little faster, the Jopac in RGB colours, the Odyssey³ at 60 frames a second), each with its "
+		"BIOS in the system folder. Applies on Restart.",
+		NULL, "system",
+		{ { "Auto", NULL }, { "Odyssey2", "Odyssey² / Videopac" }, { "C52", "Videopac C52 (France)" }, { "Videopac+", NULL },
+			{ "Jopac", "Jopac (France)" }, { "Odyssey3", "Odyssey³ (Prototype)" }, { NULL, NULL } },
 		"Auto" },
 	{ "arq_clsc_o2_region", "Region", NULL,
 		"Auto: the European Videopac for a game whose name says Europe or France (and not USA), else the "
 		"Odyssey². NTSC: the Odyssey², 60 frames a second. PAL: the Videopac, 50 a second, as most European "
-		"games want. The Videopac+ is always PAL. Applies on Restart.",
+		"games want. The Videopac+, C52 and Jopac are always PAL, the Odyssey³ NTSC. Applies on Restart.",
 		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_arc_region", "Region", NULL,
 		"Auto: a European machine (Tele-Fever, Hanimex, Grandstand and the rest) for a game whose name says "
@@ -963,17 +966,34 @@ static void readO2Keys(void) {
 		{ RETROK_RSHIFT, O2_KEY_SHIFT }, { RETROK_END, O2_KEY_BREAK }, { RETROK_LCTRL, O2_KEY_CONTROL },
 		{ RETROK_RCTRL, O2_KEY_CONTROL }, { RETROK_ESCAPE, O2_KEY_ESCAPE },
 	};
+	// The Odyssey³'s sixth row is an American typewriter's, with the - and = the main keyboard's are
+	// (the number pad's stay the fifth row's); it has no Return, so the number pad's Enter is Enter
+	static const struct {
+		unsigned key;
+		uint8_t o2Key;
+	} o3Keys[] = {
+		{ RETROK_RIGHTBRACKET, O3_KEY_RIGHT_BRACKET }, { RETROK_CAPSLOCK, O2_KEY_LOCK }, { RETROK_COMMA, O3_KEY_COMMA },
+		{ RETROK_SEMICOLON, O3_KEY_SEMICOLON }, { RETROK_MINUS, O3_KEY_MINUS }, { RETROK_QUOTE, O3_KEY_QUOTE },
+		{ RETROK_LEFTBRACKET, O3_KEY_LEFT_BRACKET }, { RETROK_EQUALS, O3_KEY_EQUALS }, { RETROK_LSHIFT, O2_KEY_SHIFT },
+		{ RETROK_RSHIFT, O2_KEY_SHIFT }, { RETROK_END, O2_KEY_BREAK }, { RETROK_LCTRL, O2_KEY_CONTROL },
+		{ RETROK_RCTRL, O2_KEY_CONTROL }, { RETROK_ESCAPE, O2_KEY_ESCAPE },
+	};
+	bool const o3 = o2.console == O2_CONSOLE_ODYSSEY3;
 	memset(o2.keys, 0, sizeof(o2.keys));
 	bool typing = false;
 	for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
-		if ((!o2.plus || keys[i].key != RETROK_KP_ENTER) && input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, keys[i].key)) {
+		unsigned const key = keys[i].key;
+		bool const elsewhere = o3 ? key == RETROK_MINUS || key == RETROK_EQUALS : o2.plus && key == RETROK_KP_ENTER;
+		if (!elsewhere && input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, key)) {
 			o2.keys[keys[i].o2Key >> 3] |= (uint8_t) (1 << (keys[i].o2Key & 7));
 			typing = true;
 		}
 	}
 	for (size_t i = 0; o2.plus && i < sizeof(plusKeys) / sizeof(*plusKeys); i++) {
-		if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, plusKeys[i].key)) {
-			o2.keys[plusKeys[i].o2Key >> 3] |= (uint8_t) (1 << (plusKeys[i].o2Key & 7));
+		unsigned const key = o3 ? o3Keys[i].key : plusKeys[i].key;
+		uint8_t const o2Key = o3 ? o3Keys[i].o2Key : plusKeys[i].o2Key;
+		if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, key)) {
+			o2.keys[o2Key >> 3] |= (uint8_t) (1 << (o2Key & 7));
 			typing = true;
 		}
 	}
@@ -1135,6 +1155,8 @@ static void choosePrinterPath(const char* game) {
 	snprintf(printerPath, sizeof(printerPath), "%s/%.*s (printer).txt", folder, length, name);
 }
 
+static void keepTape(void);
+
 static void runO2(void) {
 	uint8_t const first = readJoystick(0), second = readJoystick(1);
 	// Controller 1 is the joystick P20-P22 = 0 picks (the one 77 of the set's 132 games read, 12 the
@@ -1144,6 +1166,10 @@ static void runO2(void) {
 	readO2Keys();
 	o2RunFrame(&o2);
 	refreshO2Memory();
+	// A recording on the Home Computer Module's tape is kept once its motor stops
+	if (o2.tape.changed && !(o2.computer.cassette & 0x81)) {
+		keepTape();
+	}
 	if (o2.soundFrames) {
 		audio_batch_cb(o2.sound, (size_t) o2.soundFrames);
 	}
@@ -2104,6 +2130,188 @@ static uint8_t* ecsRom(void) {
 	return ecs;
 }
 
+// A file beside the game: in the archive it's in (one a frontend handed over whole, or took it from), or
+// in its folder; NULL without one wanted bytes long
+static uint8_t* besideGame(const char* path, const char* name, size_t wanted) {
+	if (!path) {
+		return NULL;
+	}
+	char where[4096];
+	const char* const hash = strrchr(path, '#');
+	size_t size = 0;
+	uint8_t* data = NULL;
+	if (path_is_compressed_file(path)) {
+		data = archiveRead(path, name, &size);
+	} else if (hash && (size_t) (hash - path) < sizeof(where)) {
+		snprintf(where, sizeof(where), "%.*s", (int) (hash - path), path);
+		data = path_is_compressed_file(where) ? archiveRead(where, name, &size) : NULL;
+	} else {
+		const char* const slash = strrchr(path, '/');
+		snprintf(where, sizeof(where), "%.*s%s", slash ? (int) (slash - path + 1) : 0, path, name);
+		data = path_is_valid(where) ? readFile(where, &size) : NULL;
+	}
+	if (data && size == wanted) {
+		return data;
+	}
+	free(data);
+	return NULL;
+}
+
+// The Home Computer Module's recorder, through the frontend's disk control: its tapes are WAV files. The
+// first is the game's own in the save folder (a blank one until it's recorded on), which a recording is
+// written to when the motor stops; the others are files added, read and never written to.
+enum { TAPES_MOST = 16 };
+static char tapePaths[TAPES_MOST][4096];
+static unsigned tapeCount, tapeIndex;
+static bool tapeOut;
+
+static void keepTape(void) {
+	if (machine != MACHINE_O2 || !o2.computerRom || !o2.tape.changed || tapeOut || tapeIndex || !tapePaths[0][0]) {
+		return;
+	}
+	size_t size = 0;
+	uint8_t* const wav = o2TapeWav(&o2, &size);
+	FILE* const f = wav ? fopen(tapePaths[0], "wb") : NULL;
+	if (f) {
+		bool const written = fwrite(wav, 1, size, f) == size;
+		if (!fclose(f) && written) {
+			o2.tape.changed = false;
+		}
+	}
+	free(wav);
+}
+
+// The tape at tapeIndex into the recorder (none past the last), rewound
+static void insertTape(void) {
+	size_t size = 0;
+	const char* const path = tapeIndex < tapeCount ? tapePaths[tapeIndex] : "";
+	uint8_t* const wav = path[0] && path_is_valid(path) ? readFile(path, &size) : NULL;
+	bool const blank = tapeIndex == 0 && !wav;
+	if (tapeIndex < tapeCount && (wav || blank) && o2TapeInsert(&o2, wav, size)) {
+		tapeOut = false;
+	} else {
+		o2TapeEject(&o2);
+		tapeOut = true;
+		if (tapeIndex < tapeCount) {
+			struct retro_message message = { "arqCLSC: the recorder plays WAV files of 8-bit or 16-bit PCM; that tape isn't one", 300 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		}
+	}
+	free(wav);
+}
+
+static bool tapeSetEject(bool ejected) {
+	if (ejected && !tapeOut) {
+		keepTape();
+		o2TapeEject(&o2);
+		tapeOut = true;
+	} else if (!ejected && tapeOut) {
+		insertTape();
+	}
+	return true;
+}
+
+static bool tapeGetEject(void) {
+	return tapeOut;
+}
+
+static unsigned tapeGetIndex(void) {
+	return tapeIndex;
+}
+
+static bool tapeSetIndex(unsigned index) {
+	if (!tapeOut || index > tapeCount) {
+		return false;
+	}
+	tapeIndex = index;
+	return true;
+}
+
+static unsigned tapeGetCount(void) {
+	return tapeCount;
+}
+
+// The game's own tape stays; another's path is set, or it's taken from the list
+static bool tapeReplace(unsigned index, const struct retro_game_info* info) {
+	if (!index || index >= tapeCount) {
+		return false;
+	}
+	if (info) {
+		if (!info->path || strlen(info->path) >= sizeof(tapePaths[index])) {
+			return false;
+		}
+		snprintf(tapePaths[index], sizeof(tapePaths[index]), "%s", info->path);
+		return true;
+	}
+	memmove(tapePaths[index], tapePaths[index + 1], (tapeCount - index - 1) * sizeof(tapePaths[index]));
+	tapeCount--;
+	if (tapeIndex == index) {
+		tapeIndex = tapeCount;
+	} else if (tapeIndex > index) {
+		tapeIndex--;
+	}
+	return true;
+}
+
+static bool tapeAdd(void) {
+	if (tapeCount >= TAPES_MOST) {
+		return false;
+	}
+	tapePaths[tapeCount++][0] = 0;
+	return true;
+}
+
+static bool tapeGetPath(unsigned index, char* path, size_t length) {
+	if (index >= tapeCount || !tapePaths[index][0] || !length) {
+		return false;
+	}
+	snprintf(path, length, "%s", tapePaths[index]);
+	return true;
+}
+
+// A tape's name: its file's, without the extension
+static bool tapeGetLabel(unsigned index, char* label, size_t length) {
+	if (index >= tapeCount || !tapePaths[index][0] || !length) {
+		return false;
+	}
+	const char* const name = path_basename(tapePaths[index]);
+	const char* const dot = strrchr(name, '.');
+	snprintf(label, length, "%.*s", dot ? (int) (dot - name) : (int) strlen(name), name);
+	return true;
+}
+
+// The game's tape (its name in the save folder, without its extension, then " (tape).wav") in the
+// recorder, and the frontend told of the recorder
+static void setUpTapes(const char* game) {
+	static struct retro_disk_control_ext_callback control = {
+		tapeSetEject, tapeGetEject, tapeGetIndex, tapeSetIndex, tapeGetCount, tapeReplace, tapeAdd, NULL, tapeGetPath,
+		tapeGetLabel,
+	};
+	tapeCount = 1;
+	tapeIndex = 0;
+	tapeOut = true;
+	tapePaths[0][0] = 0;
+	const char* folder = NULL;
+	if (game && environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder && folder[0]) {
+		const char* name = game;
+		for (const char* p = game; *p; p++) {
+			if (*p == '/' || *p == '\\' || *p == '#') {
+				name = p + 1;
+			}
+		}
+		const char* const dot = strrchr(name, '.');
+		int const length = dot ? (int) (dot - name) : (int) strlen(name);
+		snprintf(tapePaths[0], sizeof(tapePaths[0]), "%s/%.*s (tape).wav", folder, length, name);
+	}
+	insertTape();
+	if (!environ_cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &control)) {
+		static struct retro_disk_control_callback plain = {
+			tapeSetEject, tapeGetEject, tapeGetIndex, tapeSetIndex, tapeGetCount, tapeReplace, tapeAdd,
+		};
+		environ_cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, &plain);
+	}
+}
+
 // Whether a game is the Odyssey²'s: whole kilobytes, 16K at most, without a .cfg, and not made of an
 // Intellivision's 10-bit words, whose high bytes (0 to 3) are most of an Intellivision dump's even bytes
 // (over half in every one there is) but a third at most of an Odyssey² game's
@@ -2183,15 +2391,60 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 	if (!o2Load(&o2, data, size)) {
 		return false;
 	}
-	// The Videopac+, for the games made for it (or every game, as the option says): its BIOS (loose,
-	// MAME's, or No-Intro's) in place of the Odyssey²'s, and the EF9340/41's characters
+	// The console the option names, or for Auto the one the game was made for: the Videopac+ for its
+	// games (Brandt's Jopac for Brandt's, the Odyssey³ for its prototypes), else the Odyssey² or Videopac
+	static const struct {
+		const char* value;
+		int console;
+	} consoles[] = {
+		{ "Odyssey2", O2_CONSOLE_ODYSSEY2 }, { "C52", O2_CONSOLE_C52 }, { "Videopac+", O2_CONSOLE_G7400 },
+		{ "Jopac", O2_CONSOLE_JOPAC }, { "Odyssey3", O2_CONSOLE_ODYSSEY3 },
+	};
 	bool const forPlus = o2ForPlus(data, size);
-	if (optionIs(environ_cb, "arq_clsc_o2_console", "Videopac+") ||
-		(forPlus && !optionIs(environ_cb, "arq_clsc_o2_console", "Odyssey2"))) {
+	int console = forPlus ? o2PlusConsole(data, size) : O2_CONSOLE_ODYSSEY2;
+	bool chosen = false;
+	for (size_t i = 0; i < sizeof(consoles) / sizeof(*consoles); i++) {
+		if (optionIs(environ_cb, "arq_clsc_o2_console", consoles[i].value)) {
+			console = consoles[i].console;
+			chosen = true;
+		}
+	}
+	if (console == O2_CONSOLE_C52) {
+		// The French Videopac: its BIOS (loose, MAME's, or No-Intro's)
+		uint8_t* const c52 = biosIn("videopacf.zip", "c52.rom", "c52.rom", "[BIOS] Philips C52 (France).bin", 0x400);
+		if (c52) {
+			memcpy(o2.bios, c52, sizeof(o2.bios));
+			o2.console = O2_CONSOLE_C52;
+		} else {
+			struct retro_message message = { "arqCLSC: the C52 needs its BIOS in the system folder: c52.rom (or No-Intro's "
+				"[BIOS] Philips C52 (France)) or MAME's videopacf.zip; playing on the Videopac", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		}
+		o2.pal = true;
+		free(c52);
+	} else if (console != O2_CONSOLE_ODYSSEY2) {
+		// The Videopac+: its BIOS (loose, MAME's, or No-Intro's) in place of the Odyssey²'s, or the
+		// Jopac's or the Odyssey³'s; and the EF9340/41's characters. Without the Jopac's or the
+		// Odyssey³'s BIOS, the Videopac+'s.
 		uint8_t* const plusRom = biosIn("videopacp.zip", "g7400.bin", "g7400.bin", "[BIOS] Philips Videopac+ (Europe).bin", 0x400);
 		uint8_t* const plusCharset = biosIn("ef9340_1.zip", "charset_ef9340_1.rom", "charset_ef9340_1.rom", "charset_ef9340_1.rom",
 			0xA00);
-		if (plusRom && plusCharset) {
+		uint8_t* const own = console == O2_CONSOLE_JOPAC ?
+			biosIn("jopac.zip", "jopac.bin", "jopac.bin", "[BIOS] Brandt Jopac (France).bin", 0x400) :
+			console == O2_CONSOLE_ODYSSEY3 ? biosIn("odyssey3.zip", "odyssey3.bin", "odyssey3.bin", "odyssey3.bin", 0x400) : NULL;
+		if (own && plusCharset) {
+			memcpy(o2.bios, own, sizeof(o2.bios));
+			o2.console = (uint8_t) console;
+			o2PlugPlus(&o2, plusCharset, forPlus);
+		} else if (plusRom && plusCharset) {
+			if (console == O2_CONSOLE_ODYSSEY3 || (console == O2_CONSOLE_JOPAC && chosen)) {
+				struct retro_message message = { console == O2_CONSOLE_JOPAC ?
+					"arqCLSC: the Jopac needs its BIOS in the system folder: jopac.bin (or No-Intro's [BIOS] Brandt Jopac "
+					"(France)) or MAME's jopac.zip; playing on the Videopac+" :
+					"arqCLSC: the Odyssey³ needs its BIOS in the system folder: odyssey3.bin or MAME's odyssey3.zip; playing "
+					"on the Videopac+", 480 };
+				environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+			}
 			memcpy(o2.bios, plusRom, sizeof(o2.bios));
 			o2PlugPlus(&o2, plusCharset, forPlus);
 		} else {
@@ -2202,6 +2455,7 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 		}
 		free(plusRom);
 		free(plusCharset);
+		free(own);
 	}
 	// The Voice, plugged in when its ROMs are in the system folder (MAME's voice.zip, or the two loose),
 	// with a game's own speech ROM if it has one (in MAME's zip of the game, or loose)
@@ -2230,8 +2484,26 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 		}
 		free(chessRom);
 	}
+	// The Home Computer Module, for its 8048's ROM: its Z80's ROM beside it (MAME's homecomp.zip has
+	// both), or in the system folder
+	if (o2IsComputer(data, size)) {
+		uint8_t* computerRom = besideGame(game->path, "z80_c7420.bin", 0x4000);
+		if (!computerRom) {
+			computerRom = biosIn("homecomp.zip", "z80_c7420.bin", "z80_c7420.bin", "z80_c7420.bin", 0x4000);
+		}
+		if (!computerRom || !o2PlugComputer(&o2, computerRom)) {
+			struct retro_message message = { "arqCLSC: this plays through the Home Computer Module: its Z80's ROM, "
+				"z80_c7420.bin in MAME's homecomp.zip, beside it or in the system folder", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		}
+		free(computerRom);
+	}
 	o2Power(&o2);
-	giveColors(o2Color);
+	if (o2.computerRom) {
+		setUpTapes(game->path);
+	}
+	// The Jopac's picture goes out through its RGB socket; the others' through their TV encoders
+	giveColors(o2.console == O2_CONSOLE_JOPAC ? o2RgbColor : o2Color);
 	return true;
 }
 
@@ -2883,6 +3155,7 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 
 void retro_unload_game(void) {
 	if (loaded && machine == MACHINE_O2) {
+		keepTape();
 		o2Unload(&o2);
 	} else if (loaded && machine == MACHINE_ARC) {
 		arcUnload(&arc);

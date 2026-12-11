@@ -98,6 +98,24 @@ version); more consoles of its time are to follow, one at a time.
     the cursor, boxing, concealing and underlining, and its 2K of extended characters; the 8243 whose
     ports pick which of each chip's colours show and which collide with the 8245's objects; the
     cartridge's B pin; and the larger keyboard.
+  - The Videopac C52, the French Videopac, as Console says, with its BIOS in the system folder
+    (`c52.rom`, in MAME's `videopacf.zip`, or No-Intro's `[BIOS] Philips C52 (France).bin`): its 8048
+    and 8245 on a 17.812 MHz crystal, a little faster than the Videopac's.
+  - The Jopac (JO7400), the Videopac+ Brandt sold in France, for Brandt's Videopac+ games (as MAME's list
+    has them) or as Console says, with its BIOS (`jopac.bin`, in MAME's `jopac.zip`, or No-Intro's
+    `[BIOS] Brandt Jopac (France).bin`): its 8245 and EF9340/41 at 3.5625 MHz against the 8048's
+    5.911 MHz, and its colours as its RGB socket gives them.
+  - The Odyssey³ (Command Center), Magnavox's American Videopac+ that was never sold, for the prototypes
+    made for it (as MAME's list has them) or as Console says, with its BIOS (`odyssey3.bin`, in MAME's
+    `odyssey3.zip`): the NTSC 8244 and the Odyssey²'s clocks, 60 frames a second, and its American
+    keyboard.
+  - The Home Computer Module (C7420) for the Videopac+, with its game (MAME's `homecomp.zip`, which
+    holds both its 8048's ROM and its Z80's `z80_c7420.bin`; that ROM beside the game or in the system
+    folder will do too): its Z80 on Arqulators' `cpu/z80` with its BASIC and 16K of RAM, the two
+    latches between it and the 8048, and its data recorder. Tapes are WAV files: the game's own,
+    `<game> (tape).wav` in the save folder, is in the recorder (blank until something's saved on it, and
+    written each time the motor stops after a recording); others can be added and put in through the
+    frontend's disk control (the app's Tapes), and are read, never written to.
 - Adventure Vision games (`.bin`, known by MAME's list's CRCs, or by a folder or name that says
   `advision` or `Adventure Vision`), with MAME's `advision.zip` (the 8048's and the COP411L's ROMs)
   in the system folder:
@@ -257,7 +275,10 @@ with Swap Joysticks on.
 | Keyboard | The console's keyboard: letters (Y and N are Yes and No), digits, Space, Return (Enter), Backspace and Delete (Clear), and `? . + - * / =`; while a key is down the pads' keys are left alone |
 
 The Videopac+'s larger keyboard adds Ret (the number pad's Enter), Lock (Caps Lock), Shift, Cntl
-(Ctrl), Esc, Break (End), and `: | ] ¨ , <` on the keys for `; \ ] ' , [`.
+(Ctrl), Esc, Break (End), and `: | ] ¨ , <` on the keys for `; \ ] ' , [`. The Odyssey³'s has an
+American typewriter's `] , ; - ' [ =` on those keys (the number pad's - and = are the keyboard's other
+ones), and no Ret: the number pad's Enter is Enter. The Home Computer Module's BASIC starts with the
+key 0 (L3) at the BIOS's prompt.
 
 On the Adventure Vision, controller 1 is the console's controls (the buttons on its two sides are
 wired together).
@@ -349,10 +370,12 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | --- | --- | --- |
 | System | Console (Intellivision) | Auto, Keyboard Component (Auto: the Keyboard Component for a cartridge made for its 6502; applies on restart) |
 | | Region (Intellivision) | NTSC, PAL (the European console; the Keyboard Component is always NTSC; applies on restart) |
-| | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac+ (Auto: the Videopac+ for the games made for it; applies on restart) |
-| | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+ is always PAL; applies on restart) |
+| | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac C52 (France), Videopac+, Jopac (France), Odyssey³ (Prototype) (Auto: the Videopac+ for the games made for it, the Jopac for Brandt's and the Odyssey³ for its prototypes; applies on restart) |
+| | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+, C52 and Jopac are always PAL, the Odyssey³ NTSC; applies on restart) |
 | | Region (Arcadia 2001) | Auto, NTSC, PAL (Auto: a European machine for a game whose name says it's European only; applies on restart) |
 | | Region (Channel F) | Auto, NTSC, PAL (Auto: a European console for the German and Swedish cartridges and a game whose name says it's European only; applies on restart) |
+| | Console (Studio II) | Studio II, MPT-02 (Colour) (the Victory MPT-02 and its clones, in colour at 50 frames a second; Visicom games always run on the Visicom; applies on restart) |
+| | Region (Super Cassette Vision) | Auto, NTSC, PAL (Auto: the European console for a game whose name says Europe or France and not Japan; applies on restart) |
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
 | | Swap Joysticks (Odyssey²) | Off, On |
@@ -413,9 +436,11 @@ the same picture and sound; its variables are listed at the top of `tests/corete
 `o2run <bios> <charset> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Odyssey²:
 `INPUT=<file>` holds lines "frame joy n bits" or "frame key n 1|0", `PAL=1` runs the Videopac,
 `SHOTS=n` writes a picture every n frames and `DUMP=<file>` the CPU's and the 8244's registers each
-frame, `VOICE=`, `VOICE_ROM=` and `VOICE_EXTRA=` plug The Voice in, `CHESS=` the Chess Module, and
-`PLUS=` names the EF9340/41's character set to run the Videopac+ (with its BIOS as `bios`; see the
-top of `tests/o2run.c`).
+frame, `VOICE=`, `VOICE_ROM=` and `VOICE_EXTRA=` plug The Voice in, `CHESS=` the Chess Module,
+`PLUS=` names the EF9340/41's character set to run the Videopac+ (with its BIOS as `bios`),
+`CONSOLE=c52|jopac|odyssey3` runs the others, `COMPUTER=` plugs the Home Computer Module in with
+`TAPE=` and `TAPE_OUT=` WAV files for its recorder, and `STATE=n` saves a state before frame n and
+checks that loading it replays the same (see the top of `tests/o2run.c`).
 
 `avrun <bios> <sound> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Adventure
 Vision (`INPUT=`, `SHOTS=` and `DUMP=` as `o2run`'s; see the top of `tests/avrun.c`), and `coptest`
@@ -486,8 +511,14 @@ says which files the table knows.
   Module is known only from MAME's description of it. The Voice's speech isn't checked against a real
   module, only against MAME's.
 - Videopac+: the EF9340 draws each line as the 8245 does, at its HBLANK, and takes each transfer at
-  once (busy never reads set); the French Jopac and the American Odyssey³ prototype, with their other
-  clocks, aren't there. One of the 16K board's games stops at times, as MAME notes it does there too.
+  once (busy never reads set). One of the 16K board's games stops at times, as MAME notes it does there
+  too. The C52, the Jopac and the Odyssey³ are known only from MAME's description of them (their
+  clocks, the Odyssey³'s picture placing and keyboard), checked against no console; the Jopac's
+  colours are the 8245's RGB levels, as MAME has them.
+- Home Computer Module: known only from MAME's description of it and TU Wien's measurements of the
+  tapes it makes; the recorder's input, a detector of the tone's presence, is fitted to those and to
+  the BASIC's routines, not taken from the module's circuit. The RAM is the 16K it was sold with, not
+  the 32K two more chips would give. Recording onto a tape added through disk control isn't kept.
 - Adventure Vision: the mirror turns at one speed, 14 half turns a second, as MAME has it (a real one's
   differs a little from console to console), and the picture is each half turn's light held still,
   without the flicker of the real thing. The wiring, the mirror's sync pulse and how soon the LEDs go
@@ -567,9 +598,13 @@ registers, the console's wiring and timing) and Paul Robson's disassembly of its
 Videopac+, Thomson-EFCIS's EF9340/EF9341 data sheet (1981) and its application note NA-006A. Read for
 how the hardware behaves where those are silent, without code taken, **MAME 0.289's Odyssey² driver**
 (BSD-3-Clause: Peter Trauner, Wilbert Pol, hap; the 8244's drawing, collisions, beam, sound and PAL
-timing, its palette, the boards, The Voice's and the Chess Module's wiring, and the Videopac+'s
-wiring and colour mixing) and
-its **EF9340/41** (BSD-3-Clause: Wilbert Pol, hap), and its software list (CC0).
+timing, its palette, the boards, The Voice's and the Chess Module's wiring, the Videopac+'s
+wiring and colour mixing, and the C52's, Jopac's and Odyssey³'s clocks and differences),
+its **EF9340/41** (BSD-3-Clause: Wilbert Pol, hap), its **Home Computer Module** (homecomp.cpp,
+BSD-3-Clause: hap; the module's wiring), and its software list (CC0). For the module's tapes, TU Wien's
+measurements of a real G7400 and C7420 (Guttenbrunner, Ghete, John, Lederer and Rauber, "Digital
+Archaeology: Recovering Digital Objects from Audio Waveforms", iPRES 2009) and the recordings the project
+published.
 
 For the Adventure Vision: National's COP410L/COP411L data sheet (March 1992), and the same 8048. Read
 for how the hardware behaves, without code taken, **MAME 0.289's Adventure Vision driver**

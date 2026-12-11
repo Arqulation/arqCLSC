@@ -13,7 +13,13 @@
 // picture.ppm.<frame>. VOICE and VOICE_ROM plug The Voice in (its SP0256B-019's 2K and its 16K speech
 // ROM, sp0256b-019.bin and spr128-003.bin in MAME's voice.zip); VOICE_EXTRA adds a game's own speech ROM.
 // PLUS runs the Videopac+ (bios its g7400.bin), naming the EF9340/41's character set. CHESS plugs the
-// Chess Module in, naming its NSC800's ROM.
+// Chess Module in, naming its NSC800's ROM. CONSOLE=c52 runs the French Videopac C52 (bios its c52.rom),
+// and with PLUS, CONSOLE=jopac the Jopac (jopac.bin) and CONSOLE=odyssey3 the Odyssey³ (odyssey3.bin).
+// COMPUTER plugs the Home Computer Module in, naming its Z80's ROM (z80_c7420.bin; the game its 8048's
+// vp_c7420.bin), with a blank tape in the recorder, or the WAV file TAPE names; TAPE_OUT names a WAV
+// file to get the tape at the end if it was recorded on. STATE=n saves a state before frame n, and after
+// the last frame loads it and runs those frames again, saying whether every picture and its sound came
+// out the same.
 #include "o2/o2.h"
 
 #include <stdio.h>
@@ -54,12 +60,55 @@ static void writePicture(const struct O2* o, const char* path) {
 	}
 	fprintf(f, "P6\n%d %d\n255\n", O2_WIDTH, O2_HEIGHT);
 	for (int i = 0; i < O2_WIDTH * O2_HEIGHT; i++) {
-		fwrite(palette[o->picture[i] & 15], 1, 3, f);
+		// The Jopac's RGB output
+		if (o->console == O2_CONSOLE_JOPAC) {
+			uint32_t const c = o2RgbColor(o->picture[i]);
+			uint8_t const rgb[3] = { (uint8_t) (c >> 16), (uint8_t) (c >> 8), (uint8_t) c };
+			fwrite(rgb, 1, 3, f);
+		} else {
+			fwrite(palette[o->picture[i] & 15], 1, 3, f);
+		}
 	}
 	fclose(f);
 }
 
 static struct O2 o2;
+
+// The INPUT file's next line, read ahead
+struct Input {
+	FILE* f;
+	long frame;
+	char what[16];
+	int n;
+	unsigned value;
+};
+
+static void readInput(struct Input* in) {
+	if (!in->f || fscanf(in->f, "%ld %15s %d %x", &in->frame, in->what, &in->n, &in->value) != 4) {
+		in->frame = -1;
+	}
+}
+
+// The lines for a frame, pressed
+static void applyInput(struct Input* in, int frame) {
+	while (in->frame == frame) {
+		if (!strcmp(in->what, "joy")) {
+			o2.joy[in->n & 1] = (uint8_t) in->value;
+		} else if (!strcmp(in->what, "key") && in->n >= 0 && in->n < O2_KEYS) {
+			uint8_t const bit = (uint8_t) (1 << (in->n & 7));
+			o2.keys[in->n >> 3] = in->value ? o2.keys[in->n >> 3] | bit : o2.keys[in->n >> 3] & (uint8_t) ~bit;
+		}
+		readInput(in);
+	}
+}
+
+static uint32_t pictureCrc(void) {
+	return (uint32_t) crc32(0, o2.picture, sizeof(o2.picture));
+}
+
+static uint32_t soundCrc(void) {
+	return (uint32_t) crc32(0, (const uint8_t*) o2.sound, (uInt) ((size_t) o2.soundFrames * 2 * sizeof(int16_t)));
+}
 
 int main(int argc, char** argv) {
 	if (argc < 5) {
@@ -82,6 +131,15 @@ int main(int argc, char** argv) {
 	free(bios);
 	free(charset);
 	o2.pal = getenv("PAL") && getenv("PAL")[0] && strcmp(getenv("PAL"), "0");
+	const char* const console = getenv("CONSOLE") ? getenv("CONSOLE") : "";
+	if (!strcmp(console, "c52")) {
+		o2.console = O2_CONSOLE_C52;
+		o2.pal = true;
+	} else if (!strcmp(console, "jopac")) {
+		o2.console = O2_CONSOLE_JOPAC;
+	} else if (!strcmp(console, "odyssey3")) {
+		o2.console = O2_CONSOLE_ODYSSEY3;
+	}
 	bool const loaded = o2Load(&o2, game, gameSize);
 	// The Chess Module: CHESS names its NSC800's 8K (z80_c7010.bin in MAME's chess.zip)
 	if (loaded && getenv("CHESS")) {
@@ -101,7 +159,8 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		o2PlugPlus(&o2, plusCharset, o2ForPlus(game, gameSize));
-		fprintf(stderr, "videopac+%s\n", o2.bPin ? ", B pin" : "");
+		fprintf(stderr, "videopac+ (%s)%s\n", o2.console == O2_CONSOLE_JOPAC ? "jopac" : o2.console == O2_CONSOLE_ODYSSEY3 ?
+			"odyssey3" : "g7400", o2.bPin ? ", B pin" : "");
 		free(plusCharset);
 	}
 	free(game);
@@ -121,34 +180,51 @@ int main(int argc, char** argv) {
 		free(rom);
 		free(extra);
 	}
+	// The Home Computer Module: COMPUTER names its Z80's 16K, TAPE a WAV file for its recorder
+	if (getenv("COMPUTER")) {
+		size_t romSize = 0, tapeSize = 0;
+		uint8_t* const rom = readFile(getenv("COMPUTER"), &romSize);
+		uint8_t* const tape = getenv("TAPE") ? readFile(getenv("TAPE"), &tapeSize) : NULL;
+		bool const plugged = rom && romSize == 0x4000 && o2PlugComputer(&o2, rom);
+		bool const taped = plugged && o2TapeInsert(&o2, tape, tapeSize);
+		fprintf(stderr, "computer module: %s, %s\n", plugged ? "plugged in" : "not plugged in",
+			!taped ? "no tape" : tape ? "the tape in" : "a blank tape in");
+		free(rom);
+		free(tape);
+	}
 	fprintf(stderr, "cart: %zu bytes%s\n", gameSize, o2.pal ? " pal" : "");
 	o2Power(&o2);
-	FILE* const input = getenv("INPUT") ? fopen(getenv("INPUT"), "r") : NULL;
+	struct Input input = { getenv("INPUT") ? fopen(getenv("INPUT"), "r") : NULL, -1, { 0 }, 0, 0 };
 	FILE* const dump = getenv("DUMP") ? fopen(getenv("DUMP"), "w") : NULL;
 	FILE* const sound = argc > 6 ? fopen(argv[6], "wb") : NULL;
 	int const shots = getenv("SHOTS") ? atoi(getenv("SHOTS")) : 0;
-	long nextFrame = -1;
-	char what[16] = { 0 };
-	int n = 0;
-	unsigned value = 0;
-	if (input && fscanf(input, "%ld %15s %d %x", &nextFrame, what, &n, &value) != 4) {
-		nextFrame = -1;
-	}
+	readInput(&input);
 	int const frames = atoi(argv[4]);
+	int const stateFrame = getenv("STATE") ? atoi(getenv("STATE")) : -1;
+	uint8_t* state = NULL;
+	uint8_t stateJoy[sizeof(o2.joy)], stateKeys[sizeof(o2.keys)];
+	struct Input stateInput = input;
+	long stateAt = 0;
+	uint32_t* const crcs = frames > 0 && stateFrame >= 0 ? calloc((size_t) frames * 2, sizeof(*crcs)) : NULL;
 	for (int frame = 0; frame < frames; frame++) {
-		while (nextFrame == frame) {
-			if (!strcmp(what, "joy")) {
-				o2.joy[n & 1] = (uint8_t) value;
-			} else if (!strcmp(what, "key") && n >= 0 && n < O2_KEYS) {
-				uint8_t const bit = (uint8_t) (1 << (n & 7));
-				o2.keys[n >> 3] = value ? o2.keys[n >> 3] | bit : o2.keys[n >> 3] & (uint8_t) ~bit;
+		applyInput(&input, frame);
+		if (frame == stateFrame) {
+			state = malloc(o2StateSize(&o2));
+			if (state) {
+				o2SaveState(&o2, state);
 			}
-			if (fscanf(input, "%ld %15s %d %x", &nextFrame, what, &n, &value) != 4) {
-				nextFrame = -1;
-			}
+			memcpy(stateJoy, o2.joy, sizeof(stateJoy));
+			memcpy(stateKeys, o2.keys, sizeof(stateKeys));
+			stateInput = input;
+			stateAt = input.f ? ftell(input.f) : 0;
 		}
 		o2RunFrame(&o2);
-		printf("%d %08lx\n", frame, crc32(0, o2.picture, sizeof(o2.picture)));
+		uint32_t const picture = pictureCrc();
+		printf("%d %08x\n", frame, picture);
+		if (crcs) {
+			crcs[2 * frame] = picture;
+			crcs[2 * frame + 1] = soundCrc();
+		}
 		if (dump) {
 			const struct Mcs48* c = &o2.m.cpu;
 			fprintf(dump, "%d %03x %02x %02x %02x", frame, c->pc, c->a, c->psw, c->p1);
@@ -172,15 +248,66 @@ int main(int argc, char** argv) {
 	if (argc > 5) {
 		writePicture(&o2, argv[5]);
 	}
+	int status = 0;
+	if (state && crcs) {
+		// The state put back, through a copy so that what's loaded is only what was saved
+		size_t const size = o2StateSize(&o2);
+		uint8_t* const copy = malloc(size);
+		bool ok = copy != NULL;
+		if (ok) {
+			memcpy(copy, state, size);
+			memset(&o2.m, 0x5A, sizeof(o2.m));
+			memset(&o2.computer, 0x5A, sizeof(o2.computer));
+			ok = o2LoadState(&o2, copy, size);
+		}
+		int differ = 0;
+		if (ok) {
+			memcpy(o2.joy, stateJoy, sizeof(stateJoy));
+			memcpy(o2.keys, stateKeys, sizeof(stateKeys));
+			input = stateInput;
+			if (input.f) {
+				fseek(input.f, stateAt, SEEK_SET);
+			}
+			for (int frame = stateFrame; frame < frames; frame++) {
+				if (frame > stateFrame) {
+					applyInput(&input, frame);
+				}
+				o2RunFrame(&o2);
+				if (pictureCrc() != crcs[2 * frame] || soundCrc() != crcs[2 * frame + 1]) {
+					if (!differ) {
+						fprintf(stderr, "state: frame %d differs\n", frame);
+					}
+					differ++;
+				}
+			}
+		}
+		fprintf(stderr, "state: %s, %d of %d frames replayed differ\n", ok ? "loaded" : "not loaded", differ,
+			frames - stateFrame);
+		status = ok && !differ ? 0 : 3;
+		free(copy);
+	}
+	free(state);
+	free(crcs);
+	if (getenv("TAPE_OUT") && o2.tape.changed) {
+		size_t size = 0;
+		uint8_t* const wav = o2TapeWav(&o2, &size);
+		FILE* const f = wav ? fopen(getenv("TAPE_OUT"), "wb") : NULL;
+		if (f) {
+			fwrite(wav, 1, size, f);
+			fclose(f);
+		}
+		free(wav);
+		fprintf(stderr, "tape: %u samples at %u a second\n", o2.tape.length, o2.tape.rate);
+	}
 	if (sound) {
 		fclose(sound);
 	}
 	if (dump) {
 		fclose(dump);
 	}
-	if (input) {
-		fclose(input);
+	if (input.f) {
+		fclose(input.f);
 	}
 	o2Unload(&o2);
-	return 0;
+	return status;
 }

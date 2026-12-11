@@ -36,12 +36,26 @@ int32_t o2FrameDots(const struct O2* o) {
 	return t->lineDots * t->lines;
 }
 
+// The dot clock times 5: the NTSC 8244's 7.159 MHz crystal; 17.734 MHz over 5 times 2 for the 8245 (the
+// Videopac+'s 8.867 MHz crystal doubled is the same); the C52's 17.812 MHz over 5 times 2, and the
+// Jopac's 3.5625 MHz times 2
+int32_t o2DotClock5(const struct O2* o) {
+	switch (o->console) {
+	case O2_CONSOLE_C52:
+		return 35624000;
+	case O2_CONSOLE_JOPAC:
+		return 35625000;
+	default:
+		return o->pal ? 35468952 : 35795450;
+	}
+}
+
 double o2Fps(const struct O2* o) {
-	return (o->pal ? O2_PAL_DOT_HZ : O2_NTSC_DOT_HZ) / o2FrameDots(o);
+	return o2DotClock5(o) / 5.0 / o2FrameDots(o);
 }
 
 double o2SoundRate(const struct O2* o) {
-	return (o->pal ? O2_PAL_DOT_HZ : O2_NTSC_DOT_HZ) / timing(o)->lineDots;
+	return o2DotClock5(o) / 5.0 / timing(o)->lineDots;
 }
 
 uint32_t o2Color(int i) {
@@ -50,6 +64,13 @@ uint32_t o2Color(int i) {
 		0x676767, 0xC75151, 0x56C469, 0xC6B86A, 0x5C80F6, 0xDC84E8, 0x77E6EB, 0xFFFFFF,
 	};
 	return colors[i & 15];
+}
+
+// The 8245's colour pins as levels (MAME's: each of red, green and blue 0xB6 when on, the brightness
+// adding 0x49 to all three), before any TV encoder
+uint32_t o2RgbColor(int i) {
+	uint32_t const on = (i & 8) ? 0xFF : 0xB6, off = (i & 8) ? 0x49 : 0x00;
+	return ((i & 1) ? on : off) << 16 | ((i & 2) ? on : off) << 8 | ((i & 4) ? on : off);
 }
 
 // T1 reads both blanks: high in HBLANK or VBLANK (VBLANK from its line's HBLANK, less a dot, to the same
@@ -529,7 +550,8 @@ static void plusFrame(struct O2Plus* p) {
 	}
 }
 
-// The 8245's line mixed with the EF9340's, which starts 5 lines down and 15 dots in. The EF9340's
+// The 8245's line mixed with the EF9340's, which starts 15 dots in and 5 lines down (15 on the
+// Odyssey³, with the NTSC 8244, as MAME places it). The EF9340's
 // colour picks, by the 8243's ports 4 and 5, whether CX is high (an object the 8245 collides with); the
 // 8245's colour picks, by ports 6 and 7, whether it shows in front, unless the B pin keeps it to where
 // the EF9340 shows a character (not boxed off). The EF9340's colours are bright where CX is low.
@@ -538,8 +560,9 @@ static void plusMix(struct O2* o, int line, uint8_t* row, bool lum) {
 	struct O2Plus* const p = &o->m.plus;
 	uint8_t plus[O2_WIDTH];
 	memset(plus, 0, sizeof(plus));
-	if (line >= 5) {
-		plusLine(o, line - 5, plus + 15);
+	int const top = o->console == O2_CONSOLE_ODYSSEY3 ? 15 : 5;
+	if (line >= top) {
+		plusLine(o, line - top, plus + 15);
 	}
 	uint8_t const asked = v->reg[COLLISION];
 	for (int x = 0; x < O2_WIDTH; x++) {
@@ -635,10 +658,12 @@ static void catchUp(struct O2* o) {
 #include "sp0256.inc"
 
 // The chip's samples come every 312 cycles of its 3.12 MHz crystal (10,000 a second): one each time
-// the dots, counted add apiece, reach the threshold (the dot clock times 10,000, both times 5 for PAL's)
+// the dots, counted add apiece, reach the threshold (the dot clock times 10,000, both times 5 where the
+// dot clock isn't a whole number of hertz)
 static inline void voiceRate(const struct O2* o, uint32_t* add, uint32_t* threshold) {
-	*add = o->pal ? 50000u : 10000u;
-	*threshold = o->pal ? 35468952u : 7159090u;
+	int32_t const clock5 = o2DotClock5(o);
+	*add = clock5 % 5 ? 50000u : 10000u;
+	*threshold = clock5 % 5 ? (uint32_t) clock5 : (uint32_t) clock5 / 5;
 }
 
 // Runs the chip up to a dot of the frame
@@ -661,8 +686,12 @@ static void voiceRun(struct O2* o, int32_t dot) {
 	v->phase = (uint32_t) phase;
 }
 
-// T0: the chip's LRQ (high while an address it was given waits), low without The Voice
-static int voiceT0(struct O2* o) {
+// T0: the chip's LRQ (high while an address it was given waits), or the Home Computer Module's latch
+// holding what its Z80 wrote, low without either
+static int t0(struct O2* o) {
+	if (o->computerRom) {
+		return o2ComputerT0(o);
+	}
 	if (!o->speech) {
 		return 0;
 	}
@@ -872,10 +901,13 @@ static uint8_t externalRead(struct O2* o, unsigned a) {
 	if (o->board == O2_BOARD_DATA && (p1 & 0x02)) {
 		value &= o->cart[((unsigned) o->m.cpu.p2 << 8 | a) & 0xFFF];
 	}
-	// The Chess Module's latch, with P10 and P14 low
+	// The Chess Module's latch, with P10 and P14 low; the Home Computer Module's, with P11 low
 	if (o->chessRom && (a & 0xA0) == 0xA0 && !(p1 & 0x11)) {
 		o2ChessRun(o, o->m.dot);
 		value &= o->m.chess.fromModule;
+	}
+	if (o->computerRom && (a & 0xA0) == 0xA0 && !(p1 & 0x02)) {
+		value &= o2ComputerRead(o);
 	}
 	// The Videopac+'s EF9341, with P15 low: A2 its R/W pin (so a read with A2 low writes it what the
 	// bus holds), A1 C/T, A0 B/A
@@ -904,6 +936,9 @@ static void externalWrite(struct O2* o, unsigned a, uint8_t value) {
 	if (o->chessRom && !(p1 & 0x40) && !(p1 & 0x11) && (a & 0x80)) {
 		o2ChessRun(o, o->m.dot);
 		o->m.chess.toModule = value;
+	}
+	if (o->computerRom && !(p1 & 0x40) && !(p1 & 0x10) && (a & 0x80)) {
+		o2ComputerWrite(o, value);
 	}
 	if (o->plus && !(p1 & 0x20)) {
 		catchUp(o);
@@ -951,6 +986,7 @@ static void portOut(struct O2* o, unsigned port, uint8_t value) {
 	if (port == 1) {
 		o->m.p1 = value;
 		o2ChessPort(o, value);
+		o2ComputerPort(o, value);
 	}
 }
 
@@ -981,7 +1017,7 @@ static uint8_t expander(struct O2* o, unsigned op, unsigned port, uint8_t value)
 #define MCS48_XWR(m, a, v) externalWrite(m, a, v)
 #define MCS48_IN(m, p) portIn(m, p)
 #define MCS48_OUT(m, p, v) portOut(m, p, v)
-#define MCS48_T0(m) voiceT0(m)
+#define MCS48_T0(m) t0(m)
 #define MCS48_T1(m) blanking(m)
 #define MCS48_INT(m) (!(m)->m.vdc.irq)
 #define MCS48_EXPANDER(m, op, p, v) expander(m, op, p, v)
@@ -1050,7 +1086,11 @@ void o2Unload(struct O2* o) {
 	o->speech = NULL;
 	free(o->chessRom);
 	o->chessRom = NULL;
+	free(o->computerRom);
+	o->computerRom = NULL;
+	o2TapeEject(o);
 	o->plus = o->bPin = false;
+	o->console = O2_CONSOLE_ODYSSEY2;
 }
 
 bool o2PlugVoice(struct O2* o, const uint8_t* chip, const uint8_t* rom, const uint8_t* extra, size_t extraSize) {
@@ -1100,11 +1140,36 @@ bool o2ForPlus(const uint8_t* cart, size_t size) {
 	return false;
 }
 
+int o2PlusConsole(const uint8_t* cart, size_t size) {
+	// MAME's list (0.289): the Videopac+ games Brandt published, for its Jopac; and the Odyssey³'s
+	// prototypes, which "won't work properly on European VP+ consoles"
+	static const uint32_t jopac[] = {
+		0x105231F8, 0x38269D8B, 0x4CEC1404, 0x50AF9D45, 0x68560DC7, 0x9BC04EBB, 0xAC5C74E6, 0xB2F0F0B4,
+		0xB5FB1416, 0xCFCA6F39,
+	};
+	static const uint32_t odyssey3[] = { 0x0E039F31, 0x3026E732, 0x3150A9BF, 0x5987097E, 0xE5D2CF23, 0xE8E985D4 };
+	uLong const crc = crc32(0, cart, (uInt) size);
+	for (size_t i = 0; i < sizeof(jopac) / sizeof(*jopac); i++) {
+		if (crc == jopac[i]) {
+			return O2_CONSOLE_JOPAC;
+		}
+	}
+	for (size_t i = 0; i < sizeof(odyssey3) / sizeof(*odyssey3); i++) {
+		if (crc == odyssey3[i]) {
+			return O2_CONSOLE_ODYSSEY3;
+		}
+	}
+	return O2_CONSOLE_G7400;
+}
+
 void o2PlugPlus(struct O2* o, const uint8_t* charset, bool bPin) {
 	memcpy(o->plusCharset, charset, sizeof(o->plusCharset));
 	o->plus = true;
 	o->bPin = bPin;
-	o->pal = true;
+	if (o->console != O2_CONSOLE_JOPAC && o->console != O2_CONSOLE_ODYSSEY3) {
+		o->console = O2_CONSOLE_G7400;
+	}
+	o->pal = o->console != O2_CONSOLE_ODYSSEY3;
 }
 
 void o2Power(struct O2* o) {
@@ -1114,7 +1179,9 @@ void o2Power(struct O2* o) {
 	o2VoiceReset(&o->m.voice.chip);
 	// The 8243's ports start high
 	o->m.plus.mixPlus = o->m.plus.mix8245 = 0xFF;
+	o->dotFraction = 0;
 	o2ChessPower(o);
+	o2ComputerPower(o);
 }
 
 // The reset button: the 8048 and The Voice's chip start again
@@ -1124,9 +1191,23 @@ void o2Reset(struct O2* o) {
 	o2VoiceReset(&o->m.voice.chip);
 	o->m.voice.reset = false;
 	o2ChessReset(o);
+	o2ComputerReset(o);
 }
 
-void o2RunFrame(struct O2* o) {
+// An instruction of the 8048's, and the dots it took: its machine cycles' whole dots, and on the Jopac
+// (fraction) the 477/5911 of a dot more each cycle takes there (15 cycles of its 5.911 MHz crystal, at
+// 7.125 million dots a second: 18 and 477/5911)
+static inline __attribute__((always_inline)) int32_t cpuDots(struct O2* o, int cycleDots, bool fraction) {
+	int32_t const cycles = o2CpuStep(o, &o->m.cpu);
+	if (!fraction) {
+		return cycles * cycleDots;
+	}
+	uint32_t const sum = o->dotFraction + (uint32_t) cycles * 477u;
+	o->dotFraction = sum % 5911u;
+	return cycles * cycleDots + (int32_t) (sum / 5911u);
+}
+
+static inline __attribute__((always_inline)) void runFrame(struct O2* o, bool fraction) {
 	const struct Timing* const t = timing(o);
 	struct O2Machine* const m = &o->m;
 	int32_t const frame = t->lineDots * t->lines;
@@ -1140,19 +1221,19 @@ void o2RunFrame(struct O2* o) {
 		int32_t const hblank = line * t->lineDots + t->hblankStart;
 		if (line == t->vblankStart) {
 			while (m->dot < vblank) {
-				m->dot += o2CpuStep(o, &m->cpu) * t->cycleDots;
+				m->dot += cpuDots(o, t->cycleDots, fraction);
 			}
 			m->vdc.status |= 0x08;
 			m->vdc.irq = true;
 		}
 		while (m->dot < hblank) {
-			m->dot += o2CpuStep(o, &m->cpu) * t->cycleDots;
+			m->dot += cpuDots(o, t->cycleDots, fraction);
 		}
 		catchUp(o);
 		soundLine(o);
 	}
 	while (m->dot < frame) {
-		m->dot += o2CpuStep(o, &m->cpu) * t->cycleDots;
+		m->dot += cpuDots(o, t->cycleDots, fraction);
 	}
 	if (o->speech) {
 		voiceRun(o, frame);
@@ -1166,20 +1247,42 @@ void o2RunFrame(struct O2* o) {
 		o2ChessRun(o, frame);
 		m->chess.dot -= frame;
 	}
+	if (o->computerRom) {
+		o2ComputerRun(o, frame);
+		o->computer.dot -= frame;
+	}
+}
+
+void o2RunFrame(struct O2* o) {
+	if (o->console == O2_CONSOLE_JOPAC) {
+		runFrame(o, true);
+	} else {
+		runFrame(o, false);
+	}
 }
 
 // --- States ---
 
 static const char stateMagic[8] = { 'A', 'R', 'Q', 'O', '2', 'S', 'T', '2' };
 
+// After O2Machine: the Jopac's fraction of a dot, and the Home Computer Module, on the consoles that have
+// them (so the others' states are as they were)
 size_t o2StateSize(const struct O2* o) {
-	(void) o;
-	return sizeof(stateMagic) + sizeof(struct O2Machine);
+	return sizeof(stateMagic) + sizeof(struct O2Machine) + (o->console == O2_CONSOLE_JOPAC ? sizeof(o->dotFraction) : 0) +
+		(o->computerRom ? sizeof(o->computer) : 0);
 }
 
 void o2SaveState(const struct O2* o, uint8_t* out) {
 	memcpy(out, stateMagic, sizeof(stateMagic));
 	memcpy(out + sizeof(stateMagic), &o->m, sizeof(o->m));
+	out += sizeof(stateMagic) + sizeof(o->m);
+	if (o->console == O2_CONSOLE_JOPAC) {
+		memcpy(out, &o->dotFraction, sizeof(o->dotFraction));
+		out += sizeof(o->dotFraction);
+	}
+	if (o->computerRom) {
+		memcpy(out, &o->computer, sizeof(o->computer));
+	}
 }
 
 bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
@@ -1187,6 +1290,15 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 		return false;
 	}
 	memcpy(&o->m, in + sizeof(stateMagic), sizeof(o->m));
+	const uint8_t* more = in + sizeof(stateMagic) + sizeof(o->m);
+	if (o->console == O2_CONSOLE_JOPAC) {
+		memcpy(&o->dotFraction, more, sizeof(o->dotFraction));
+		o->dotFraction %= 5911u;
+		more += sizeof(o->dotFraction);
+	}
+	if (o->computerRom) {
+		memcpy(&o->computer, more, sizeof(o->computer));
+	}
 	o2CpuLoaded(&o->m.cpu);
 	o2VoiceLoaded(&o->m.voice.chip);
 	int32_t const frame = o2FrameDots(o);
@@ -1203,6 +1315,12 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 		o->m.chess.dot = o->m.dot;
 	}
 	o2ChessLoaded(o);
+	if (o->computerRom) {
+		if (o->computer.dot > o->m.dot || o->computer.dot < -frame) {
+			o->computer.dot = o->m.dot;
+		}
+		o2ComputerLoaded(o);
+	}
 	return true;
 }
 
@@ -1226,3 +1344,21 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 // - The board of Videopac 31 and 40 (O2_BOARD_DATA) is known only from MAME's 4in1.cpp: no document
 //   or other source has it. So are the 16K board (rally.cpp), with how the 12K dumps sit on it (MAME's
 //   software list loads them at $0000 and again at $1000), and the 12K homebrew's (ktaa.cpp).
+// - The C52, the Jopac and the Odyssey³: no Philips or Brandt document for them has been found. Their
+//   clocks, BIOSes and chips are MAME's odyssey2.cpp's: the C52 a Videopac whose 17.812 MHz crystal runs
+//   both the 8048 (over 3) and the 8245 (over 5), so 18 dots a cycle at a dot clock 0.44% faster; the
+//   Jopac a Videopac+ whose 8245 and EF9340/41 run at 3.5625 MHz while its 8048 keeps the G7400's
+//   5.911 MHz, so a cycle is 18 and 477/5911 dots, the fraction carried from one instruction to the
+//   next (and kept in the Jopac's states); the Odyssey³ a Videopac+ on the NTSC 8244 and the Odyssey²'s
+//   clocks, its EF9340 starting 15 lines down to the G7400's 5. MAME has the G7400's 8048 at 5.911 MHz
+//   against an 8245 from 17.734 MHz (18.0015 dots a cycle); it's kept at 18, as before.
+// - MAME says the Jopac "has an RGB port" and gives every console a switch between its RF colours and
+//   the 8244's RGB levels, RF unless set. Here the Jopac shows the RGB levels, as through that port,
+//   and every other console the RF colours.
+// - Auto picks the Jopac for the Videopac+ games MAME's list has Brandt publish (most dumped as jo_...)
+//   and the Odyssey³ for the prototypes it lists as the Odyssey³'s (o3_...), which it says "won't work
+//   properly on European VP+ consoles". Nothing marks a game as the C52's, so Auto never picks it.
+// - The Odyssey³'s keyboard is from MAME's o3 ports alone. MAME puts the typewriter row's - and = on
+//   Page Down and Page Up, leaving the main keyboard's on the fifth row's; here the main keyboard's are
+//   the typewriter row's and the number pad's the fifth row's, its Enter the Enter key (the Odyssey³
+//   has no Ret).

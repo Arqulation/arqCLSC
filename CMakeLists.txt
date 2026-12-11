@@ -14,6 +14,7 @@ set(CORE_SOURCES
 	src/intv/kc.c
 	src/o2/o2.c
 	src/o2/chess.c
+	src/o2/computer.c
 	src/av/av.c
 	src/arcadia/arcadia.c
 	src/vc4000/vc4000.c
