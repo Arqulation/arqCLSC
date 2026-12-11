@@ -22,7 +22,14 @@ static const uint32_t knownRoms[] = {
 	0xC8E2F247, 0xC9039623, 0xD1E0268F, 0xDA1AC0DB, 0xE61A7DE3, 0xE6EAF7C4, 0xE98AB5A2, 0xEAFE2455,
 	0xF1B1DE78, 0xF5B3B374, 0xFE9A501A,
 };
-static const char stateMagic[8] = { 'A', 'R', 'Q', 'V', 'E', 'C', 'X', '1' };
+// The games that want the 3D imager in the second outlet, and the light pen (MAME's list's)
+static const uint32_t imagerRoms[] = { 0x050BD949, 0x863B89E8, 0x92709B11, 0xB2313487 };
+static const uint32_t penRoms[] = { 0x9F62E167, 0xAFEFA29C, 0xC8E2F247 };
+// The one whose disc has the narrow red
+static const uint32_t narrowRedRoms[] = { 0xB2313487 };
+// The one with 2K of RAM at $2000
+static const uint32_t ram2000Roms[] = { 0x9F62E167 };
+static const char stateMagic[8] = { 'A', 'R', 'Q', 'V', 'E', 'C', 'X', '2' };
 
 // Port B's lines: the multiplexer off (/SWITCH), its channel (bits 2-1: Y, zero reference, brightness,
 // sound), the PSG's BC1 and BDIR, the comparator's output (an input), the cartridge's bank line, RAMP
@@ -44,6 +51,40 @@ static const int16_t psgLevels[16] = {
 // The DAC's sound, a step of its signed value
 enum { DAC_LEVEL = 64 };
 
+// The light pen sees a lit beam passing within 3 pixels of where it's held (in the integrators' steps),
+// and holds IO7 low for 15 cycles (10 us) after it last saw it
+enum { PEN_REACH = 3 * 16 * 65536 / BEAM_SCALE, PEN_GLOW = 15 };
+
+// The imager's disc. Its motor, on while the PSG's port drives IO6 low, would spin it up to 40 turns a
+// second, a 2^20-cycle (0.7 s) time constant; off, it slows with a 2^22-cycle (2.8 s) one. The index mark
+// that holds IO7 low is the last 32nd of a turn before 0.
+#define DISC_TOP (UINT64_MAX / (VX_HZ / 40))
+enum { DISC_SPIN_UP = 20, DISC_SPIN_DOWN = 22, DISC_MARK_SHIFT = 59 };
+// A disc's black half covers one eye while its coloured half passes the other, the first half turn
+// after the index the right eye's. Each half has three colours: where the second and third begin in it
+// (of 2^32), and the colours (FILTER_*), from MAME's figures for the two discs.
+enum { FILTER_RED, FILTER_GREEN, FILTER_BLUE };
+static const struct {
+	uint32_t edge[2];
+	uint8_t filter[3];
+} discs[2] = {
+	[VX_DISC_EVEN] = { { 1401018332, 2838973383 }, { FILTER_BLUE, FILTER_GREEN, FILTER_RED } },
+	[VX_DISC_NARROW_RED] = { { 1453416933, 1791860356 }, { FILTER_BLUE, FILTER_RED, FILTER_GREEN } },
+};
+// What a filter lets through of the beam's white, red, green and blue
+static const uint8_t filters[3][3] = { { 255, 48, 48 }, { 48, 255, 128 }, { 64, 96, 255 } };
+
+// The cartridge's 1-Wire EEPROM: what it waits for or is doing (idle until a reset; a ROM command, a
+// ROM code to match, a search, its ROM code going out; a memory command, its address, data coming in,
+// data going out, a validation key)
+enum { WIRE_IDLE, WIRE_ROM, WIRE_MATCH, WIRE_SEARCH, WIRE_ROM_OUT, WIRE_FUNCTION, WIRE_ADDRESS, WIRE_DATA,
+	WIRE_SEND, WIRE_KEY, WIRE_PHASES };
+// Its time (cycles): the line held low 480 us or more is a reset, after which it answers 30 us later with
+// a presence pulse of 120 us; it reads a bit 30 us after the line falls, and holds it low 30 us to send a 0
+enum { WIRE_RESET = 720, WIRE_WAIT = 45, WIRE_PRESENCE = 180, WIRE_SAMPLE = 45, WIRE_HOLD = 45 };
+// Its ROM code: the DS2430A's family (14h), a serial number, and their CRC (X^8 + X^5 + X^4 + 1)
+static const uint8_t wireRom[8] = { 0x14, 0x56, 0x45, 0x43, 0x54, 0x52, 0x58, 0xDA };
+
 static bool inList(const uint32_t* list, size_t n, uint32_t crc) {
 	for (size_t i = 0; i < n; i++) {
 		if (list[i] == crc) return true;
@@ -62,6 +103,39 @@ double vxSoundHz(void) {
 bool vxKnows(const uint8_t* rom, size_t size) {
 	if (!size) return false;
 	return inList(knownRoms, sizeof knownRoms / sizeof *knownRoms, (uint32_t) crc32(0, rom, (uInt) size));
+}
+
+unsigned vxAccessoryFor(const uint8_t* rom, size_t size) {
+	if (!size) return VX_CONTROLLER;
+	uint32_t const crc = (uint32_t) crc32(0, rom, (uInt) size);
+	if (inList(imagerRoms, sizeof imagerRoms / sizeof *imagerRoms, crc)) return VX_IMAGER;
+	if (inList(penRoms, sizeof penRoms / sizeof *penRoms, crc)) return VX_LIGHT_PEN;
+	return VX_CONTROLLER;
+}
+
+unsigned vxDiscFor(const uint8_t* rom, size_t size) {
+	if (!size) return VX_DISC_EVEN;
+	uint32_t const crc = (uint32_t) crc32(0, rom, (uInt) size);
+	bool const narrowRed = inList(narrowRedRoms, sizeof narrowRedRoms / sizeof *narrowRedRoms, crc);
+	return narrowRed ? VX_DISC_NARROW_RED : VX_DISC_EVEN;
+}
+
+// Whether a cartridge (32K at most) talks to a 1-Wire EEPROM on PB6: its code sends the Copy Scratchpad
+// command (LDA #$55) with its validation key (LDA #$A5) just after, a Skip ROM (LDA #$CC) a little before
+static bool hasEeprom(const uint8_t* rom, size_t size) {
+	if (size > 0x8000) return false;
+	for (size_t i = 0; i + 10 <= size; i++) {
+		if (rom[i] != 0x86 || rom[i + 1] != 0x55) continue;
+		bool key = false, skip = false;
+		for (size_t j = i + 2; j + 1 < i + 10; j++) {
+			key |= rom[j] == 0x86 && rom[j + 1] == 0xA5;
+		}
+		for (size_t j = i > 64 ? i - 64 : 0; j + 1 < i; j++) {
+			skip |= rom[j] == 0x86 && rom[j + 1] == 0xCC;
+		}
+		if (key && skip) return true;
+	}
+	return false;
 }
 
 // A port's byte as the DAC takes it: two's complement
@@ -91,6 +165,20 @@ static inline void plot(struct Vx* o, int32_t x, int32_t y, uint8_t b) {
 	}
 }
 
+// With the imager: the light through the disc's colour (ink: the eye times 3 plus the colour's place on
+// the disc) into that eye's picture
+static inline void plotInk(struct Vx* o, int32_t x, int32_t y, uint8_t b, unsigned ink) {
+	if ((uint32_t) x < VX_WIDTH && (uint32_t) y < VX_HEIGHT) {
+		unsigned const eye = ink / 3;
+		const uint8_t* const filter = filters[discs[o->disc].filter[ink % 3]];
+		uint8_t* const p = &o->eyes[eye * 3 * VX_WIDTH * VX_HEIGHT + y * VX_WIDTH + x];
+		for (unsigned c = 0; c < 3; c++) {
+			uint8_t const v = (uint8_t) (b * filter[c] / 255);
+			if (p[c * VX_WIDTH * VX_HEIGHT] < v) p[c * VX_WIDTH * VX_HEIGHT] = v;
+		}
+	}
+}
+
 // Where an integrator's output falls, in 1/16 pixels across and down
 static inline int32_t screenX(int32_t x) {
 	return CENTRE_X + ((x * BEAM_SCALE) >> 16);
@@ -102,7 +190,8 @@ static inline int32_t screenY(int32_t y) {
 
 // The beam swept from one place to another in dt quarter cycles: the energy each pixel gets is the
 // brightness times the time the beam spends on it
-static void drawLine(struct Vx* o, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t dt) {
+static void drawLine(struct Vx* o, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t dt,
+	unsigned ink) {
 	int32_t const ax = screenX(x0), ay = screenY(y0), bx = screenX(x1), by = screenY(y1);
 	int32_t const dx = bx - ax, dy = by - ay;
 	int32_t const adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
@@ -111,12 +200,21 @@ static void drawLine(struct Vx* o, int32_t x0, int32_t y0, int32_t x1, int32_t y
 	if (!b) return;
 	int32_t steps = length >> 4;
 	if (!steps) {
-		plot(o, ax >> 4, ay >> 4, b);
+		if (o->eyes) plotInk(o, ax >> 4, ay >> 4, b, ink);
+		else plot(o, ax >> 4, ay >> 4, b);
 		return;
 	}
 	if (steps > 4096) steps = 4096;
 	int32_t px = ax * 4096, py = ay * 4096;
 	int32_t const sx = dx * 4096 / steps, sy = dy * 4096 / steps;
+	if (o->eyes) {
+		for (int32_t i = 0; i <= steps; i++) {
+			plotInk(o, px >> 16, py >> 16, b, ink);
+			px += sx;
+			py += sy;
+		}
+		return;
+	}
 	for (int32_t i = 0; i <= steps; i++) {
 		plot(o, px >> 16, py >> 16, b);
 		px += sx;
@@ -127,7 +225,49 @@ static void drawLine(struct Vx* o, int32_t x0, int32_t y0, int32_t x1, int32_t y
 // The beam standing lit in one place, as long as it has
 static void drawDot(struct Vx* o) {
 	struct VxMachine* const m = &o->m;
-	plot(o, screenX(m->beamX) >> 4, screenY(m->beamY) >> 4, brightness(m->shZ * m->dwell * 7 / 16));
+	uint8_t const b = brightness(m->shZ * m->dwell * 7 / 16);
+	if (o->eyes) plotInk(o, screenX(m->beamX) >> 4, screenY(m->beamY) >> 4, b, o->ink);
+	else plot(o, screenX(m->beamX) >> 4, screenY(m->beamY) >> 4, b);
+}
+
+// Where the light pen is held, in the integrators' steps
+static inline int32_t penBeamX(const struct Vx* o) {
+	return (int32_t) (((int64_t) (o->penX * 16 + 8) - CENTRE_X) * 65536 / BEAM_SCALE);
+}
+
+static inline int32_t penBeamY(const struct Vx* o) {
+	return (int32_t) ((CENTRE_Y - (int64_t) (o->penY * 16 + 8)) * 65536 / BEAM_SCALE);
+}
+
+// Whether the light pen, held against the screen, sees the lit beam swept from one place to another:
+// whether the line passes within its reach
+static void penLook(struct Vx* o, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+	if (!o->penDown || o->port2 != VX_LIGHT_PEN) return;
+	int64_t const px = penBeamX(o), py = penBeamY(o);
+	if (px < (x0 < x1 ? x0 : x1) - PEN_REACH || px > (x0 > x1 ? x0 : x1) + PEN_REACH ||
+		py < (y0 < y1 ? y0 : y1) - PEN_REACH || py > (y0 > y1 ? y0 : y1) + PEN_REACH) {
+		return;
+	}
+	int64_t const dx = x1 - x0, dy = y1 - y0, length2 = dx * dx + dy * dy;
+	int64_t const along = (px - x0) * dx + (py - y0) * dy;
+	int64_t cx = x0, cy = y0;
+	if (length2 && along >= length2) {
+		cx = x1;
+		cy = y1;
+	} else if (length2 && along > 0) {
+		cx = x0 + dx * along / length2;
+		cy = y0 + dy * along / length2;
+	}
+	if ((px - cx) * (px - cx) + (py - cy) * (py - cy) <= (int64_t) PEN_REACH * PEN_REACH) o->penSaw = true;
+}
+
+// A lit line followed an instruction at a time, drawn in one piece as it ends (so the picture is the
+// same as if followed only to its end)
+static void endLine(struct Vx* o) {
+	if (o->linePending) {
+		o->linePending = false;
+		drawLine(o, o->lineX, o->lineY, o->m.beamX, o->m.beamY, o->lineTicks, o->lineInk);
+	}
 }
 
 static inline int32_t limitBeam(int32_t v) {
@@ -136,11 +276,15 @@ static inline int32_t limitBeam(int32_t v) {
 
 // The beam followed to tick with the analog signals as they stand: held at the centre while the
 // integrators are zeroed, swept while RAMP runs them (each integrating the DAC's or the Y hold's value
-// plus the zero reference, as MAME has it), else standing; lit while unblanked with a brightness above 0
-static void follow(struct Vx* o, int32_t tick) {
+// plus the zero reference, as MAME has it), else standing; lit while unblanked with a brightness above 0.
+// Part way (partial: the signals go on as they are past tick), a lit line is kept to be drawn whole.
+static void follow(struct Vx* o, int32_t tick, bool partial) {
 	struct VxMachine* const m = &o->m;
 	int32_t const dt = tick - m->beamTick;
-	if (dt <= 0) return;
+	if (dt <= 0) {
+		if (!partial) endLine(o);
+		return;
+	}
 	m->beamTick = tick;
 	bool const lit = m->blank && m->shZ > 0;
 	if (m->zero) {
@@ -151,8 +295,37 @@ static void follow(struct Vx* o, int32_t tick) {
 	} else if (m->ramp) {
 		int32_t const speedX = m->dacX + m->shZr, speedY = m->shY + m->shZr;
 		int32_t const x = limitBeam(m->beamX + speedX * dt), y = limitBeam(m->beamY + speedY * dt);
+		if (o->linePending) {
+			// A line going on (the signals as they were): in a new piece where the imager's colour
+			// changed
+			if (o->lineInk != o->ink) {
+				endLine(o);
+				o->linePending = true;
+				o->lineX = m->beamX;
+				o->lineY = m->beamY;
+				o->lineTicks = 0;
+				o->lineInk = o->ink;
+			}
+			penLook(o, m->beamX, m->beamY, x, y);
+			o->lineTicks += dt;
+			m->beamX = x;
+			m->beamY = y;
+			if (!partial) endLine(o);
+			return;
+		}
 		if (x != m->beamX || y != m->beamY) {
-			if (lit) drawLine(o, m->beamX, m->beamY, x, y, dt);
+			if (lit) {
+				penLook(o, m->beamX, m->beamY, x, y);
+				if (partial) {
+					o->linePending = true;
+					o->lineX = m->beamX;
+					o->lineY = m->beamY;
+					o->lineTicks = dt;
+					o->lineInk = o->ink;
+				} else {
+					drawLine(o, m->beamX, m->beamY, x, y, dt, o->ink);
+				}
+			}
 			m->beamX = x;
 			m->beamY = y;
 			m->dwell = 0;
@@ -162,6 +335,7 @@ static void follow(struct Vx* o, int32_t tick) {
 	if (lit) {
 		m->dwell = m->dwell + dt > DWELL_LIMIT ? DWELL_LIMIT : m->dwell + dt;
 		drawDot(o);
+		penLook(o, m->beamX, m->beamY, m->beamX, m->beamY);
 	} else {
 		m->dwell = 0;
 	}
@@ -178,24 +352,25 @@ static void apply(struct VxMachine* m, const struct VxEvent* e) {
 	}
 }
 
-// The beam followed to tick, through the changes due by then
-static void beamTo(struct Vx* o, int32_t tick) {
+// The beam followed to tick, through the changes due by then (partial: as far as tick, the signals going
+// on as they are)
+static void beamTo(struct Vx* o, int32_t tick, bool partial) {
 	struct VxMachine* const m = &o->m;
 	while (m->eventCount && m->events[m->eventHead].tick <= tick) {
 		const struct VxEvent* const e = &m->events[m->eventHead];
-		follow(o, e->tick);
+		follow(o, e->tick, false);
 		apply(m, e);
 		m->eventHead = (uint8_t) ((m->eventHead + 1) % VX_EVENTS);
 		m->eventCount--;
 	}
-	follow(o, tick);
+	follow(o, tick, partial);
 }
 
 // A change to the analog side, due at tick (later than any queued)
 static void enqueue(struct Vx* o, int32_t tick, unsigned kind, int value) {
 	struct VxMachine* const m = &o->m;
 	if (m->eventCount == VX_EVENTS) {
-		beamTo(o, m->events[m->eventHead].tick);
+		beamTo(o, m->events[m->eventHead].tick, false);
 	}
 	struct VxEvent* const e = &m->events[(m->eventHead + m->eventCount) % VX_EVENTS];
 	e->tick = tick;
@@ -205,10 +380,15 @@ static void enqueue(struct Vx* o, int32_t tick, unsigned kind, int value) {
 }
 
 // Each frame the glow fades by a quarter (rounded up, so the faintest go out)
-static void fade(struct Vx* o) {
-	for (int i = 0; i < VX_WIDTH * VX_HEIGHT; i++) {
-		o->picture[i] = (uint8_t) (o->picture[i] - ((o->picture[i] + 3) >> 2));
+static void fadePlane(uint8_t* p, int n) {
+	for (int i = 0; i < n; i++) {
+		p[i] = (uint8_t) (p[i] - ((p[i] + 3) >> 2));
 	}
+}
+
+static void fade(struct Vx* o) {
+	if (o->eyes) fadePlane(o->eyes, VX_EYE_PLANES * VX_WIDTH * VX_HEIGHT);
+	else fadePlane(o->picture, VX_WIDTH * VX_HEIGHT);
 }
 
 // --- The sound
@@ -246,8 +426,15 @@ static void soundOut(struct Vx* o, int32_t sum, unsigned run) {
 // The PSG's steps up to cycle, in runs that leave its levels as they are
 static void soundRun(struct Vx* o, int32_t cycle);
 
+// The PSG's port A: the first controller's buttons on IO0-IO3 and the second's on IO4-IO7 (each held
+// low); with the light pen or the imager in the second outlet, IO4-IO6 pulled up and IO7 as it drives it
+static inline uint8_t psgPortIn(const struct Vx* o) {
+	if (o->port2 == VX_CONTROLLER) return (uint8_t) ~(o->buttons[0] | o->buttons[1] << 4);
+	return (uint8_t) (~o->buttons[0] & (o->m.io7 ? 0xFF : 0x7F));
+}
+
 #define AY8910_NAME(x) vxPsg##x
-#define AY8910_PORT_IN(s, n) ((n) ? (uint8_t) 0xFF : (uint8_t) ~(vx->buttons[0] | vx->buttons[1] << 4))
+#define AY8910_PORT_IN(s, n) ((n) ? (uint8_t) 0xFF : psgPortIn(vx))
 #include "ay8910.inc"
 #undef AY8910_NAME
 #undef AY8910_PORT_IN
@@ -271,6 +458,159 @@ static void soundRun(struct Vx* o, int32_t cycle) {
 		steps -= run;
 		soundOut(o, sum, run);
 	}
+}
+
+// --- The cartridge's 1-Wire EEPROM (Dallas's DS2430A, from its data sheet), on PB6: open drain, the
+// VIA pulling the line low by making PB6 an output (its bit 0), the EEPROM pulling it low to answer
+
+// The byte at the EEPROM's address for a command reading one out
+static uint8_t wireByteOut(const struct VxMachine* m) {
+	switch (m->wireCommand) {
+	case 0xC3: return (m->status == 0xFF ? m->appScratch : m->appRegister)[m->wireAddress & 7];
+	case 0x66: return m->status;
+	default: return m->scratch[m->wireAddress & 31];
+	}
+}
+
+static void wireSend(struct VxMachine* m, unsigned phase, uint8_t v) {
+	m->wirePhase = (uint8_t) phase;
+	m->wireByte = v;
+	m->wireBits = 0;
+}
+
+// A byte the VIA sent the EEPROM, by what it was waiting for
+static void wireByteIn(struct VxMachine* m, uint8_t v) {
+	switch (m->wirePhase) {
+	case WIRE_ROM:
+		m->wireCount = 0;
+		m->wireStep = 0;
+		if (v == 0x33) wireSend(m, WIRE_ROM_OUT, wireRom[0]);
+		else if (v == 0x55) m->wirePhase = WIRE_MATCH;
+		else if (v == 0xCC) m->wirePhase = WIRE_FUNCTION;
+		else m->wirePhase = v == 0xF0 ? WIRE_SEARCH : WIRE_IDLE;
+		break;
+	case WIRE_MATCH:
+		m->wirePhase = v != wireRom[m->wireCount] ? WIRE_IDLE : ++m->wireCount == 8 ? WIRE_FUNCTION : WIRE_MATCH;
+		break;
+	case WIRE_FUNCTION:
+		m->wireCommand = v;
+		switch (v) {
+		case 0xF0: // Read Memory copies the memory to the scratchpad first
+			memcpy(m->scratch, m->eeprom, sizeof m->scratch);
+			m->wirePhase = WIRE_ADDRESS;
+			break;
+		case 0x0F: case 0xAA: case 0x99: case 0xC3: m->wirePhase = WIRE_ADDRESS; break;
+		case 0x55: case 0x5A: case 0x66: m->wirePhase = WIRE_KEY; break;
+		default: m->wirePhase = WIRE_IDLE; break;
+		}
+		break;
+	case WIRE_ADDRESS:
+		m->wireAddress = v;
+		if (m->wireCommand == 0x0F || m->wireCommand == 0x99) m->wirePhase = WIRE_DATA;
+		else wireSend(m, WIRE_SEND, wireByteOut(m));
+		break;
+	case WIRE_DATA:
+		// Write Scratchpad (wrapping at 32), Write Application Register (at 8; lost once it's locked)
+		if (m->wireCommand == 0x0F) {
+			m->scratch[m->wireAddress & 31] = v;
+			m->wireAddress = (uint8_t) ((m->wireAddress + 1) & 31);
+		} else {
+			if (m->status == 0xFF) m->appScratch[m->wireAddress & 7] = v;
+			m->wireAddress = (uint8_t) ((m->wireAddress + 1) & 7);
+		}
+		break;
+	case WIRE_KEY:
+		m->wirePhase = WIRE_IDLE;
+		if (m->wireCommand == 0x55 && v == 0xA5) {
+			memcpy(m->eeprom, m->scratch, sizeof m->eeprom);
+		} else if (m->wireCommand == 0x5A && v == 0xA5 && m->status == 0xFF) {
+			memcpy(m->appRegister, m->appScratch, sizeof m->appRegister);
+			m->status = 0xFC;
+		} else if (m->wireCommand == 0x66 && v == 0x00) {
+			wireSend(m, WIRE_SEND, m->status);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+// Whether the EEPROM has a bit going out in this time slot, and which
+static bool wireSending(const struct VxMachine* m, unsigned* bit) {
+	if (m->wirePhase == WIRE_ROM_OUT || m->wirePhase == WIRE_SEND) {
+		*bit = m->wireByte & 1;
+		return true;
+	}
+	if (m->wirePhase == WIRE_SEARCH && m->wireStep < 2) {
+		unsigned const b = wireRom[m->wireCount >> 3] >> (m->wireCount & 7) & 1;
+		*bit = m->wireStep ? !b : b;
+		return true;
+	}
+	return false;
+}
+
+// The VIA pulling the line low (from cycle) or letting it go
+static void wireDrive(struct Vx* o, int32_t cycle, bool low) {
+	struct VxMachine* const m = &o->m;
+	if (low == (m->wireLow != 0)) return;
+	m->wireLow = low;
+	unsigned bit;
+	if (low) {
+		// A time slot (or a reset) begins: a 0 going out is the EEPROM holding the line low
+		m->wireFell = cycle;
+		if (wireSending(m, &bit) && !bit) {
+			m->wirePullFrom = cycle;
+			m->wirePullTo = cycle + WIRE_HOLD;
+		}
+		return;
+	}
+	int32_t const held = cycle - m->wireFell;
+	if (held >= WIRE_RESET) {
+		// A reset, and the EEPROM's presence pulse
+		m->wirePhase = WIRE_ROM;
+		m->wireBits = 0;
+		m->wirePullFrom = cycle + WIRE_WAIT;
+		m->wirePullTo = cycle + WIRE_WAIT + WIRE_PRESENCE;
+		return;
+	}
+	if (m->wirePhase == WIRE_IDLE) return;
+	if (wireSending(m, &bit)) {
+		if (m->wirePhase == WIRE_SEARCH) {
+			m->wireStep++;
+			return;
+		}
+		m->wireByte >>= 1;
+		if (++m->wireBits < 8) return;
+		m->wireBits = 0;
+		if (m->wirePhase == WIRE_ROM_OUT) {
+			if (++m->wireCount < 8) m->wireByte = wireRom[m->wireCount];
+			else m->wirePhase = WIRE_FUNCTION;
+		} else {
+			m->wireAddress = (uint8_t) ((m->wireAddress + 1) & (m->wireCommand == 0xC3 ? 7 : 31));
+			m->wireByte = wireByteOut(m);
+		}
+		return;
+	}
+	// A bit coming in: 0 if the line is still low when the EEPROM looks
+	unsigned const in = held > WIRE_SAMPLE ? 0 : 1;
+	if (m->wirePhase == WIRE_SEARCH) {
+		// The third step of a search's bit: the VIA's choice, which must be the EEPROM's to go on
+		unsigned const b = wireRom[m->wireCount >> 3] >> (m->wireCount & 7) & 1;
+		m->wireStep = 0;
+		m->wirePhase = in != b ? WIRE_IDLE : ++m->wireCount == 64 ? WIRE_FUNCTION : WIRE_SEARCH;
+		return;
+	}
+	m->wireByte = (uint8_t) (m->wireByte >> 1 | in << 7);
+	if (++m->wireBits == 8) {
+		m->wireBits = 0;
+		wireByteIn(m, m->wireByte);
+	}
+}
+
+// Whether the line is low at cycle: the VIA or the EEPROM pulling it
+static inline bool wireLineLow(const struct Vx* o, int32_t cycle) {
+	const struct VxMachine* const m = &o->m;
+	return m->wireLow || (cycle >= m->wirePullFrom && cycle < m->wirePullTo);
 }
 
 // --- The VIA's pins
@@ -331,6 +671,9 @@ static void portBOut(struct Vx* o, uint8_t v, int at) {
 	if ((v & PB_BDIR) && (changed & (PB_BDIR | PB_BC1))) {
 		psgBus(o, cycle);
 	}
+	if (o->eepromCart && (changed & PB_BANK)) {
+		wireDrive(o, cycle, !(v & PB_BANK));
+	}
 }
 
 // CA2 low zeroes the integrators; CB2 high unblanks the beam, at once
@@ -339,7 +682,7 @@ static void ca2Out(struct Vx* o, unsigned level, int at) {
 }
 
 static void cb2Out(struct Vx* o, unsigned level, int at) {
-	beamTo(o, (o->viaBase + at) * VX_TICKS);
+	beamTo(o, (o->viaBase + at) * VX_TICKS, false);
 	o->m.blank = (uint8_t) level;
 }
 
@@ -350,10 +693,13 @@ static uint8_t portAIn(struct Vx* o) {
 }
 
 // PB5 is the comparator: high while the pot the multiplexer's channel selects (the first controller's X
-// and Y, the second's X and Y) stands above the DAC's output
+// and Y, the second's X and Y) stands above the DAC's output. PB6 is pulled up, but for a cartridge's
+// EEPROM pulling it low.
 static uint8_t portBIn(const struct Vx* o) {
 	unsigned const channel = (o->m.portb & PB_SELECT) >> 1;
-	return o->stick[channel >> 1][channel & 1] > asSigned(o->m.porta) ? 0xFF : (uint8_t) ~PB_COMPARE;
+	bool const above = o->stick[channel >> 1][channel & 1] > asSigned(o->m.porta);
+	uint8_t const v = above ? 0xFF : (uint8_t) ~PB_COMPARE;
+	return o->eepromCart && wireLineLow(o, o->viaBase) ? (uint8_t) (v & ~PB_BANK) : v;
 }
 
 #define M6522_NAME(x) vxVia##x
@@ -377,7 +723,7 @@ static inline uint8_t cartRead(const struct Vx* o, uint16_t a) {
 
 // The RAM at $C800-$CFFF (1K, twice), the VIA at $D000-$D7FF (its 16 registers over and over), both at
 // $D800-$DFFF (written together; read, the RAM's byte ANDed with the VIA's), the executive ROM at
-// $E000-$FFFF, and nothing (all ones) at $8000-$C7FF
+// $E000-$FFFF, and nothing (all ones) at $8000-$C7FF; a cartridge's RAM written where it has it
 static inline uint8_t busRead(struct Vx* o, uint16_t a) {
 	if (a < 0x8000) return cartRead(o, a);
 	if (a >= 0xE000) return o->bios[a - 0xE000];
@@ -388,6 +734,10 @@ static inline uint8_t busRead(struct Vx* o, uint16_t a) {
 }
 
 static inline void busWrite(struct Vx* o, uint16_t a, uint8_t v) {
+	if (a < 0x8000) {
+		if (a >= o->ramFrom && a < o->ramTo) o->rom[a] = v;
+		return;
+	}
 	if (a < 0xC800 || a >= 0xE000) return;
 	if (a < 0xD000 || a >= 0xD800) o->m.ram[a & 0x3FF] = v;
 	if (a >= 0xD000) vxViaWrite(o, &o->m.via, a & 15, v);
@@ -403,22 +753,79 @@ static inline void busWrite(struct Vx* o, uint16_t a, uint8_t v) {
 
 // --- Running
 
+// The imager's disc colour before one eye (VX_DISC_*'s place times the eye)
+static inline uint8_t discInk(const struct Vx* o) {
+	uint64_t const a = o->m.discAngle;
+	uint32_t const place = (uint32_t) (a >> 31);
+	const uint32_t* const edge = discs[o->disc].edge;
+	return (uint8_t) ((~a >> 63) * 3 + (place < edge[0] ? 0 : place < edge[1] ? 1 : 2));
+}
+
+// The disc turned for n cycles, the motor sped up toward its top speed or slowing
+static inline void turnDisc(struct VxMachine* m, int n) {
+	m->discAngle += m->discSpeed * (uint64_t) n;
+	if ((m->psg.regs[7] & 0x40) && !(m->psg.regs[14] & 0x40)) {
+		m->discSpeed += (DISC_TOP - m->discSpeed) * (uint64_t) n >> DISC_SPIN_UP;
+	} else {
+		m->discSpeed -= m->discSpeed * (uint64_t) n >> DISC_SPIN_DOWN;
+	}
+}
+
+// After each instruction while the light pen or the imager is plugged in: the beam followed up to it (the
+// pen must see it as it passes, and the imager's colour changes as the disc turns), and IO7 (CA1): the
+// PSG's port as it drives it (high when an input) ANDed with what's plugged in, the pen seeing the beam
+// or the imager's index mark pulling it low. Kept out of the frame's loop, which stays as small as it
+// was without them.
+static __attribute__((noinline)) void followStep(struct Vx* o, int n) {
+	struct VxMachine* const m = &o->m;
+	o->viaBase = m->cycle;
+	bool const imager = o->port2 == VX_IMAGER;
+	if (imager) o->ink = discInk(o);
+	// Not past the frame's end, where the picture is taken (and a line split, as when not following)
+	beamTo(o, (m->cycle < VX_FRAME ? m->cycle : VX_FRAME) * VX_TICKS, true);
+	if (o->port2 == VX_CONTROLLER) return;
+	unsigned io7 = !(m->psg.regs[7] & 0x40) || (m->psg.regs[14] & 0x80);
+	if (imager) {
+		turnDisc(m, n);
+		if ((m->discAngle >> DISC_MARK_SHIFT) == (UINT64_MAX >> DISC_MARK_SHIFT)) io7 = 0;
+	} else {
+		if (o->penSaw) {
+			o->penSaw = false;
+			m->penLit = 1;
+			m->penSeen = m->cycle;
+		} else if (m->penLit && m->cycle - m->penSeen >= PEN_GLOW) {
+			m->penLit = 0;
+		}
+		if (m->penLit) io7 = 0;
+	}
+	if (io7 != m->io7) {
+		m->io7 = (uint8_t) io7;
+		vxViaInCa1(o, &m->via, io7);
+	}
+}
+
 void vxRunFrame(struct Vx* o) {
 	struct VxMachine* const m = &o->m;
 	vx = o;
 	o->soundFrames = 0;
 	fade(o);
-	// CA1 follows the PSG's IO7, the second controller's fourth button
 	o->viaBase = m->cycle;
-	vxViaInCa1(o, &m->via, (o->buttons[1] & VX_BUTTON4) ? 0 : 1);
+	if (o->port2 == VX_CONTROLLER) {
+		// CA1 follows the PSG's IO7, the second controller's fourth button
+		vxViaInCa1(o, &m->via, (o->buttons[1] & VX_BUTTON4) ? 0 : 1);
+	} else if (o->port2 == VX_LIGHT_PEN && !o->penDown) {
+		m->penLit = 0;
+	}
+	bool const following = o->port2 != VX_CONTROLLER || o->followAlways;
 	while (m->cycle < VX_FRAME) {
 		o->viaBase = m->cycle;
 		int const n = vxCpuStep(o, &m->cpu);
 		vxViaRun(o, &m->via, n);
 		m->cycle += n;
+		if (following) followStep(o, n);
 	}
 	int32_t const end = VX_FRAME * VX_TICKS;
-	beamTo(o, end);
+	beamTo(o, end, false);
 	soundRun(o, VX_FRAME);
 	m->cycle -= VX_FRAME;
 	m->beamTick -= end;
@@ -426,6 +833,11 @@ void vxRunFrame(struct Vx* o) {
 	for (int i = 0; i < m->eventCount; i++) {
 		m->events[(m->eventHead + i) % VX_EVENTS].tick -= end;
 	}
+	// The pen's and the EEPROM's times, kept in range when long past
+	m->penSeen = m->penSeen < -(1 << 30) + VX_FRAME ? -(1 << 30) : m->penSeen - VX_FRAME;
+	m->wireFell = m->wireFell < -(1 << 30) + VX_FRAME ? -(1 << 30) : m->wireFell - VX_FRAME;
+	m->wirePullFrom = m->wirePullFrom < -(1 << 30) + VX_FRAME ? -(1 << 30) : m->wirePullFrom - VX_FRAME;
+	m->wirePullTo = m->wirePullTo < -(1 << 30) + VX_FRAME ? -(1 << 30) : m->wirePullTo - VX_FRAME;
 	m->frame++;
 }
 
@@ -435,13 +847,44 @@ bool vxLoad(struct Vx* o, const uint8_t* bios, size_t biosSize, const uint8_t* r
 	if (!bios || biosSize != sizeof o->bios || size > 0x10000 || (size && !rom)) return false;
 	vxUnload(o);
 	memcpy(o->bios, bios, sizeof o->bios);
+	// A cartridge whose header says SRAM where the year goes is RAM over its whole 32K, loaded with it;
+	// one 8K cartridge has 2K more at $2000, cleared
+	o->ramFrom = o->ramTo = 0;
+	if (size >= 10 && size <= 0x8000 && !memcmp(rom + 6, "SRAM", 4)) {
+		o->ramTo = 0x8000;
+	} else if (size == 0x2000 && inList(ram2000Roms, 1, (uint32_t) crc32(0, rom, (uInt) size))) {
+		o->ramFrom = 0x2000;
+		o->ramTo = 0x2800;
+	}
+	o->ramCart = o->ramTo != 0;
+	o->eepromCart = hasEeprom(rom, size);
 	if (size) {
-		size_t const room = size > 0x8000 ? 0x10000 : size;
+		size_t const room = size > 0x8000 ? 0x10000 : size > o->ramTo ? size : o->ramTo;
 		o->rom = malloc(room);
 		if (!o->rom) return false;
 		memset(o->rom, 0xFF, room);
 		memcpy(o->rom, rom, size);
+		if (o->ramFrom) memset(o->rom + o->ramFrom, 0, (size_t) (o->ramTo - o->ramFrom));
 		o->romSize = (uint32_t) room;
+	}
+	// The EEPROM as it comes: erased, its application register unwritten
+	memset(o->m.eeprom, 0xFF, sizeof o->m.eeprom);
+	memset(o->m.appRegister, 0xFF, sizeof o->m.appRegister);
+	o->m.status = 0xFF;
+	return true;
+}
+
+bool vxPlug(struct Vx* o, unsigned port2, unsigned disc) {
+	free(o->eyes);
+	o->eyes = NULL;
+	o->port2 = (uint8_t) (port2 <= VX_IMAGER ? port2 : VX_CONTROLLER);
+	o->disc = (uint8_t) (disc <= VX_DISC_NARROW_RED ? disc : VX_DISC_EVEN);
+	if (o->port2 == VX_IMAGER) {
+		o->eyes = calloc(VX_EYE_PLANES, VX_WIDTH * VX_HEIGHT);
+		if (!o->eyes) {
+			o->port2 = VX_CONTROLLER;
+			return false;
+		}
 	}
 	return true;
 }
@@ -450,6 +893,11 @@ void vxUnload(struct Vx* o) {
 	free(o->rom);
 	o->rom = NULL;
 	o->romSize = 0;
+	free(o->eyes);
+	o->eyes = NULL;
+	o->port2 = VX_CONTROLLER;
+	o->ramCart = o->eepromCart = false;
+	o->ramFrom = o->ramTo = 0;
 }
 
 // The reset button: the 6809, the VIA and the PSG; the RAM kept (so the executive skips its title)
@@ -465,8 +913,22 @@ void vxReset(struct Vx* o) {
 
 void vxPower(struct Vx* o) {
 	struct VxMachine* const m = &o->m;
+	// The EEPROM keeps what it holds
+	uint8_t eeprom[sizeof m->eeprom], appRegister[sizeof m->appRegister];
+	memcpy(eeprom, m->eeprom, sizeof eeprom);
+	memcpy(appRegister, m->appRegister, sizeof appRegister);
+	uint8_t const status = m->status;
 	memset(m, 0, sizeof *m);
+	memcpy(m->eeprom, eeprom, sizeof eeprom);
+	memcpy(m->appRegister, appRegister, sizeof appRegister);
+	m->status = status;
 	vx = o;
+	// IO7 pulled up; the disc stopped a quarter turn past its index mark
+	m->io7 = 1;
+	m->discAngle = (uint64_t) 1 << 62;
+	o->linePending = o->penSaw = false;
+	o->ink = 0;
+	if (o->eyes) memset(o->eyes, 0, (size_t) VX_EYE_PLANES * VX_WIDTH * VX_HEIGHT);
 	// The RAM starts clear but for the executive's random seed, which mustn't be 0
 	m->ram[0x7E] = 0x5B;
 	m->ram[0x7F] = 0xA7;
@@ -480,16 +942,27 @@ void vxPower(struct Vx* o) {
 	m->dacX = asSigned(m->porta);
 	memset(o->picture, 0, sizeof o->picture);
 	vxReset(o);
+	if (o->port2 != VX_CONTROLLER) vxViaInCa1(o, &m->via, 1);
 }
 
-size_t vxStateSize(void) {
-	return sizeof stateMagic + sizeof(struct VxMachine) + VX_WIDTH * VX_HEIGHT;
+// A state: the machine, the picture (the imager's two eyes' in its place while it's plugged in), and a
+// cartridge's RAM
+static size_t pictureSize(const struct Vx* o) {
+	return o->eyes ? (size_t) VX_EYE_PLANES * VX_WIDTH * VX_HEIGHT : (size_t) VX_WIDTH * VX_HEIGHT;
+}
+
+size_t vxStateSize(const struct Vx* o) {
+	return sizeof stateMagic + sizeof(struct VxMachine) + pictureSize(o) + (size_t) (o->ramTo - o->ramFrom);
 }
 
 void vxSaveState(const struct Vx* o, uint8_t* out) {
 	memcpy(out, stateMagic, sizeof stateMagic);
 	memcpy(out + sizeof stateMagic, &o->m, sizeof o->m);
-	memcpy(out + sizeof stateMagic + sizeof o->m, o->picture, sizeof o->picture);
+	memcpy(out + sizeof stateMagic + sizeof o->m, o->eyes ? o->eyes : o->picture, pictureSize(o));
+	if (o->ramTo) {
+		memcpy(out + sizeof stateMagic + sizeof o->m + pictureSize(o), o->rom + o->ramFrom,
+			(size_t) (o->ramTo - o->ramFrom));
+	}
 }
 
 static int32_t clampRange(int32_t v, int32_t low, int32_t high) {
@@ -497,10 +970,15 @@ static int32_t clampRange(int32_t v, int32_t low, int32_t high) {
 }
 
 bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
-	if (size < vxStateSize() || memcmp(in, stateMagic, sizeof stateMagic)) return false;
+	if (size < vxStateSize(o) || memcmp(in, stateMagic, sizeof stateMagic)) return false;
 	struct VxMachine* const m = &o->m;
 	memcpy(m, in + sizeof stateMagic, sizeof *m);
-	memcpy(o->picture, in + sizeof stateMagic + sizeof *m, sizeof o->picture);
+	memcpy(o->eyes ? o->eyes : o->picture, in + sizeof stateMagic + sizeof *m, pictureSize(o));
+	if (o->ramTo) {
+		memcpy(o->rom + o->ramFrom, in + sizeof stateMagic + sizeof *m + pictureSize(o),
+			(size_t) (o->ramTo - o->ramFrom));
+	}
+	o->linePending = o->penSaw = false;
 	vx = o;
 	vxCpuLoaded(&m->cpu);
 	vxViaLoaded(&m->via);
@@ -525,6 +1003,19 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 	if (m->soundSteps >= VX_SOUND_TICK / VX_PSG_STEP) m->soundSteps = 0;
 	m->soundSum = clampRange(m->soundSum, -(1 << 20), 1 << 20);
 	m->dcLevel = clampRange(m->dcLevel, -(1 << 24), 1 << 24);
+	m->io7 &= 1;
+	m->penLit &= 1;
+	m->penSeen = clampRange(m->penSeen, -(1 << 30), end);
+	if (m->discSpeed > DISC_TOP) m->discSpeed = DISC_TOP;
+	m->wireLow &= 1;
+	if (m->wirePhase >= WIRE_PHASES) m->wirePhase = WIRE_IDLE;
+	m->wireBits &= 7;
+	m->wireStep %= 3;
+	m->wireCount &= 63;
+	if ((m->wirePhase == WIRE_MATCH || m->wirePhase == WIRE_ROM_OUT) && m->wireCount >= 8) m->wireCount = 0;
+	m->wireFell = clampRange(m->wireFell, -(1 << 30), end);
+	m->wirePullFrom = clampRange(m->wirePullFrom, -(1 << 30), 2 * end);
+	m->wirePullTo = clampRange(m->wirePullTo, -(1 << 30), 2 * end);
 	return true;
 }
 
@@ -550,16 +1041,66 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 //    reads all ones. MAME maps neither.
 // 9. The RAM starts clear but for the random seed at $C87E-$C87F, set to fixed odd bytes (MAME: random
 //    ones), so runs repeat.
-// 10. CA1 follows the second controller's fourth button (the PSG's IO7 line), as MAME says the 3D
-//     imager's index pulse does; the imager and the light pen aren't emulated.
+// 10. CA1 is the PSG's IO7 line (GCE's logic board schematic: VIA pin 40 to IO7, with a 3.3K pull-up),
+//     which the second controller's fourth button pulls low; with a controller there, CA1 is set from
+//     the button once a frame. The schematic also wires IO3 (the first controller's fourth button) to the
+//     6809's FIRQ; that isn't, as no game here unmasks FIRQ but a prototype test cartridge.
 // 11. The picture: lines and spots drawn into 360 by 480 grey levels, each pixel the brighter of what it
 //     held and what the beam gives it: the brightness (Z) times the time the beam spends on the pixel,
 //     saturating and through a square root (brightness()); each frame the picture fades by a quarter, a
 //     phosphor's glow.
 // 12. The DAC's sound and the PSG's three channels are mixed at fixed levels (the PSG's at half the
 //     Intellivision's scale, a DAC step at 64) through a DC blocker.
-// 13. Cartridges with SRAM (MAME's "SRAM" header) aren't supported.
+// 13. A cartridge whose header has "SRAM" at byte 6 (where the year goes) is RAM over $0000-$7FFF, loaded
+//     with its image and written by the 6809, as MAME's vec_sram slot has it (MAME writes into its image
+//     too, and notes that how much RAM such boards have isn't known); kept in states, not in a save file,
+//     as nothing says it's battery-backed. None of MAME's list or No-Intro's sets is one. One of GCE's
+//     light pen cartridges, an animation program (MAME's animactn, CRC 9F62E167), keeps its drawings in 2K
+//     of RAM at $2000-$27FF: its code clears $2000-$22FF and $2507-$27EF, keeps its variables at
+//     $2300-$236F and reads them back. MAME's list has it as an 8K ROM alone, its writes lost and its reads
+//     $FF; so read, the program takes a list from that RAM that never ends, copies it over its stack and
+//     runs off into the executive ROM's data once its title has gone. Here it has the 2K (cleared when
+//     loaded, kept in states; where else the board decodes it isn't known, so only there).
 // 14. The 6809 core doesn't say in which of an instruction's cycles it reads or writes, so the VIA takes
 //     each access at the instruction's first cycle and then runs through the instruction's cycles: its
 //     pins change up to a few cycles early, all by the same amount, so a line's length (timer 1 against
 //     RAMP) and its blanking (the shift register against RAMP) keep their timing.
+// 15. The light pen and the 3D imager plug into the second controller's outlet (GCE's owner's manuals:
+//     "the left outlet ... the same outlet used for a second control panel"); either one is chosen when
+//     the game loads (vxAccessoryFor by MAME's list: the three light pen cartridges and the four 3D ones)
+//     and leaves the second controller unplugged. With one there, the beam is followed up to each
+//     instruction rather than only to each change of its signals: a lit line is still drawn in one piece
+//     as it ends (endLine), so the picture is the same either way (vxrun's FOLLOW checks it), and IO7 is
+//     the PSG's port as it drives it (high while an input) ANDed with the accessory's pull-down, sent to
+//     CA1 after each instruction (so up to an instruction late).
+// 16. The light pen pulls IO7 low while it sees light. The pen cartridges set CA1 to its falling edge,
+//     and time its interrupt against a line they draw to find where the pen is, so the pen sees the beam
+//     only as it passes: a lit line or spot within 3 pixels of where the pen is held, IO7 staying low
+//     10 us after (a guess at the phosphor's glow and the pen's response; GCE gives neither). The pen
+//     sees the beam whatever its brightness. MAME pulses CA1 when the beam comes near (or FIRQ for a pen
+//     in the first outlet, not done here).
+// 17. The 3D imager: a disc, half black and half three colours, spun by a motor in front of the eyes, which
+//     are on opposite sides of the hub, so the coloured half passes one eye while the black covers the
+//     other. An index mark holds IO7 low as it passes. The games measure each turn with timer 2 against
+//     CA1's rising edge (the mark's end), switch the motor on from the index for part of the turn by
+//     driving the PSG's port as an output ($80: IO0-IO6 low) and off by making it an input again, and draw
+//     each eye's picture in turn, a colour at a time, as the disc's colours pass. Which line drives the
+//     motor isn't documented: MAME says IO6, a maker of replica imagers the controller port's pin 2 (IO5);
+//     the games drive both together, and IO6 is taken here. GCE published nothing of the motor: here a
+//     first-order motor, up to 40 turns a second with a 0.7 s time constant, slowing with a 2.8 s one when
+//     off, fast enough that the games' starting loop (three turns, each inside timer 2's period) passes and
+//     their speed control settles within three seconds; the mark is a 32nd of a turn (wider than the time
+//     between the starting loop's looks at IO7, which a narrower one could fall between). The colours'
+//     widths are MAME's figures for the two discs (from drawings of them), which a replica's photographs
+//     agree with; the right eye sees the first half turn after the mark, as in MAME, and the games'
+//     pictures then have the depth their scenes need (a horizon farthest). Each eye gets its own picture,
+//     the beam's light through the colour before it, faded as the grey one is.
+// 18. The 1-Wire EEPROM (a Dallas DS2430A, after its data sheet) on PB6, as homebrew cartridges with a
+//     high-score save have it (none in MAME's list's description; found by their code, which sends Copy
+//     Scratchpad and its key). The cartridge pulls the line low by making PB6 an output (ORB's bit 6 at
+//     0) and lets it go by making it an input, timing the slots with timer 2; the EEPROM reads a bit 30 us
+//     into its slot, holds the line low 30 us to send a 0, and answers a reset (480 us or more) with a
+//     presence pulse 30 us later, 120 us long, all inside the data sheet's ranges. Every ROM and memory
+//     command is there; Copy Scratchpad copies at once (the data sheet allows 10 ms). Its 32 bytes are the
+//     save file and keep through power; it starts erased ($FF), as the data sheet doesn't say. Only a
+//     cartridge of 32K or less has one, as PB6 banks a bigger one.

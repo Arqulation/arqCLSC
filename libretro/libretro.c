@@ -13,6 +13,7 @@
 #include "astrocade/astrocade.h"
 #include "studio2/studio2.h"
 #include "vectrex/vectrex.h"
+#include "vectrex/overlay.h"
 #include "scv/scv.h"
 
 #include <file/archive_file.h>
@@ -82,6 +83,14 @@ static struct S2 s2;
 static struct Vx vx;
 // The Vectrex's grey levels as RGB565
 static uint16_t vxGrey[256];
+// The Vectrex's overlay (what each pixel lets through, red, green and blue), and whether it's shown; the
+// 3D imager's picture as shown (VX_VIEW_*); the light pen on the light gun rather than the pointer, and
+// its crosshair shown, where it was last pointed (the picture's pixels, -1 off the screen)
+static uint8_t* vxOverlay;
+static bool vxOverlayOn = true;
+static enum { VX_VIEW_LEFT, VX_VIEW_RIGHT, VX_VIEW_ANAGLYPH, VX_VIEW_SIDE } vxView;
+static bool vxPenGun, vxCrosshair = true;
+static int vxAimX = -1, vxAimY = -1;
 static struct Scv scv;
 static uint16_t scvColors[SCV_COLORS];
 // The console the game is for
@@ -92,7 +101,7 @@ static uint16_t colors[16];
 static uint8_t colorLow[16], colorHigh[16];
 #define MOST(a, b) ((a) > (b) ? (a) : (b))
 static uint16_t video[MOST(MOST(MOST(MOST(INTV_KC_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT),
-	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_MPT_HEIGHT), MOST(VX_WIDTH * VX_HEIGHT, SCV_WIDTH * SCV_HEIGHT))))];
+	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_MPT_HEIGHT), MOST(2 * VX_WIDTH * VX_HEIGHT, SCV_WIDTH * SCV_HEIGHT))))];
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
 // controller 1 plays the Odyssey²'s other joystick
@@ -147,6 +156,15 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"the Japanese one. NTSC: the Japanese console, 60 frames a second. PAL: the European one, 50 a "
 		"second. Applies on Restart.",
 		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
+	{ "arq_clsc_vx_3d_view", "3D Imager View", NULL,
+		"Left Eye or Right Eye: that eye's picture in the disc's colours, without depth. Red-Cyan Anaglyph: both "
+		"in depth through red-cyan glasses, without the colours. Side by Side: both in colour, for a stereo viewer.",
+		NULL, "video", { { "left", "Left Eye" }, { "right", "Right Eye" }, { "anaglyph", "Red-Cyan Anaglyph" },
+			{ "side", "Side by Side" }, { NULL, NULL } }, "left" },
+	{ "arq_clsc_vx_overlay", "Overlay", NULL,
+		"Tints the picture with the game's overlay, a PNG named as the game is, beside it or in the system "
+		"folder's vectrex folder; Off shows it without.",
+		NULL, "video", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ "arq_clsc_intv_swap", "Swap Controllers", NULL,
 		"Off: controller 1 is the left hand controller, as most games want. On: it's the right one, for the "
 		"games played from there.",
@@ -159,6 +177,19 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Off: controller 1 is the joystick most one-player games read. On: the other one, for games played "
 		"with it.",
 		NULL, "input", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_clsc_vx_port2", "Controller Port 2", NULL,
+		"What's plugged into the second controller's port. Auto: the light pen or the 3D imager for the games "
+		"made for them, else a controller. Applies on Restart.",
+		NULL, "input", { { "auto", "Auto" }, { "controller", "Controller" }, { "pen", "Light Pen" },
+			{ "imager", "3D Imager" }, { NULL, NULL } }, "auto" },
+	{ "arq_clsc_vx_pen", "Light Pen", NULL,
+		"Pointer: the mouse or touchscreen, the pen against the screen while the button is held or the screen "
+		"touched. Light Gun: the gun, against the screen while the trigger is held.",
+		NULL, "input_guns", { { "pointer", "Pointer" }, { "lightgun", "Light Gun" }, { NULL, NULL } }, "pointer" },
+	{ "arq_clsc_vx_crosshair", "Light Pen Crosshair", NULL,
+		"Shows a cross where the light pen points, as a mouse or a touch can't be seen the way a pen in the "
+		"hand is.",
+		NULL, "input_guns", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ "arq_clsc_channel_selection", "Channel Selection", NULL,
 		"Shows a switch below for each channel, to hear one or a few on their own for ripping music or a "
 		"closer listen; Off plays everything. Only the sound changes, so netplay, run-ahead and states aren't "
@@ -172,7 +203,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 
 static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The console's model and region." },
-	{ "input", "Input", "Which controller plays first, and the keypad." },
+	{ "video", "Video", "The Vectrex's 3D imager pictures and overlays." },
+	{ "input", "Input", "Which controller plays first, the keypad, and the Vectrex's second controller port." },
+	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's light pen." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
 	{ NULL, NULL, NULL },
 };
@@ -190,7 +223,13 @@ static bool showOptions(void) {
 			(!strncmp(d->key, "arq_clsc_arc_", 13) && machine != MACHINE_ARC) ||
 			(!strncmp(d->key, "arq_clsc_chf_", 13) && machine != MACHINE_CHF) ||
 			(!strncmp(d->key, "arq_clsc_s2_", 12) && (machine != MACHINE_S2 || s2.model == S2_VISICOM)) ||
-			(!strncmp(d->key, "arq_clsc_scv_", 13) && machine != MACHINE_SCV))) {
+			(!strncmp(d->key, "arq_clsc_scv_", 13) && machine != MACHINE_SCV) ||
+			(!strncmp(d->key, "arq_clsc_vx_", 12) && machine != MACHINE_VX))) {
+			show = false;
+		}
+		// The imager's view only with the imager, the pen's only with the pen
+		if (loaded && machine == MACHINE_VX && ((!strcmp(d->key, "arq_clsc_vx_3d_view") && vx.port2 != VX_IMAGER) ||
+			((!strcmp(d->key, "arq_clsc_vx_pen") || !strcmp(d->key, "arq_clsc_vx_crosshair")) && vx.port2 != VX_LIGHT_PEN))) {
 			show = false;
 		}
 		struct retro_core_option_display display = { d->key, show };
@@ -310,8 +349,10 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 		return;
 	}
 	if (machine == MACHINE_VX) {
-		// The screen stands upright, 3 wide by 4 high
-		info->geometry = (struct retro_game_geometry) { VX_WIDTH, VX_HEIGHT, VX_WIDTH, VX_HEIGHT, 3.0f / 4.0f };
+		// The screen stands upright, 3 wide by 4 high (the imager's two side by side, 6 by 4)
+		unsigned const wide = vx.eyes && vxView == VX_VIEW_SIDE ? 2 : 1;
+		info->geometry = (struct retro_game_geometry) { wide * VX_WIDTH, VX_HEIGHT, (vx.eyes ? 2 : 1) * VX_WIDTH,
+			VX_HEIGHT, wide * 3.0f / 4.0f };
 		info->timing.fps = vxFps();
 		info->timing.sample_rate = vxSoundHz();
 		return;
@@ -525,7 +566,8 @@ static void giveDescriptors(void) {
 			{ RETRO_DEVICE_ID_JOYPAD_L, "Button 1" }, { RETRO_DEVICE_ID_JOYPAD_R, "Button 2" },
 			{ RETRO_DEVICE_ID_JOYPAD_L2, "Button 3" }, { RETRO_DEVICE_ID_JOYPAD_R2, "Button 4" },
 		};
-		for (unsigned port = 0; port < 2; port++) {
+		// The second controller only when it's plugged in; the light pen on the pointer or the light gun
+		for (unsigned port = 0; port < (vx.port2 == VX_CONTROLLER ? 2u : 1u); port++) {
 			for (size_t i = 0; i < sizeof(vxButtons) / sizeof(*vxButtons); i++) {
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, vxButtons[i].id, vxButtons[i].name };
 			}
@@ -533,6 +575,18 @@ static void giveDescriptors(void) {
 				RETRO_DEVICE_ID_ANALOG_X, "Stick X" };
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Stick Y" };
+		}
+		if (vx.port2 == VX_LIGHT_PEN) {
+			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X, "Light Pen X" };
+			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y, "Light Pen Y" };
+			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED,
+				"Light Pen Against the Screen" };
+			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X,
+				"Light Pen X" };
+			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y,
+				"Light Pen Y" };
+			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER,
+				"Light Pen Against the Screen" };
 		}
 		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
 		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
@@ -682,6 +736,19 @@ static void readOptions(void) {
 		}
 	}
 	intv.muted = muted;
+	vxOverlayOn = !optionIs(environ_cb, "arq_clsc_vx_overlay", "disabled");
+	vxPenGun = optionIs(environ_cb, "arq_clsc_vx_pen", "lightgun");
+	vxCrosshair = !optionIs(environ_cb, "arq_clsc_vx_crosshair", "disabled");
+	unsigned const view = optionIs(environ_cb, "arq_clsc_vx_3d_view", "right") ? VX_VIEW_RIGHT
+		: optionIs(environ_cb, "arq_clsc_vx_3d_view", "anaglyph") ? VX_VIEW_ANAGLYPH
+		: optionIs(environ_cb, "arq_clsc_vx_3d_view", "side") ? VX_VIEW_SIDE : VX_VIEW_LEFT;
+	bool const reshaped = (view == VX_VIEW_SIDE) != (vxView == VX_VIEW_SIDE);
+	vxView = view;
+	if (loaded && machine == MACHINE_VX && vx.eyes && reshaped) {
+		struct retro_system_av_info info;
+		retro_get_system_av_info(&info);
+		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &info.geometry);
+	}
 }
 
 // Whether a stick is pushed past halfway
@@ -1534,14 +1601,111 @@ static void runScv(void) {
 	video_cb(video, SCV_WIDTH, SCV_HEIGHT, SCV_WIDTH * sizeof(uint16_t));
 }
 
+// The light pen: where the pointer or the light gun points on the picture, and whether it's against the
+// screen (the pointer pressed, the trigger held)
+static void readPen(void) {
+	unsigned const device = vxPenGun ? RETRO_DEVICE_LIGHTGUN : RETRO_DEVICE_POINTER;
+	int16_t const x = input_state_cb(0, device, 0, vxPenGun ? RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X : RETRO_DEVICE_ID_POINTER_X);
+	int16_t const y = input_state_cb(0, device, 0, vxPenGun ? RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y : RETRO_DEVICE_ID_POINTER_Y);
+	bool const off = input_state_cb(0, device, 0, vxPenGun ? RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN
+		: RETRO_DEVICE_ID_POINTER_IS_OFFSCREEN) != 0;
+	bool const down = input_state_cb(0, device, 0, vxPenGun ? RETRO_DEVICE_ID_LIGHTGUN_TRIGGER
+		: RETRO_DEVICE_ID_POINTER_PRESSED) != 0;
+	// -0x7FFF to 0x7FFF across the picture; 0x8000 (-32768) is off it, and a pointer that's only known
+	// while it touches (0, 0 otherwise) is nowhere until then
+	if (off || x == -0x8000 || y == -0x8000 || (!vxPenGun && !down && !x && !y)) {
+		vxAimX = vxAimY = -1;
+		vx.penDown = false;
+		return;
+	}
+	vxAimX = (int) (((int32_t) x + 0x7FFF) * VX_WIDTH / 0xFFFF);
+	vxAimY = (int) (((int32_t) y + 0x7FFF) * VX_HEIGHT / 0xFFFF);
+	vxAimX = vxAimX < 0 ? 0 : vxAimX >= VX_WIDTH ? VX_WIDTH - 1 : vxAimX;
+	vxAimY = vxAimY < 0 ? 0 : vxAimY >= VX_HEIGHT ? VX_HEIGHT - 1 : vxAimY;
+	vx.penX = (int16_t) vxAimX;
+	vx.penY = (int16_t) vxAimY;
+	vx.penDown = down;
+}
+
+// The Vectrex's picture to show: the grey one (through the overlay when there is one), or the imager's
+static void vxVideo(void) {
+	unsigned const n = VX_WIDTH * VX_HEIGHT;
+	if (vx.eyes) {
+		const uint8_t* const left = vx.eyes;
+		const uint8_t* const right = vx.eyes + 3 * n;
+		if (vxView == VX_VIEW_ANAGLYPH) {
+			// The left eye's light in red, the right's in green and blue
+			for (unsigned i = 0; i < n; i++) {
+				uint8_t const l = MOST(MOST(left[i], left[n + i]), left[2 * n + i]);
+				uint8_t const r = MOST(MOST(right[i], right[n + i]), right[2 * n + i]);
+				video[i] = (uint16_t) ((l >> 3) << 11 | (r >> 2) << 5 | r >> 3);
+			}
+			return;
+		}
+		unsigned const wide = vxView == VX_VIEW_SIDE ? 2 : 1;
+		for (unsigned eye = 0; eye < 2; eye++) {
+			if (wide == 1 && eye != (vxView == VX_VIEW_RIGHT)) {
+				continue;
+			}
+			const uint8_t* const p = eye ? right : left;
+			unsigned const offset = wide == 2 ? eye * VX_WIDTH : 0;
+			for (unsigned y = 0; y < VX_HEIGHT; y++) {
+				uint16_t* const out = video + y * wide * VX_WIDTH + offset;
+				for (unsigned x = 0; x < VX_WIDTH; x++) {
+					unsigned const i = y * VX_WIDTH + x;
+					out[x] = (uint16_t) ((p[i] >> 3) << 11 | (p[n + i] >> 2) << 5 | p[2 * n + i] >> 3);
+				}
+			}
+		}
+		return;
+	}
+	if (vxOverlay && vxOverlayOn) {
+		// The beam's light through the overlay's colour
+		for (unsigned i = 0; i < n; i++) {
+			unsigned const g = vx.picture[i];
+			const uint8_t* const t = vxOverlay + 3 * i;
+			unsigned const r = g * t[0] / 255, gr = g * t[1] / 255, b = g * t[2] / 255;
+			video[i] = (uint16_t) ((r >> 3) << 11 | (gr >> 2) << 5 | b >> 3);
+		}
+		return;
+	}
+	for (unsigned i = 0; i < n; i++) {
+		video[i] = vxGrey[vx.picture[i]];
+	}
+}
+
+// A small cross where the light pen points, bright while it's against the screen (a mouse's pointer, unlike
+// the pen in a player's hand, can't be seen)
+static void vxDrawCrosshair(void) {
+	if (vx.port2 != VX_LIGHT_PEN || !vxCrosshair || vxAimX < 0) {
+		return;
+	}
+	for (int d = -4; d <= 4; d++) {
+		if (d >= -1 && d <= 1) {
+			continue;
+		}
+		int const x = vxAimX + d, y = vxAimY + d;
+		if (x >= 0 && x < VX_WIDTH) {
+			video[vxAimY * VX_WIDTH + x] = vx.penDown ? 0xFFFF : 0x8410;
+		}
+		if (y >= 0 && y < VX_HEIGHT) {
+			video[y * VX_WIDTH + vxAimX] = vx.penDown ? 0xFFFF : 0x8410;
+		}
+	}
+}
+
 // The Vectrex: each controller's stick is the left analog stick, or the pad pushing it all the way, and
-// its four buttons A, B, X and Y, or the shoulder buttons in their row's order (L, R, L2, R2)
+// its four buttons A, B, X and Y, or the shoulder buttons in their row's order (L, R, L2, R2). With the
+// light pen or the 3D imager in the second port there's no second controller.
 static void runVx(void) {
 	static const unsigned buttons[2][4] = {
 		{ RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y },
 		{ RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_R2 },
 	};
-	for (unsigned port = 0; port < 2; port++) {
+	if (vx.port2 == VX_LIGHT_PEN) {
+		readPen();
+	}
+	for (unsigned port = 0; port < (vx.port2 == VX_CONTROLLER ? 2u : 1u); port++) {
 		uint8_t held = 0;
 		for (unsigned i = 0; i < 4; i++) {
 			bool const down = input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[0][i]) ||
@@ -1564,21 +1728,25 @@ static void runVx(void) {
 		vx.stick[port][0] = (int8_t) (x < -128 ? -128 : x > 127 ? 127 : x);
 		vx.stick[port][1] = (int8_t) (y < -128 ? -128 : y > 127 ? 127 : y);
 	}
+	if (vx.port2 != VX_CONTROLLER) {
+		vx.buttons[1] = 0;
+		vx.stick[1][0] = vx.stick[1][1] = 0;
+	}
 	vxRunFrame(&vx);
 	if (vx.soundFrames) {
 		audio_batch_cb(vx.samples, (size_t) vx.soundFrames);
 	}
 	int enabled = RETRO_AV_ENABLE_VIDEO;
 	bool dupe = false;
+	unsigned const width = vx.eyes && vxView == VX_VIEW_SIDE ? 2 * VX_WIDTH : VX_WIDTH;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && !(enabled & RETRO_AV_ENABLE_VIDEO) &&
 		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
-		video_cb(NULL, VX_WIDTH, VX_HEIGHT, VX_WIDTH * sizeof(uint16_t));
+		video_cb(NULL, width, VX_HEIGHT, width * sizeof(uint16_t));
 		return;
 	}
-	for (unsigned i = 0; i < VX_WIDTH * VX_HEIGHT; i++) {
-		video[i] = vxGrey[vx.picture[i]];
-	}
-	video_cb(video, VX_WIDTH, VX_HEIGHT, VX_WIDTH * sizeof(uint16_t));
+	vxVideo();
+	vxDrawCrosshair();
+	video_cb(video, width, VX_HEIGHT, width * sizeof(uint16_t));
 }
 
 // The Studio II's colours (and its clones'), as the frontend's
@@ -2644,6 +2812,57 @@ static bool vxPath(const char* path) {
 	return strstr(lower, "vectrex") != NULL;
 }
 
+// The Vectrex game's overlay, if there's one: a PNG named as the game is (as its archive is, for one in an
+// archive), beside it or in the system folder's vectrex folder. NULL without one or if it can't be read.
+static uint8_t* vxOverlayFor(const char* path) {
+	if (!path || !*path) {
+		return NULL;
+	}
+	// A game in an archive comes as "archive.zip#game.vec" (or .7z)
+	char file[4096];
+	size_t length = strlen(path);
+	for (const char* hash = strchr(path, '#'); hash; hash = strchr(hash + 1, '#')) {
+		size_t const at = (size_t) (hash - path);
+		if ((at > 4 && !strncasecmp(hash - 4, ".zip", 4)) || (at > 3 && !strncasecmp(hash - 3, ".7z", 3))) {
+			length = at;
+			break;
+		}
+	}
+	snprintf(file, sizeof(file), "%.*s", (int) (length < sizeof(file) ? length : sizeof(file) - 1), path);
+	char* const dot = strrchr(file, '.');
+	char* const slash = strrchr(file, '/');
+	char* const backslash = strrchr(file, '\\');
+	char* const base = slash && slash > backslash ? slash + 1 : backslash ? backslash + 1 : file;
+	if (dot && dot > base) {
+		*dot = 0;
+	}
+	const char* system = NULL;
+	for (int place = 0; place < 2; place++) {
+		char png[2 * 4096 + 32];
+		if (place == 0) {
+			snprintf(png, sizeof(png), "%s.png", file);
+		} else if (environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) && system && strlen(system) < 4096) {
+			snprintf(png, sizeof(png), "%s/vectrex/%s.png", system, base);
+		} else {
+			break;
+		}
+		size_t size = 0;
+		uint8_t* const data = path_is_valid(png) ? readFile(png, &size) : NULL;
+		if (!data) {
+			continue;
+		}
+		uint8_t* const overlay = vxOverlayFromPng(data, size);
+		free(data);
+		if (!overlay) {
+			struct retro_message message = { "arqCLSC: the Vectrex overlay couldn't be read (it must be a PNG, not interlaced)",
+				360 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		}
+		return overlay;
+	}
+	return NULL;
+}
+
 // Whether a game's path names the Studio II (MAME's list's name for it, and the console's)
 static bool s2Path(const char* path) {
 	char lower[4096];
@@ -2965,6 +3184,11 @@ bool retro_load_game(const struct retro_game_info* game) {
 		uint8_t* const biosRom = biosIn("vectrex.zip", "exec_rom.bin", "exec_rom.bin", "exec_rom.bin", 0x2000);
 		ok = biosRom && vxLoad(&vx, biosRom, 0x2000, data, size);
 		free(biosRom);
+		// The second port's accessory (only on restart, as a state's size depends on it)
+		unsigned const port2 = optionIs(environ_cb, "arq_clsc_vx_port2", "controller") ? VX_CONTROLLER
+			: optionIs(environ_cb, "arq_clsc_vx_port2", "pen") ? VX_LIGHT_PEN
+			: optionIs(environ_cb, "arq_clsc_vx_port2", "imager") ? VX_IMAGER : vxAccessoryFor(data, size);
+		unsigned const disc = vxDiscFor(data, size);
 		free(unpacked);
 		unpacked = NULL;
 		free(unpackedCfg);
@@ -2980,6 +3204,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 		for (unsigned i = 0; i < 256; i++) {
 			vxGrey[i] = (uint16_t) ((i >> 3) << 11 | (i >> 2) << 5 | i >> 3);
 		}
+		vxPlug(&vx, port2, disc);
+		free(vxOverlay);
+		vxOverlay = vxOverlayFor(game->path);
+		vxAimX = vxAimY = -1;
 		vxPower(&vx);
 		loaded = true;
 		readOptions();
@@ -3171,6 +3399,8 @@ void retro_unload_game(void) {
 		s2Unload(&s2);
 	} else if (loaded && machine == MACHINE_VX) {
 		vxUnload(&vx);
+		free(vxOverlay);
+		vxOverlay = NULL;
 	} else if (loaded && machine == MACHINE_SCV) {
 		scvUnload(&scv);
 	} else if (loaded && machine == MACHINE_INTV) {
@@ -3190,7 +3420,7 @@ size_t retro_serialize_size(void) {
 	return !loaded ? 0 : machine == MACHINE_AV ? avStateSize(&av) : machine == MACHINE_ARC ? arcStateSize(&arc)
 		: machine == MACHINE_VC ? vcStateSize(&vc) : machine == MACHINE_PV ? pvStateSize()
 		: machine == MACHINE_CHF ? chfStateSize() : machine == MACHINE_ASTRO ? astroStateSize(&astro) + sizeof(astroKnob)
-		: machine == MACHINE_S2 ? s2StateSize() : machine == MACHINE_VX ? vxStateSize() : machine == MACHINE_SCV ? scvStateSize() : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
+		: machine == MACHINE_S2 ? s2StateSize() : machine == MACHINE_VX ? vxStateSize(&vx) : machine == MACHINE_SCV ? scvStateSize() : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
 }
 
 bool retro_serialize(void* data, size_t size) {
@@ -3327,8 +3557,8 @@ void* retro_get_memory_data(unsigned id) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? s2.m.ram : NULL;
 	}
 	if (machine == MACHINE_VX) {
-		// The 1K of RAM at $C800
-		return id == RETRO_MEMORY_SYSTEM_RAM ? vx.m.ram : NULL;
+		// The 1K of RAM at $C800, and a cartridge's EEPROM, the save file
+		return id == RETRO_MEMORY_SYSTEM_RAM ? vx.m.ram : id == RETRO_MEMORY_SAVE_RAM && vx.eepromCart ? vx.m.eeprom : NULL;
 	}
 	if (machine == MACHINE_SCV) {
 		// The CPU's 128 bytes; the memory map gives achievements the video RAM and a cartridge's RAM too. A
@@ -3372,7 +3602,7 @@ size_t retro_get_memory_size(unsigned id) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? s2.model == S2_VISICOM ? 0x100 : sizeof(s2.m.ram) : 0;
 	}
 	if (machine == MACHINE_VX) {
-		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(vx.m.ram) : 0;
+		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(vx.m.ram) : id == RETRO_MEMORY_SAVE_RAM && vx.eepromCart ? sizeof(vx.m.eeprom) : 0;
 	}
 	if (machine == MACHINE_SCV) {
 		if (id == RETRO_MEMORY_SAVE_RAM) return scvBattery(&scv) ? sizeof(scv.m.cartRam) : 0;

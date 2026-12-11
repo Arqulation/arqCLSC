@@ -213,6 +213,20 @@ version); more consoles of its time are to follow, one at a time.
     lit, and the phosphor's glow fading. The DAC's sound with the AY's.
   - Cartridges of up to 32K, and up to 64K switched by the VIA's PB6 (no such cartridge has been
     dumped, so this is untested); two controllers with their analog sticks.
+  - The 3D Imager, plugged into the second controller port for the four games made for it (known by
+    their CRCs): its disc spun by its motor as the game drives it, its index mark read by the game to
+    keep it in step, and the colour each eye sees through it as the beam draws, for both of GCE's discs
+    (the one with a narrow red for the 3D version of the built-in game). The picture is one eye's, a
+    red-cyan anaglyph or both side by side (3D Imager View).
+  - The light pen, plugged in for the three games made for it (known by their CRCs), on the mouse,
+    the touchscreen or a light gun: it sees the beam pass under it as the real one does.
+  - Cartridges with RAM: MAME's `vec_sram` (a cartridge whose header says `SRAM` where the year goes),
+    and the 2K at $2000 that GCE's animation cartridge for the light pen keeps its drawings in (MAME's
+    list has it as ROM alone, and it then crashes once its title has gone); homebrew cartridges with a
+    1-Wire EEPROM (a DS2430A) for their high scores, found by their code, its 32 bytes the save file
+    (`.srm`).
+  - Overlays: a PNG of a game's overlay tints its picture, the beam's light through its colour (see
+    [Vectrex overlays](#vectrex-overlays)).
 - Super Cassette Vision games (`.bin`, or MAME's sets, those in two parts put together; known by the
   CRCs of MAME's list, or a folder or name that says `scv` or `super cassette vision`); its ROMs go in
   the system folder: MAME's `scv.zip`, or `upd7801g.s01`, `epochtv.chr.s02` and `upd1771c-017.s03`
@@ -353,6 +367,11 @@ On the Vectrex:
 | A, B, X, Y | Buttons 1, 2, 3 and 4 |
 | L, R, L2, R2 | Buttons 1, 2, 3 and 4 too, in the controller's row's order |
 
+With the light pen or the 3D Imager in the second port there's no second controller. The light pen is
+the mouse or the touchscreen (against the screen while the button is held or the screen touched), or,
+with Light Pen set to Light Gun, the light gun (against the screen while the trigger is held). A
+crosshair shows where it points (Light Pen Crosshair).
+
 On the Super Cassette Vision, controller 1 also has the console's keypad and Pause button:
 
 | Button | What it does |
@@ -376,10 +395,37 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | | Region (Channel F) | Auto, NTSC, PAL (Auto: a European console for the German and Swedish cartridges and a game whose name says it's European only; applies on restart) |
 | | Console (Studio II) | Studio II, MPT-02 (Colour) (the Victory MPT-02 and its clones, in colour at 50 frames a second; Visicom games always run on the Visicom; applies on restart) |
 | | Region (Super Cassette Vision) | Auto, NTSC, PAL (Auto: the European console for a game whose name says Europe or France and not Japan; applies on restart) |
+| Video | 3D Imager View (Vectrex) | Left Eye, Right Eye, Red-Cyan Anaglyph, Side by Side (one eye's picture in the disc's colours; both in depth through red-cyan glasses, without the colours; both in colour side by side, for a stereo viewer) |
+| | Overlay (Vectrex) | On, Off |
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
 | | Swap Joysticks (Odyssey²) | Off, On |
+| | Controller Port 2 (Vectrex) | Auto, Controller, Light Pen, 3D Imager (Auto: the light pen or the 3D Imager for the games made for them, else a controller; applies on restart) |
+| Input: Light Guns and Mice | Light Pen (Vectrex) | Pointer, Light Gun |
+| | Light Pen Crosshair (Vectrex) | On, Off |
 | Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels) |
+
+3D Imager View starts as Left Eye: it shows the games' colours on any screen without glasses. The
+anaglyph gives the depth instead, as red-cyan glasses can't also show the games' colours. Overlay is on,
+as a game shows one only when its PNG is there.
+
+### Vectrex overlays
+
+Each Vectrex game came with a sheet of coloured plastic laid over the screen. Give the core a picture
+of one as a PNG named as the game is, with `.png` in place of the game's extension, beside the game or
+in a `vectrex` folder in the system folder: `Some Game (World).png` for `Some Game (World).vec`, and for
+a game in an archive, the archive's name (`somegame.png` for `somegame.zip`). The one beside the game
+is taken first. Each part of the screen lets through the PNG's colour there: opaque colours tint the
+beam's light, transparent or white parts leave it white, black parts hide it. It's stretched over the
+picture (3 wide by 4 high, as the screen); any PNG but an interlaced one is read.
+
+The core puts the overlay into the picture itself rather than leaving it to a frontend's overlay. A
+frontend lays its overlay over the picture as a second image, which can only cover or darken what's
+there: the black screen would take the plastic's colour while the lines didn't. In the core the beam's
+light is multiplied by the colour, as through the plastic, so the screen stays black and only the lines
+are coloured. It also lines up with the picture whatever the frontend's scaling, aspect and bezel
+settings, needs no overlay configuration files for each game, and shows in screenshots, recordings and
+every frontend, the standalone app included.
 
 ## Building
 
@@ -470,8 +516,10 @@ clones, with their ROMs as one file; `INPUT=` lines for the keypads and the CLEA
 top of `tests/s2run.c`).
 
 `BIOS=<executive ROM> vxrun <game|-> <frames> [picture.ppm] [sound.raw]` runs the Vectrex the same way
-(`-` for the executive's own game; `INPUT=` lines for the buttons and the sticks, `DUMP=` a line a frame
-of the CPU's, the VIA's and the beam's state, `SHOTS=n`, `REPLAY=f`; see the top of `tests/vxrun.c`).
+(`-` for the executive's own game; `INPUT=` lines for the buttons, the sticks and the light pen,
+`ACCESSORY=` for what's in the second port, `EEPROM=` a cartridge EEPROM's file, `DUMP=` a line a frame
+of the CPU's, the VIA's, the beam's and the 3D Imager's state, `SHOTS=n`, `REPLAY=f`, `FOLLOW=1`; see
+the top of `tests/vxrun.c`).
 
 `scvrun <dir> <game> <frames> [picture.ppm] [sound.raw]` runs the Super Cassette Vision the same way
 (the console's three ROMs in the folder by MAME's names; `PAL=1`, `INPUT=` lines for the controllers,
@@ -558,9 +606,13 @@ says which files the table knows.
   its place to the line; the background's dimming follows MAME's resistor values for the board. The
   Visicom follows MAME's map and colours, with no document of Toshiba's; its line is kept at the 1861's
   14 cycles, where MAME measured a line a clock longer, and its beeper is MAME's 300 Hz.
-- Vectrex: the 3D Imager isn't there (its four games draw nothing), nor the light pen (its games stop at
-  their menus or show nothing), nor the coloured overlays the games came with: the picture is white on
-  black. Cartridges with RAM aren't there either. The screen has no frame of its own, so a frame here is
+- Vectrex: GCE documented neither the 3D Imager's motor nor which line drives it. IO6 drives it here,
+  as in MAME (a maker of replica imagers wires IO5, which the games drive the same way), and how fast
+  it spins up is a guess that lets the games bring it into step within three seconds. The light pen's
+  reach (3 pixels) and how long it keeps seeing the beam after it passes (10 µs) are guesses too. A
+  light pen in the first controller port (wired to FIRQ in MAME) isn't there. Whether a RAM cartridge
+  kept its RAM with a battery isn't known, so it doesn't. No overlays come with the core: the picture
+  is white on black until one is given. The screen has no frame of its own, so a frame here is
   a fixed 30,000 cycles, the time the executive ROM paces its refresh to. One prototype's dump calls into
   the middle of an instruction and hangs after about 22 seconds of its attract mode; the other dump of
   the same game plays.
@@ -651,10 +703,12 @@ memory map, the colour RAM's wiring and the board's resistor values). For the Vi
 Studio II driver, read the same way (its memory map, ports, colour planes and palette, and its board
 notes), and its Visicom software list (CC0).
 
-For the Vectrex: Motorola's MC6809 data sheets and programming manual, Rockwell's R6522 data sheet, and
-General Instrument's AY-3-8910 family data; and, read for behaviour without code taken where those are
-silent (GCE published no technical description), **MAME 0.289's Vectrex driver and 6522 VIA**
-(BSD-3-Clause: Mathis Rosenhauer, Peter Trauner; the analog side's scale and delay, the ports' wiring)
+For the Vectrex: Motorola's MC6809 data sheets and programming manual, Rockwell's R6522 data sheet,
+General Instrument's AY-3-8910 family data, GCE's service manual and schematic and its light pen and 3D
+Imager documents, and Dallas Semiconductor's DS2430A data sheet; and, read for behaviour without code
+taken where those are silent, **MAME 0.289's Vectrex driver and 6522 VIA** (BSD-3-Clause: Mathis
+Rosenhauer, Peter Trauner; the analog side's scale and delay, the ports' wiring, the 3D Imager's discs
+and the eye each half turn is for, the RAM cartridges)
 and its software list (CC0).
 
 For the Super Cassette Vision: NEC's uPD7801 data sheet (its 1982 Microcomputer Catalog); **David

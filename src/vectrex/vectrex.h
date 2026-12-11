@@ -37,6 +37,13 @@ enum { VX_BUTTON1 = 0x01, VX_BUTTON2 = 0x02, VX_BUTTON3 = 0x04, VX_BUTTON4 = 0x0
 // brightness sample-and-holds, the ramp (PB7 low) and the integrators held at zero (CA2 low)
 enum { VX_EV_X, VX_EV_Y, VX_EV_ZR, VX_EV_Z, VX_EV_RAMP, VX_EV_ZERO, VX_EV_KINDS };
 enum { VX_EVENTS = 32 };
+// What the second controller's outlet (the left one, which GCE's manuals call the second control
+// panel's) has in it: that controller, the light pen or the 3D imager
+enum { VX_CONTROLLER, VX_LIGHT_PEN, VX_IMAGER };
+// The imager's discs: each game's has its own colours, in its own widths
+enum { VX_DISC_EVEN, VX_DISC_NARROW_RED };
+// The imager's picture: an eye's red, green and blue, the left eye's then the right's
+enum { VX_EYE_PLANES = 6 };
 
 struct VxEvent {
 	int32_t tick;
@@ -71,7 +78,24 @@ struct VxMachine {
 	// and the DC level taken away (a slow follower, in 1/256)
 	int32_t psgCycle, soundSum, dcLevel;
 	uint8_t soundSteps;
-	uint8_t pad2[3];
+	// The PSG's IO7 as CA1 last had it, with the light pen or the imager plugged in; whether the light
+	// pen sees the beam's light; the cartridge EEPROM's status (FF until its application register is
+	// locked)
+	uint8_t io7, penLit, status;
+	// When the pen last saw the beam, and when the VIA pulled the 1-Wire line low (cycles)
+	int32_t penSeen, wireFell;
+	// The imager's disc: how far round it has turned (a whole turn 2^64, 0 where the index mark ends)
+	// and how fast (of the same, a cycle)
+	uint64_t discAngle, discSpeed;
+	// The cartridge's 1-Wire EEPROM (a DS2430A): its 32 bytes (kept through power, the save file),
+	// its scratchpad, its application register (written once) and that register's scratchpad
+	uint8_t eeprom[32], scratch[32], appRegister[8], appScratch[8];
+	// The 1-Wire line: whether the VIA holds it low, what the EEPROM waits for (vectrex.c's WIRE_*), its
+	// byte in or out and the bits of it done, the command, the address, for a search the step in each
+	// bit, and the bytes or bits done of a ROM code
+	uint8_t wireLow, wirePhase, wireByte, wireBits, wireCommand, wireAddress, wireStep, wireCount;
+	// When the EEPROM holds the line low from and to (cycles)
+	int32_t wirePullFrom, wirePullTo;
 };
 
 struct Vx {
@@ -91,20 +115,49 @@ struct Vx {
 	int soundFrames;
 	// The cycle the VIA's current run started at (not saved: set before each instruction)
 	int32_t viaBase;
+	// What's in the second outlet (VX_CONTROLLER and the rest) and, for the imager, its disc (VX_DISC_*);
+	// whether the cartridge has a 1-Wire EEPROM on PB6, or RAM: over its whole 32K (MAME's "SRAM" header)
+	// or a part of it, from ramFrom to before ramTo
+	uint8_t port2, disc;
+	bool eepromCart, ramCart;
+	uint16_t ramFrom, ramTo;
+	// The light pen as the player holds it: against the screen or not, and where (the picture's pixels)
+	bool penDown;
+	int16_t penX, penY;
+	// The imager's picture in place of the grey one (VX_EYE_PLANES planes the picture's size), allocated
+	// while it's plugged in
+	uint8_t* eyes;
+	// The beam followed up to each instruction (as the pen and the imager need) for a check that the
+	// picture comes out the same: set by a runner, never saved
+	bool followAlways;
+	// The beam's sweep while it's followed an instruction at a time: a lit line begun and not yet drawn,
+	// from where and for how long, and in which of the imager's colours (its eye times 3 and the colour's
+	// place on the disc), and the colour now
+	bool linePending;
+	uint8_t lineInk, ink;
+	int32_t lineX, lineY, lineTicks;
+	// Whether the pen saw the beam since last asked
+	bool penSaw;
 };
 
 double vxFps(void);
 double vxSoundHz(void);
 // Whether a game (by its ROM) is one of the Vectrex's in MAME's list
 bool vxKnows(const uint8_t* rom, size_t size);
+// What a game wants in the second outlet (VX_CONTROLLER for most), and the imager's disc for it
+unsigned vxAccessoryFor(const uint8_t* rom, size_t size);
+unsigned vxDiscFor(const uint8_t* rom, size_t size);
 // False for an executive ROM that isn't 8K or a cartridge over 64K; both are copied. No cartridge (size
 // 0) leaves the executive's own game.
 bool vxLoad(struct Vx*, const uint8_t* bios, size_t biosSize, const uint8_t* rom, size_t size);
+// Plugs an accessory (VX_CONTROLLER and the rest) into the second outlet, with the imager's disc; before
+// vxPower, as the state's size depends on it. False if the imager's picture can't be allocated.
+bool vxPlug(struct Vx*, unsigned port2, unsigned disc);
 void vxUnload(struct Vx*);
 void vxPower(struct Vx*);
 void vxReset(struct Vx*);
 void vxRunFrame(struct Vx*);
-size_t vxStateSize(void);
+size_t vxStateSize(const struct Vx*);
 void vxSaveState(const struct Vx*, uint8_t* out);
 bool vxLoadState(struct Vx*, const uint8_t* in, size_t size);
 

@@ -6,12 +6,18 @@
 // Runs a Vectrex game (or, with -, the executive's own) for a number of frames, printing a CRC of each
 // frame's picture, and writes the last picture as a PPM and all the sound as raw 16-bit stereo (at
 // 46,875 Hz). INPUT names a file of lines "frame what n value": what is pad (controller n's VX_BUTTON*
-// buttons, hex), x or y (its stick, -128 to 127), from that frame on. DUMP names a file to get a line a
-// frame: the frame's number, the 6809's PC, S and CC, the VIA's IFR, IER, ACR, PCR, timer 1 and timer 2,
-// port A and port B, and the beam's X and Y. SHOTS=n keeps every nth frame's picture too, as
-// picture.ppm.<frame>. REPLAY=f saves a state after frame f, and once the run ends loads it into a
-// second machine, runs the frames after f again with the same input, and checks each one's picture and
-// sound against the first run's (exit 3 if any differs).
+// buttons, hex), x or y (its stick, -128 to 127), pen (the light pen against the screen, 1, or not, 0),
+// penx or peny (where, in the picture's pixels), from that frame on. ACCESSORY says what's in the
+// second outlet: auto (what the game wants, the default), controller, pen or imager; with the imager
+// the CRC is of its two eyes' pictures, and the PPM has them side by side. FOLLOW=1 follows the beam up
+// to each instruction whatever is plugged in (the picture must come out the same). EEPROM names a file
+// holding a cartridge EEPROM's 32 bytes, read first if it's there and written at the end. DUMP names a
+// file to get a line a frame: the frame's number, the 6809's PC, S and CC, the VIA's IFR, IER, ACR, PCR,
+// timer 1 and timer 2, port A and port B, the beam's X and Y, and the imager's disc speed (turns a
+// second) and angle (of 360). SHOTS=n keeps every nth frame's picture too, as picture.ppm.<frame>.
+// REPLAY=f saves a state after frame f, and once the run ends loads it into a second machine, runs the
+// frames after f again with the same input, and checks each one's picture and sound against the first
+// run's (exit 3 if any differs).
 #include "vectrex/vectrex.h"
 
 #include <stdio.h>
@@ -42,13 +48,31 @@ static void writePicture(const struct Vx* o, const char* path) {
 	if (!f) {
 		return;
 	}
-	fprintf(f, "P6\n%d %d\n255\n", VX_WIDTH, VX_HEIGHT);
-	for (int i = 0; i < VX_WIDTH * VX_HEIGHT; i++) {
-		uint8_t const g = o->picture[i];
-		uint8_t const rgb[3] = { g, g, g };
-		fwrite(rgb, 1, 3, f);
+	int const n = VX_WIDTH * VX_HEIGHT;
+	fprintf(f, "P6\n%d %d\n255\n", o->eyes ? 2 * VX_WIDTH : VX_WIDTH, VX_HEIGHT);
+	for (int y = 0; y < VX_HEIGHT; y++) {
+		for (int x = 0; x < (o->eyes ? 2 * VX_WIDTH : VX_WIDTH); x++) {
+			uint8_t rgb[3];
+			if (o->eyes) {
+				// The left eye's picture, then the right's
+				int const eye = x >= VX_WIDTH, i = y * VX_WIDTH + x % VX_WIDTH;
+				for (int c = 0; c < 3; c++) {
+					rgb[c] = o->eyes[(eye * 3 + c) * n + i];
+				}
+			} else {
+				rgb[0] = rgb[1] = rgb[2] = o->picture[y * VX_WIDTH + x];
+			}
+			fwrite(rgb, 1, 3, f);
+		}
 	}
 	fclose(f);
+}
+
+static uint32_t pictureCrc(const struct Vx* o) {
+	if (o->eyes) {
+		return (uint32_t) crc32(0, o->eyes, (uInt) (VX_EYE_PLANES * VX_WIDTH * VX_HEIGHT));
+	}
+	return (uint32_t) crc32(0, o->picture, (uInt) (VX_WIDTH * VX_HEIGHT));
 }
 
 struct Input {
@@ -95,6 +119,12 @@ static void applyInputs(struct Vx* o, long frame) {
 			o->buttons[in->n] = (uint8_t) (v & 0x0F);
 		} else if (!strcmp(in->what, "x") || !strcmp(in->what, "y")) {
 			o->stick[in->n][in->what[0] == 'y'] = (int8_t) (v < -128 ? -128 : v > 127 ? 127 : v);
+		} else if (!strcmp(in->what, "pen")) {
+			o->penDown = v != 0;
+		} else if (!strcmp(in->what, "penx")) {
+			o->penX = (int16_t) (v < 0 ? 0 : v >= VX_WIDTH ? VX_WIDTH - 1 : v);
+		} else if (!strcmp(in->what, "peny")) {
+			o->penY = (int16_t) (v < 0 ? 0 : v >= VX_HEIGHT ? VX_HEIGHT - 1 : v);
 		}
 	}
 }
@@ -117,7 +147,28 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "bad executive ROM or game\n");
 		return 1;
 	}
-	fprintf(stderr, "cart: %zu bytes%s\n", gameSize, game && vxKnows(game, gameSize) ? ", known" : "");
+	const char* const accessory = getenv("ACCESSORY") ? getenv("ACCESSORY") : "auto";
+	unsigned const port2 = !strcmp(accessory, "controller") ? VX_CONTROLLER
+		: !strcmp(accessory, "pen") ? VX_LIGHT_PEN : !strcmp(accessory, "imager") ? VX_IMAGER
+		: vxAccessoryFor(game, gameSize);
+	unsigned const disc = vxDiscFor(game, gameSize);
+	if (!vxPlug(&vx, port2, disc)) {
+		return 1;
+	}
+	vx.followAlways = getenv("FOLLOW") && atoi(getenv("FOLLOW"));
+	static const char* const port2Names[] = { "controller", "light pen", "3D imager" };
+	fprintf(stderr, "cart: %zu bytes%s%s%s; second outlet: %s\n", gameSize,
+		game && vxKnows(game, gameSize) ? ", known" : "", vx.eepromCart ? ", EEPROM" : "",
+		vx.ramCart ? ", RAM" : "", port2Names[port2]);
+	const char* const eepromPath = getenv("EEPROM");
+	if (eepromPath) {
+		size_t size = 0;
+		uint8_t* const saved = readFile(eepromPath, &size);
+		if (saved && size == sizeof vx.m.eeprom) {
+			memcpy(vx.m.eeprom, saved, sizeof vx.m.eeprom);
+		}
+		free(saved);
+	}
 	vxPower(&vx);
 	if (getenv("INPUT")) {
 		readInputs(getenv("INPUT"));
@@ -130,12 +181,14 @@ int main(int argc, char** argv) {
 	uint8_t* state = NULL;
 	uint8_t savedButtons[2] = { 0, 0 };
 	int8_t savedStick[2][2] = { { 0, 0 }, { 0, 0 } };
+	bool savedPenDown = false;
+	int16_t savedPen[2] = { 0, 0 };
 	uint32_t* pictureCrcs = calloc((size_t) (frames > 0 ? frames : 1), sizeof(uint32_t));
 	uint32_t* soundCrcs = calloc((size_t) (frames > 0 ? frames : 1), sizeof(uint32_t));
 	for (int frame = 0; frame < frames; frame++) {
 		applyInputs(&vx, frame);
 		vxRunFrame(&vx);
-		uint32_t const crc = (uint32_t) crc32(0, vx.picture, (uInt) (VX_WIDTH * VX_HEIGHT));
+		uint32_t const crc = pictureCrc(&vx);
 		printf("%d %08lx\n", frame, (unsigned long) crc);
 		if (pictureCrcs && soundCrcs) {
 			pictureCrcs[frame] = crc;
@@ -143,9 +196,11 @@ int main(int argc, char** argv) {
 		}
 		if (dump) {
 			const struct VxMachine* m = &vx.m;
-			fprintf(dump, "%d %04x %04x %02x %02x %02x %02x %02x %04x %04x %02x %02x %d %d\n", frame, m->cpu.pc,
-				m->cpu.s, m->cpu.cc, m->via.ifr, m->via.ier, m->via.acr, m->via.pcr, m->via.t1, m->via.t2, m->porta,
-				m->portb, (int) m->beamX, (int) m->beamY);
+			fprintf(dump, "%d %04x %04x %02x %02x %02x %02x %02x %04x %04x %02x %02x %d %d %.3f %.1f\n", frame,
+				m->cpu.pc, m->cpu.s, m->cpu.cc, m->via.ifr, m->via.ier, m->via.acr, m->via.pcr, m->via.t1, m->via.t2,
+				m->porta, m->portb, (int) m->beamX, (int) m->beamY,
+				(double) m->discSpeed * VX_HZ / 18446744073709551616.0,
+				(double) m->discAngle * 360.0 / 18446744073709551616.0);
 		}
 		if (sound) {
 			fwrite(vx.samples, sizeof(int16_t) * 2, (size_t) vx.soundFrames, sound);
@@ -156,36 +211,50 @@ int main(int argc, char** argv) {
 			writePicture(&vx, path);
 		}
 		if (frame == replayAt) {
-			state = malloc(vxStateSize());
+			state = malloc(vxStateSize(&vx));
 			if (state) {
 				vxSaveState(&vx, state);
 				memcpy(savedButtons, vx.buttons, sizeof savedButtons);
 				memcpy(savedStick, vx.stick, sizeof savedStick);
+				savedPenDown = vx.penDown;
+				savedPen[0] = vx.penX;
+				savedPen[1] = vx.penY;
 			}
 		}
 	}
 	if (argc > 3) {
 		writePicture(&vx, argv[3]);
 	}
+	if (eepromPath && vx.eepromCart) {
+		FILE* const f = fopen(eepromPath, "wb");
+		if (f) {
+			fwrite(vx.m.eeprom, 1, sizeof vx.m.eeprom, f);
+			fclose(f);
+		}
+	}
 	int status = 0;
 	if (state && pictureCrcs && soundCrcs) {
 		// A second machine, from the state alone
-		if (!vxLoad(&again, bios, biosSize, game, gameSize)) {
+		if (!vxLoad(&again, bios, biosSize, game, gameSize) || !vxPlug(&again, port2, disc)) {
 			return 1;
 		}
+		again.followAlways = vx.followAlways;
 		vxPower(&again);
 		again.m.frame = 12345;
-		if (!vxLoadState(&again, state, vxStateSize())) {
+		if (!vxLoadState(&again, state, vxStateSize(&again))) {
 			fprintf(stderr, "replay: state refused\n");
 			return 3;
 		}
 		memcpy(again.buttons, savedButtons, sizeof savedButtons);
 		memcpy(again.stick, savedStick, sizeof savedStick);
+		again.penDown = savedPenDown;
+		again.penX = savedPen[0];
+		again.penY = savedPen[1];
 		int same = 0;
 		for (long frame = replayAt + 1; frame < frames; frame++) {
 			applyInputs(&again, frame);
 			vxRunFrame(&again);
-			uint32_t const crc = (uint32_t) crc32(0, again.picture, (uInt) (VX_WIDTH * VX_HEIGHT));
+			uint32_t const crc = pictureCrc(&again);
 			if (crc != pictureCrcs[frame] || soundCrc(&again) != soundCrcs[frame]) {
 				fprintf(stderr, "replay: frame %ld differs (picture %08lx, not %08lx)\n", frame, (unsigned long) crc,
 					(unsigned long) pictureCrcs[frame]);

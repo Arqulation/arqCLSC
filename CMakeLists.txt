@@ -23,6 +23,7 @@ set(CORE_SOURCES
 	src/astrocade/astrocade.c
 	src/studio2/studio2.c
 	src/vectrex/vectrex.c
+	src/vectrex/overlay.c
 	src/scv/scv.c
 	src/upd1771/upd1771.c
 )
