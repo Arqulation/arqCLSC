@@ -17,19 +17,21 @@ static const uint32_t knownRoms[] = {
 };
 static const uint32_t ram32k[] = { 0xCA965C2B, 0x5971940F, 0xCC4FB04D, 0x84005C4C };
 static const uint32_t ram128k[] = { 0xCB69903D };
-static const char stateMagic[8] = { 'A', 'R', 'Q', 'S', 'C', 'V', '0', '1' };
+static const char stateMagic[8] = { 'A', 'R', 'Q', 'S', 'C', 'V', '0', '2' };
 
-// The video chip's registers in the video RAM: the modes (bit 7 text rows above the split, bit 6 text
-// columns left of it, bit 5 two-colour sprites, bit 4 sprites on, bit 2 only 64 sprites, bits 1-0 the
-// graphics: 1 semigraphics, 3 blocks), the graphics' colours, the split (rows, and columns in twos) and
-// the text's colours. The sprites' four bytes each, and the name table.
+// The video chip's registers (as the CPU writes them, the last four bytes of the video RAM): the modes
+// (bit 7 text rows above the split, bit 6 text columns left of it, bit 5 two-colour sprites, bit 4 sprites
+// on, bit 3 no copy of the sprites, bit 2 only 64 sprites, bits 1-0 the graphics: 1 semigraphics, 3
+// blocks), the graphics' colours, the split (rows, and columns in twos) and the text's colours. The
+// sprites' four bytes each, and the name table.
 enum { MODES = 0x1400, GRAPHICS = 0x1401, SPLIT = 0x1402, TEXT = 0x1403, SPRITES = 0x1200, NAMES = 0x1000 };
-// INT2 rises at line 240 and falls at line 0 (MAME's), and the picture is taken as the beam leaves the
-// window (MAME's: its update at the start of vertical blank)
-enum { VBLANK_LINE = 240, DRAW_LINE = SCV_FIRST_Y + SCV_HEIGHT };
-// The time base (see ScvMachine): a pixel is 12000000 units, a CPU state 3 and a sound cycle 8 times the
+enum { MODE_NO_COPY = 0x08, MODE_SPRITES = 0x10 };
+// The video chip's lines: vertical blank (INT2) high from line 248 to line 15, the registers taken at line
+// 257 (as vertical sync starts) and the sprites copied over lines 258-261
+enum { VBLANK_START = 248, VBLANK_END = 16, LATCH_LINE = 257, COPY_LINE = 258, COPY_LINES = 4 };
+// The time base (see ScvMachine): a pixel is 21000000 units, a CPU state 3 and a sound cycle 8 times the
 // video crystal's frequency; the byte written to 3600 reaches PA 8 of the sound chip's clocks later
-enum { PIXEL = 12000000, PA_DELAY = 8 };
+enum { PIXEL = 21000000, PA_DELAY = 8 };
 #define HALF_LINE ((int64_t) PIXEL * SCV_LINE / 2)
 // The sound out's scale (the DAC gives -255 to 255) and the high-pass filter taking out its constant
 // part (a pole of 4087/4096, 11 Hz at two samples a line)
@@ -61,11 +63,11 @@ static int64_t crystal(const struct Scv* o) {
 }
 
 double scvFps(bool pal) {
-	return (pal ? SCV_PAL_CRYSTAL : SCV_NTSC_CRYSTAL) / 2.0 / (SCV_LINE * (pal ? SCV_PAL_LINES : SCV_NTSC_LINES));
+	return (pal ? SCV_PAL_CRYSTAL : SCV_NTSC_CRYSTAL) / 3.5 / (SCV_LINE * (pal ? SCV_PAL_LINES : SCV_NTSC_LINES));
 }
 
 double scvSoundHz(bool pal) {
-	return (pal ? SCV_PAL_CRYSTAL : SCV_NTSC_CRYSTAL) / SCV_LINE;
+	return (pal ? SCV_PAL_CRYSTAL : SCV_NTSC_CRYSTAL) / 3.5 / SCV_LINE * 2;
 }
 
 bool scvKnows(const uint8_t* rom, size_t size) {
@@ -88,26 +90,47 @@ static uint8_t cartRead(struct Scv* o, uint16_t a) {
 	return o->rom[(m->bank & (banks - 1)) * 0x8000u + ((a - 0x8000u) & (window - 1))];
 }
 
+// The video chip answers when A15 is low and the CPU isn't in its own ROM or RAM. It has only A15 and
+// A12-A0, so its 2000-3FFF repeats through 0000-7FFF: 2000-2FFF the video RAM, 3000-33FF its own RAM (the
+// background's 512 bytes, then the sprites'), 3400-35FF the registers by A1-A0 (written only), 3600-37FF
+// the sound chip's PA (written only). What else it's asked for reads FF. It holds the CPU up for each
+// access: 3 states for a read of the background, 2 for another read, 1 for a write.
+static uint16_t videoAddress(uint16_t a) {
+	return (uint16_t) ((a & 0x1FFF) | 0x2000);
+}
+
 static uint8_t busRead(struct Scv* o, uint16_t a) {
 	if (a < 0x1000) return o->bios[a];
-	if (a >= 0x2000 && a < 0x3404) return o->m.vram[a - 0x2000];
 	if (a >= 0x8000) return cartRead(o, a);
-	return 0;
+	struct ScvMachine* const m = &o->m;
+	uint16_t const v = videoAddress(a);
+	m->waits = (uint8_t) (m->waits + (v >= 0x3000 && v < 0x3200 ? 3 : 2));
+	if (v < 0x3200 || (v < 0x3400 && !o->spritesLocked)) return m->vram[v - 0x2000];
+	return 0xFF;
 }
 
 static void busWrite(struct Scv* o, uint16_t a, uint8_t v) {
 	struct ScvMachine* const m = &o->m;
-	if (a >= 0x2000 && a < 0x3404) {
-		m->vram[a - 0x2000] = v;
-	} else if (a == 0x3600) {
+	if (a >= 0x8000) {
+		if (m->ramOn && o->cart == SCV_CART_32K_RAM && a >= 0xE000) {
+			m->cartRam[a - 0xE000] = v;
+		} else if (m->ramOn && o->cart == SCV_CART_128K_RAM && a >= 0xF000) {
+			m->cartRam[a - 0xF000] = v;
+		}
+		return;
+	}
+	if (a < 0x1000) return;
+	uint16_t const w = videoAddress(a);
+	m->waits++;
+	if (w < 0x3400) {
+		if (w < 0x3200 || !o->spritesLocked) m->vram[w - 0x2000] = v;
+	} else if (w < 0x3600) {
+		m->vram[MODES + (w & 3)] = v;
+	} else if (w < 0x3800) {
 		// To the sound chip's PA, a little later; another write before it lands takes its place
 		m->paPending = true;
 		m->paValue = v;
 		m->paTime = m->cpuTime + PA_DELAY * crystal(o);
-	} else if (m->ramOn && o->cart == SCV_CART_32K_RAM && a >= 0xE000) {
-		m->cartRam[a - 0xE000] = v;
-	} else if (m->ramOn && o->cart == SCV_CART_128K_RAM && a >= 0xF000) {
-		m->cartRam[a - 0xF000] = v;
 	}
 }
 
@@ -227,62 +250,52 @@ static void putSample(struct Scv* o) {
 	o->soundFrames++;
 }
 
-// --- The picture, drawn as MAME draws it: the graphics' background colour, then each of the name table's
-// 32 by 16 cells (8 by 16 pixels) as text or graphics, then the sprites. What falls outside the window
-// isn't kept.
+// --- The picture. The background is drawn a line at a time, in the middle of the line, from the name
+// table as it is then and the registers as the video chip took them (as the chip reads it just before it
+// puts it out); the sprites are drawn as MAME draws them, once as the picture starts, from the chip's copy
+// of their bytes, over the background where they're not colour 0.
 
-static void box(struct Scv* o, int x, int y, int w, int h, uint8_t c) {
-	int x0 = x - SCV_FIRST_X, y0 = y - SCV_FIRST_Y, x1 = x0 + w, y1 = y0 + h;
-	if (x0 < 0) x0 = 0;
-	if (y0 < 0) y0 = 0;
-	if (x1 > SCV_WIDTH) x1 = SCV_WIDTH;
-	if (y1 > SCV_HEIGHT) y1 = SCV_HEIGHT;
-	for (int row = y0; row < y1; row++) {
-		if (x1 > x0) memset(o->picture + row * SCV_WIDTH + x0, c, (size_t) (x1 - x0));
+// One line of the background: the graphics' background colour, and each of the name table's 32 by 16
+// cells (8 by 16 pixels) as text or graphics. Text is a character's 8 rows from the character ROM (bit 7
+// leftmost, bit 7 of the name ignored), then 8 rows of the text's background.
+static void backgroundLine(const struct Scv* o, unsigned y, uint8_t* out) {
+	const struct ScvMachine* const m = &o->m;
+	unsigned const mode = m->regs[0], row = y >> 4, inCell = y & 15;
+	uint8_t const empty = m->regs[1] & 15, graphics = m->regs[1] >> 4, fg = m->regs[3] >> 4, bg = m->regs[3] & 15;
+	unsigned const splitColumn = (m->regs[2] & 15u) * 2, splitRow = m->regs[2] >> 4;
+	bool const textRow = (row < splitRow) != ((mode & 0x80) != 0);
+	const uint8_t* const names = m->vram + NAMES + row * 32;
+	// The cells the picture shows, whole, then the picture's part of them
+	uint8_t line[256];
+	for (unsigned column = SCV_FIRST_X / 8; column <= (SCV_FIRST_X + SCV_WIDTH - 1) / 8; column++) {
+		uint8_t* const p = line + column * 8;
+		bool const textColumn = (column < splitColumn) != ((mode & 0x40) != 0);
+		uint8_t const d = names[column];
+		if (textRow && textColumn) {
+			unsigned const bits = inCell < 8 ? o->chr[(d & 0x7F) * 8 + inCell] : 0;
+			for (unsigned k = 0; k < 8; k++) p[k] = (bits >> (7 - k) & 1) ? fg : bg;
+		} else if ((mode & 3) == 1) {
+			// Semigraphics: eight squares of 4 by 4, bit 7 the top left, in the graphics' colour
+			unsigned const bits = d >> (6 - (inCell >> 2) * 2);
+			memset(p, (bits & 2) ? graphics : empty, 4);
+			memset(p + 4, (bits & 1) ? graphics : empty, 4);
+		} else if ((mode & 3) == 3) {
+			// Blocks: two of 8 by 8, the top one's colour the high digit; colour 0 isn't drawn
+			uint8_t const block = inCell < 8 ? d >> 4 : d & 15;
+			memset(p, block ? block : empty, 8);
+		} else {
+			memset(p, empty, 8);
+		}
 	}
+	memcpy(out, line + SCV_FIRST_X, SCV_WIDTH);
 }
 
 static inline void plot(struct Scv* o, unsigned x, unsigned y, uint8_t c) {
 	x -= SCV_FIRST_X;
 	y -= SCV_FIRST_Y;
-	if (x < SCV_WIDTH && y < SCV_HEIGHT) o->picture[y * SCV_WIDTH + x] = c;
-}
-
-// A character: its 8 rows from the character ROM (bit 7 leftmost), then 8 rows of the background
-static void text(struct Scv* o, unsigned x, unsigned y, const uint8_t* glyph, uint8_t fg, uint8_t bg) {
-	for (unsigned row = 0; row < 8; row++) {
-		for (unsigned k = 0; k < 8; k++) {
-			plot(o, x + k, y + row, (glyph[row] >> (7 - k) & 1) ? fg : bg);
-		}
-	}
-	box(o, (int) x, (int) y + 8, 8, 8, bg);
-}
-
-static void background(struct Scv* o) {
-	const uint8_t* const v = o->m.vram;
-	unsigned const mode = v[MODES];
-	uint8_t const fg = v[TEXT] >> 4, bg = v[TEXT] & 15, graphics = v[GRAPHICS] >> 4;
-	unsigned const splitColumn = (v[SPLIT] & 15u) * 2, splitRow = v[SPLIT] >> 4;
-	memset(o->picture, v[GRAPHICS] & 15, sizeof o->picture);
-	for (unsigned row = 0; row < 16; row++) {
-		bool const textRow = (row < splitRow) != ((mode & 0x80) != 0);
-		for (unsigned column = 0; column < 32; column++) {
-			bool const textColumn = (column < splitColumn) != ((mode & 0x40) != 0);
-			uint8_t const d = v[NAMES + row * 32 + column];
-			unsigned const x = column * 8, y = row * 16;
-			if (textRow && textColumn) {
-				text(o, x, y, o->chr + (d & 0x7F) * 8, fg, bg);
-			} else if ((mode & 3) == 1) {
-				// Semigraphics: eight squares of 4 by 4, bit 7 the top left, in the graphics' colour
-				for (unsigned k = 0; k < 8; k++) {
-					if (d >> (7 - k) & 1) box(o, (int) (x + (k & 1) * 4), (int) (y + (k >> 1) * 4), 4, 4, graphics);
-				}
-			} else if ((mode & 3) == 3) {
-				// Blocks: two of 8 by 8, the top one's colour the high digit; colour 0 isn't drawn
-				if (d >> 4) box(o, (int) x, (int) y, 8, 8, d >> 4);
-				if (d & 15) box(o, (int) x, (int) y + 8, 8, 8, d & 15);
-			}
-		}
+	if (x < SCV_WIDTH && y < SCV_HEIGHT) {
+		o->spriteLayer[y * SCV_WIDTH + x] = c;
+		o->spriteRows[y] = true;
 	}
 }
 
@@ -320,10 +333,9 @@ static void sprite(struct Scv* o, unsigned x, unsigned y, unsigned tile, uint8_t
 // X (bit 0 twice as wide), the pattern (bit 7 half of it). In the two-colour mode the sprites from 32 on
 // draw their second pattern over the first in a colour from the tables.
 static void sprites(struct Scv* o) {
-	const uint8_t* const v = o->m.vram;
-	unsigned const count = (v[MODES] & 4) ? 64 : 128;
+	unsigned const mode = o->m.regs[0], count = (mode & 4) ? 64 : 128;
 	for (unsigned i = 0; i < count; i++) {
-		const uint8_t* const s = v + SPRITES + i * 4;
+		const uint8_t* const s = o->m.sprites + i * 4;
 		unsigned y = s[0] & 0xFEu, x = s[2] & 0xFEu, clip = s[1] >> 4, tile = s[3] & 0x7Fu;
 		bool tall = s[0] & 1, wide = s[2] & 1;
 		uint8_t c = s[1] & 15;
@@ -345,7 +357,7 @@ static void sprites(struct Scv* o) {
 				right = false;
 			}
 		}
-		if ((v[MODES] & 0x20) && (i & 0x20)) {
+		if ((mode & 0x20) && (i & 0x20)) {
 			sprite(o, x, y, tile, c, left, right, top, bottom, clip);
 			if (wide || tall) {
 				c = twoColour[i >> 4 & 1][c];
@@ -364,34 +376,55 @@ static void sprites(struct Scv* o) {
 	}
 }
 
-static void draw(struct Scv* o) {
-	background(o);
-	if (o->m.vram[MODES] & 0x10) sprites(o);
-}
-
 // --- Running
 
-// A frame: line by line, each line's two halves (a sample each), the CPU an instruction at a time and the
-// sound chip brought up to it before each
+// A frame: line by line, each line's two halves (a sample each), the CPU an instruction at a time (and the
+// states the video chip held it up for) and the sound chip brought up to it before each. The video chip
+// raises vertical blank, takes its registers and copies the sprites as its lines begin, and draws each line
+// of the picture halfway through it.
 void scvRunFrame(struct Scv* o) {
 	struct ScvMachine* const m = &o->m;
 	unsigned const lines = o->pal ? SCV_PAL_LINES : SCV_NTSC_LINES;
 	int64_t const state = 3 * crystal(o);
 	o->soundFrames = 0;
 	for (unsigned line = 0; line < lines; line++) {
-		if (line == 0) m->vblank = false;
-		if (line == VBLANK_LINE) m->vblank = true;
-		if (line == DRAW_LINE) draw(o);
+		if (line == VBLANK_END) m->vblank = false;
+		if (line == VBLANK_START) m->vblank = true;
+		if (line == LATCH_LINE) memcpy(m->regs, m->vram + MODES, sizeof m->regs);
+		if (line == COPY_LINE && !(m->regs[0] & MODE_NO_COPY)) memcpy(m->sprites, m->vram + SPRITES, sizeof m->sprites);
+		o->spritesLocked = line >= COPY_LINE && line < COPY_LINE + COPY_LINES && !(m->regs[0] & MODE_NO_COPY);
+		if (line == SCV_FIRST_Y) {
+			for (unsigned y = 0; y < SCV_HEIGHT; y++) {
+				if (o->spriteRows[y]) memset(o->spriteLayer + y * SCV_WIDTH, 0, SCV_WIDTH);
+			}
+			memset(o->spriteRows, 0, sizeof o->spriteRows);
+			if (m->regs[0] & MODE_SPRITES) sprites(o);
+		}
 		for (unsigned half = 0; half < 2; half++) {
 			int64_t const end = (int64_t) (2 * line + half + 1) * HALF_LINE;
 			while (m->cpuTime < end) {
 				soundTo(o, m->cpuTime);
-				m->cpuTime += scvCpuStep(o, &m->cpu) * state;
+				m->waits = 0;
+				int const states = scvCpuStep(o, &m->cpu);
+				// The CPU's clock runs on while the video chip holds it up, and its timer with it
+				if (m->waits) scvCpuRun(o, &m->cpu, m->waits);
+				m->cpuTime += (states + m->waits) * state;
 			}
 			soundTo(o, end);
 			putSample(o);
+			if (half == 0 && line >= SCV_FIRST_Y && line < SCV_FIRST_Y + SCV_HEIGHT) {
+				uint8_t* const out = o->picture + (line - SCV_FIRST_Y) * SCV_WIDTH;
+				const uint8_t* const sprite = o->spriteLayer + (line - SCV_FIRST_Y) * SCV_WIDTH;
+				backgroundLine(o, line, out);
+				if (o->spriteRows[line - SCV_FIRST_Y]) {
+					for (unsigned px = 0; px < SCV_WIDTH; px++) {
+						if (sprite[px]) out[px] = sprite[px];
+					}
+				}
+			}
 		}
 	}
+	o->spritesLocked = false;
 	int64_t const frame = (int64_t) lines * 2 * HALF_LINE;
 	m->cpuTime -= frame;
 	m->soundTime -= frame;
@@ -443,6 +476,9 @@ void scvPower(struct Scv* o, bool pal) {
 	upd1771Reset(&o->m.sound);
 	scvReset(o);
 	memset(o->picture, 0, sizeof o->picture);
+	memset(o->spriteLayer, 0, sizeof o->spriteLayer);
+	memset(o->spriteRows, 0, sizeof o->spriteRows);
+	o->spritesLocked = false;
 	o->soundFrames = 0;
 }
 
@@ -482,6 +518,7 @@ bool scvLoadState(struct Scv* o, const uint8_t* in, size_t size) {
 		*flags[i] = b != 0;
 	}
 	m->bank &= 3;
+	m->waits = 0;
 	int64_t const state = 3 * crystal(o), cycle = 8 * crystal(o);
 	if (m->cpuTime < 0 || m->cpuTime > 32 * state) m->cpuTime = 0;
 	if (m->soundTime < 0 || m->soundTime > 4 * cycle) m->soundTime = 0;
@@ -496,47 +533,66 @@ bool scvLoadState(struct Scv* o, const uint8_t* in, size_t size) {
 
 // Notes. What this follows, where it differs from MAME, and what it chooses:
 // 1. Epoch published nothing that's been found, and NEC's data sheet covers only the CPU (see its core's
-//    notes). The rest is MAME's driver, cartridges and software list, which mark the video chip's screen
-//    figures other than its pixel clock, the European console's clock and lines, and the character ROM's
-//    dump as unverified; they're used as they are.
+//    notes). The video chip's timing, bus and drawing follow the probe of a console's TV-1 (see scv.h);
+//    the rest is MAME's driver, cartridges and software list, which mark the European console's clock
+//    and lines and the character ROM's dump as unverified; they're used as they are.
 // 2. One time base for the three clocks, in units of 1 / (6 MHz times F) seconds with F the video crystal
 //    in Hz: a CPU state (two periods of its 4 MHz crystal) is 3F, a sound machine cycle (eight periods of
-//    6 MHz) 8F, a pixel (two periods of F) 12000000, so their ratios are exact and nothing drifts. The CPU
+//    6 MHz) 8F, a pixel (3.5 periods of F) 21000000, so their ratios are exact and nothing drifts. The CPU
 //    runs an instruction (or an interrupt's 19 states, or a halted 4) at a time, and the sound chip is
 //    brought up to its time before each, so each sees the other within an instruction (MAME runs the CPU
 //    with a perfect quantum, which comes to about the same).
-// 3. The frame is 262 lines of 456 pixels at 7.16 MHz, 59.92 Hz; the European console's 294 at 6.7 MHz,
-//    49.98 Hz. INT2 is high from line 240 to the frame's end (MAME's; its timer counts lines to 262 on
-//    the European console too, so there it stays high through 293 as here). Nothing else of the video
-//    chip's timing is known or modelled: its RAM never holds the CPU up (as MAME).
-// 4. The picture is drawn once a frame, as line 245 begins (where MAME's screen update falls, at the start
-//    of its vertical blank), from the video RAM as it is then; changes within a frame show in the next
-//    (as MAME). The window is MAME's, 192 by 222 from column 24 and line 23 of the 256 by 256 drawn, and
-//    so is the palette.
-// 5. MAME shows the window at 4:3. By the pixel clock it would be 0.74:1 (a pixel 6/7 as wide as a line
-//    is high: 7.16 MHz against the 6.14 MHz of square pixels at 240 lines), using about half the screen's
-//    width; on the European console 0.95:1 (6.7 MHz against 7.375 MHz at 288 lines). MAME's is the one
-//    given to show; the screen figures the other rests on are the ones MAME hasn't verified.
-// 6. The background (MAME's): the graphics' background colour, then each of the name table's cells as
-//    text if both its row and its column are on the text side of the split (bits 7 and 6 of the modes
-//    say which side that is: rows above the split row are text when bit 7 is 0, those from it when 1;
-//    columns likewise by bit 6), else as the graphics mode says: semigraphics (mode 1, eight squares of
-//    4 by 4 in the graphics' colour), blocks (mode 3, two of 8 by 8 in the colours of the cell's two
-//    digits, 0 leaving the background) or nothing (modes 0 and 2, as MAME, which knows nothing of them).
-//    Text is a character's 8 rows (bit 7 of the name ignored) and then 8 rows of the text's background.
+// 3. The frame is 263 lines of 260 pixels at 4.09 MHz (910 periods of the crystal, 63.56 us), 59.83 Hz,
+//    as measured; MAME has 262 lines of 456 pixels at 7.16 MHz, 59.92 Hz (its line about right, its
+//    pixels 1.75 times too many). The European console's is taken to be the same at 13.4 MHz with 294
+//    lines, 50.09 Hz (MAME: 6.7 MHz pixels, 49.98 Hz). Vertical blank, INT2, is high over lines 248-15
+//    (measured: it changes 3 pixels before those lines begin; here as they begin), and on the European
+//    console over the extra lines too; MAME has it from line 240 to the frame's end.
+// 4. The video chip holds the CPU up (its WAIT) for each access to it: 3 states for a read of the
+//    background's 512 bytes, 2 for another read, 1 for a write, the sound chip's included (as
+//    measured); the CPU's clock runs on meanwhile, so its timer counts them. MAME's never does. (A
+//    game whose timer interrupt's long run ends with EI, a jump and RETI crashes if that run meets
+//    vertical blank: with the timer stopped during the waits, as first tried here, one did.) Its copy
+//    of the sprites runs over lines 258-261: the CPU's writes to the sprites' bytes are lost then and
+//    its reads give FF, unless bit 3 of the modes (as last taken) turns the copy off, which also
+//    leaves the chip drawing the sprites it last copied. The rest of its RAM is never kept from the
+//    CPU. MAME has no copy: its sprites are the RAM as it is when it draws.
+// 5. The registers are taken at line 257, as vertical sync starts, so a change shows from the next frame
+//    on and none shows within a frame; they read FF (both as measured). MAME reads them back and uses
+//    them as they are when it draws.
+// 6. The background (as MAME draws it, which the probe's own core agrees with): the graphics' background
+//    colour, then each of the name table's cells as text if both its row and its column are on the text
+//    side of the split (bits 7 and 6 of the modes say which side that is: rows above the split row are
+//    text when bit 7 is 0, those from it when 1; columns likewise by bit 6), else as the graphics mode
+//    says: semigraphics (mode 1, eight squares of 4 by 4 in the graphics' colour), blocks (mode 3, two of
+//    8 by 8 in the colours of the cell's two digits, 0 leaving the background) or nothing (modes 0 and
+//    2: bit 0 turns the graphics on, bit 1 chooses blocks). Text is a character's 8 rows (bit 7 of the
+//    name ignored) and then 8 rows of the text's background. Each line is drawn halfway through it from
+//    the name table as it is then (the chip reads a cell just before it puts it out: a write that ends 2
+//    to 4 pixels before the cell's left edge shows); MAME draws the whole picture at once, at line 245.
 // 7. The sprites (MAME's): 128, or 64 with bit 2 of the modes, drawn in number order, each over those
-//    before (the chip's own priority and any limit to a line are unknown); placed 4 pixels left of and 2
-//    lines below their X and Y, positions wrapping at 256, nothing drawn of a part whose X is under 4;
-//    none drawn with Y or colour 0. A sprite is 16 by 16, twice as wide or tall with bit 0 of X or Y.
-//    The rows to leave off (the second byte's top four bits, in pairs from the top) apply to it, or to a
-//    tall one's top half, and less 8 to its lower half when they're 8 or more. Half sprites (pattern bit
-//    7) are half as wide: a wide one's right half moved 8 left, else the left half; with pattern bit 6
-//    half as tall too, likewise. In the two-colour mode (bit 5 of the modes) the sprites whose number has
-//    bit 5 set draw their pattern's other half over the first in a second colour from MAME's two tables,
-//    instead of being wider or taller.
-// 8. The bus: 0000-0FFF the BIOS (the CPU's internal ROM), 2000-3403 the video RAM and registers, 3600
-//    the sound chip's PA (written only), 8000-FF7F the cartridge, FF80-FFFF the CPU's internal RAM. The
-//    rest reads 0 and takes no writes, as MAME's unmapped addresses.
+//    before (as measured: the higher number has the priority); placed 4 pixels left of and 2 lines below
+//    their X and Y, positions wrapping at 256, nothing drawn of a part whose X is under 4; none drawn with
+//    Y or colour 0. A sprite is 16 by 16, twice as wide or tall with bit 0 of X or Y. The rows to leave
+//    off (the second byte's top four bits, in pairs from the top) apply to it, or to a tall one's top
+//    half, and less 8 to its lower half when they're 8 or more. Half sprites (pattern bit 7) are half as
+//    wide: a wide one's right half moved 8 left, else the left half; with pattern bit 6 half as tall too,
+//    likewise. In the two-colour mode (bit 5 of the modes) the sprites whose number has bit 5 set draw
+//    their pattern's other half over the first in a second colour from MAME's two tables, instead of being
+//    wider or taller. They're drawn once, as the picture starts, from the chip's copy of their bytes and
+//    the patterns in the video RAM then. Not here (measured, not yet modelled): the chip draws them two
+//    lines at a time with 251 cycles of its RAM for each pair, so 24 to 41 sprites a line at most and
+//    the last one cut short; it moves a sprite's rows to leave off as it draws it, which shows when the
+//    copy is turned off; and a CPU access to the video RAM takes a sprite's pattern read, leaving 4
+//    pixels of it out. A sprite's sizes and colours past those the probe covers are MAME's.
+// 8. The bus: 0000-0FFF the BIOS (the CPU's internal ROM), 0000-7FFF the video chip (see busRead: it has
+//    no A13 or A14, so 2000-3FFF repeats through 0000-7FFF), 8000-FF7F the cartridge, FF80-FFFF the CPU's
+//    internal RAM. MAME has the video chip at 2000-3403 and 3600 alone, reading 0 elsewhere. How the chip
+//    splits 3400-3FFF (the registers to 35FF, the sound chip to 37FF, FF read from the rest) is the probe's
+//    own core's; the probe says only that the registers read FF and that the chip selects the sound chip. The
+//    picture is all the chip draws, 208 by 232, at 1.34:1 (see scv.h); MAME shows a window of 192 by 222
+//    (an estimate of what a TV shows) at 4:3. A TV hides some of the edges, where some games keep
+//    things that aren't meant to be seen. The palette is MAME's, which matches the probe's own core's.
 // 9. A byte written to 3600 reaches the sound chip's PA 8 of its clocks (one machine cycle, 1.33 us)
 //    later. That's MAME's cycles_to_attotime(8) on the sound chip, whose cycles are its clocks (8 to a
 //    machine cycle), not 8 machine cycles. MAME's reason: as the sound chip comes out of reset its own
@@ -566,8 +622,8 @@ bool scvLoadState(struct Scv* o, const uint8_t* in, size_t size) {
 // 15. A split set is its parts joined in name order. Two of 32K make the 64K as it is. 32K and then 8K
 //    (40K) is laid out as MAME's list loads it: the 32K as the first bank, its first 24K again and then
 //    the 8K as the second. The known CRCs have both the joined 40K and the 64K laid out.
-// 16. The sound: the DAC's level (-255 to 255) averaged over each half line, so two samples a line (31398
-//    Hz; 29386 Hz on the European console) in step with the frame, times 64, then an 11 Hz high-pass
+// 16. The sound: the DAC's level (-255 to 255) averaged over each half line, so two samples a line (31469
+//    Hz; 29451 Hz on the European console) in step with the frame, times 64, then an 11 Hz high-pass
 //    (a pole of 4087/4096) taking out its constant part; the same in both channels. MAME runs the sound
 //    chip's stream at 1.5 MHz and mixes it at 0.7.
 // 17. The console's reset (scvReset) is the CPU's, with the ports as reset leaves them (the sound chip

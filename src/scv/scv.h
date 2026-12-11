@@ -15,19 +15,22 @@
 // registers the last four bytes) and a 1K character ROM; a uPD1771C running its own 512-word program for
 // the sound, at 6 MHz; cartridges at 8000-FF7F, some with banks or RAM switched by port C.
 //
-// Epoch published nothing that's been found. After NEC's uPD7801 data sheet for the CPU, with MAME's scv
-// driver (BSD-3-Clause, Wilbert Pol) and its cartridges (BSD-3-Clause, Fabio Priuli) and software list
-// read for how the console behaves, never for code. The video chip's pixels come at the colour burst's
-// four times over two (7.16 MHz; 6.7 MHz on the European console, which MAME marks unverified), 456 a
-// line, 262 lines a frame (294).
-enum { SCV_LINE = 456, SCV_NTSC_LINES = 262, SCV_PAL_LINES = 294 };
+// Epoch published nothing that's been found. After NEC's uPD7801 data sheet for the CPU; for the video
+// chip, David Hunter's probe of a console's TV-1 (its timing, bus and drawing measured: doc/epochtv1.txt
+// of his MiSTer core); with MAME's scv driver (BSD-3-Clause, Wilbert Pol) and its cartridges
+// (BSD-3-Clause, Fabio Priuli) and software list read for how the rest behaves, never for code. The video
+// chip puts out a pixel every 3.5 periods of its 14.318 MHz crystal (4.09 MHz), 260 a line, 263 lines a
+// frame (59.83 Hz). The European console's TV-1A hasn't been measured: its 13.4 MHz crystal and 294 lines
+// are MAME's guesses.
+enum { SCV_LINE = 260, SCV_NTSC_LINES = 263, SCV_PAL_LINES = 294 };
 #define SCV_NTSC_CRYSTAL 14318181.0
 #define SCV_PAL_CRYSTAL 13400000.0
-// The picture: MAME's window of the video chip's 256 by 256, 192 by 222 from column 24 and line 23.
-// MAME shows it at 4:3. By the pixel clock a pixel is 6/7 as wide as a line is high (7.16 MHz against
-// the 6.14 MHz of square pixels at 240 lines), which makes the window 0.74:1; on the European console
-// 1.10 (6.7 MHz against 7.375 MHz at 288 lines), 0.95:1.
-enum { SCV_WIDTH = 192, SCV_HEIGHT = 222, SCV_FIRST_X = 24, SCV_FIRST_Y = 23 };
+// The picture: all the video chip draws, 208 pixels from the 23rd after horizontal sync and 232 lines
+// from the 16th (black around it), which is columns 19-226 and lines 16-247 of MAME's 256 by 256 of
+// tiles and sprites. A pixel is 3:2 (6.14 MHz makes square pixels at 240 lines), so the picture is
+// 1.34:1; the European console is taken to be the same.
+enum { SCV_WIDTH = 208, SCV_HEIGHT = 232, SCV_FIRST_X = 19, SCV_FIRST_Y = 16 };
+#define SCV_ASPECT (SCV_WIDTH * 1.5 / SCV_HEIGHT)
 // A hand controller's ways and buttons, as they're given to the machine; held is 1
 enum { SCV_UP = 0x01, SCV_DOWN = 0x02, SCV_LEFT = 0x04, SCV_RIGHT = 0x08, SCV_BUTTON1 = 0x10, SCV_BUTTON2 = 0x20 };
 // The keypad: bits 0-9 its digits, then Cl and En
@@ -57,6 +60,12 @@ struct ScvMachine {
 	// A byte written to 3600 on its way to the sound chip's PA
 	bool paPending;
 	uint8_t paValue;
+	// The video chip's registers as it took them at the start of vertical sync (the modes, the graphics'
+	// colours, the split and the text's colours), and the sprites' 512 bytes as it last copied them
+	uint8_t regs[4];
+	uint8_t sprites[0x200];
+	// The states the video chip holds the CPU up for in the instruction running
+	uint8_t waits;
 	// The CPU's and the sound chip's time in this frame and when the byte reaches PA, in units of 1 / (6
 	// MHz times the video crystal's frequency in Hz) seconds, so that a CPU state, a sound cycle and a
 	// pixel are each a whole number of them
@@ -77,14 +86,20 @@ struct Scv {
 	uint8_t* rom;
 	uint32_t romSize;
 	int cart;
-	// Whether it's the European console (6.7 MHz pixels, 294 lines)
+	// Whether it's the European console (13.4 MHz crystal, 294 lines)
 	bool pal;
+	// Whether the video chip is copying the sprites (the CPU can't reach them then)
+	bool spritesLocked;
 	// The hand controllers (SCV_*: 0 player 1's), the keypad (SCV_KEY_*) and the pause button
 	uint8_t pad[2];
 	uint16_t keys;
 	bool pause;
 	// The picture (colours 0-15) and the frame's sound (stereo pairs, two samples a line)
 	uint8_t picture[SCV_WIDTH * SCV_HEIGHT];
+	// The frame's sprites (colour 0 where there's none), drawn as the picture starts, and which of its
+	// lines they're on
+	uint8_t spriteLayer[SCV_WIDTH * SCV_HEIGHT];
+	bool spriteRows[SCV_HEIGHT];
 	int16_t samples[SCV_SOUND_MAX * 2];
 	int soundFrames;
 };

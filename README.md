@@ -487,10 +487,14 @@ says which files the table knows.
   a fixed 30,000 cycles, the time the executive ROM paces its refresh to. One prototype's dump calls into
   the middle of an instruction and hangs after about 22 seconds of its attract mode; the other dump of
   the same game plays.
-- Super Cassette Vision: Epoch published nothing, so the video chip and the console's wiring follow
-  MAME, whose screen figures, European console and character ROM are themselves unverified; the window
-  is shown at MAME's 4:3 (by the pixel clock it would be 0.74:1). The sound processor's instructions
-  that the console's program doesn't use do nothing. There's no battery for the cartridges' RAM.
+- Super Cassette Vision: Epoch published nothing. The video chip's timing, its hold on the CPU, its
+  registers and its copy of the sprites follow a probe of a real one; the rest follows MAME, and the
+  European console, which nobody has measured, is taken to be the Japanese one at MAME's crystal and 294
+  lines. All 208 by 232 pixels the chip draws are shown, at 1.34:1: a TV hides some of the edges, where a
+  few games keep things not meant to be seen. The sprites aren't held to the chip's budget (24 to 41 on
+  a line) or cut short by the CPU's accesses, and their patterns are read once a frame. The sound
+  processor's instructions that the console's program doesn't use do nothing. There's no battery for the
+  cartridges' RAM.
 
 ## Credits
 
@@ -562,8 +566,11 @@ silent (GCE published no technical description), **MAME 0.289's Vectrex driver a
 (BSD-3-Clause: Mathis Rosenhauer, Peter Trauner; the analog side's scale and delay, the ports' wiring)
 and its software list (CC0).
 
-For the Super Cassette Vision: NEC's uPD7801 data sheet (its 1982 Microcomputer Catalog); and, read
-for behaviour without code taken (Epoch and NEC published nothing else that's been found), **MAME
+For the Super Cassette Vision: NEC's uPD7801 data sheet (its 1982 Microcomputer Catalog); **David
+Hunter's notes on probing a console's TV-1** (`doc/epochtv1.txt` of his SuperCassetteVision_MiSTer
+core, GPL-2.0) and that core's TV-1 and console, read for behaviour without code taken (the video
+chip's timing, its waits, registers, sprite copy and address decoding); and, read for behaviour
+without code taken (Epoch and NEC published nothing else that's been found), **MAME
 0.289's scv driver, its cartridges, its uPD7801 and its uPD1771** (BSD-3-Clause: Wilbert Pol, Fabio
 Priuli, Juergen Buchmueller; the video chip, the console's wiring, the sound processor, the opcodes'
 encodings the data sheet leaves out) and its software list (CC0).

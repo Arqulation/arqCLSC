@@ -283,7 +283,7 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	}
 	if (machine == MACHINE_SCV) {
 		// MAME's 4:3 for the window: the screen's own figures aren't known
-		info->geometry = (struct retro_game_geometry) { SCV_WIDTH, SCV_HEIGHT, SCV_WIDTH, SCV_HEIGHT, 4.0f / 3.0f };
+		info->geometry = (struct retro_game_geometry) { SCV_WIDTH, SCV_HEIGHT, SCV_WIDTH, SCV_HEIGHT, (float) SCV_ASPECT };
 		info->timing.fps = scvFps(scv.pal);
 		info->timing.sample_rate = scvSoundHz(scv.pal);
 		return;
