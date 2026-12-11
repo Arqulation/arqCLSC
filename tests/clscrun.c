@@ -14,8 +14,16 @@
 // address:words/page for switched ROM, then any of ram=address:span:words:bits, ecs, synth, voice,
 // jlp=mode:sectors (as tools/intvlayouts.txt has them). CFG names a .cfg to lay a raw dump out by, as
 // the Intellicart's .cfg files do. PAL=1 runs the PAL console. TAPE names the ECS's cassette, read first
-// if it's there and written at the end; PRINTER a file to get what the ECS's printer prints. SHOTS=n
-// keeps every nth frame's picture too, as picture.ppm.<frame>.
+// if it's there and written at the end; PRINTER a file to get what the ECS's (or the Keyboard
+// Component's) printer prints. SHOTS=n keeps every nth frame's picture too, as picture.ppm.<frame>.
+// STATE=n saves a state before frame n, and after the last frame loads it and runs those frames again,
+// saying whether every picture and its sound came out the same.
+//
+// KC names a folder of the Keyboard Component's ROMs, as MAME's intvkbd.zip names them, to put the
+// console in it: the game is then the cartridge in its slot, or, if it's a cartridge for the Keyboard
+// Component's 6502 (its BASIC), that, with none in the console's slot. Its pictures are twice as wide;
+// pad 5 is its keyboard, disc a key (INTV_KC_*) and keys 1 to hold it, 0 to let it go; and at the end
+// its text is written out, a row a line, as KCTEXT names.
 //
 // clsctrace is the same built to trace, for comparing the CPU with MAME's (tools/intvtrace.lua and
 // intvtrace.py). TRACE names a file to get a line before each instruction (not the interrupt, nor one
@@ -27,6 +35,7 @@
 // end each frame before (VBLANK), where MAME's frames ended. It reads the GROM's upper byte as MAME does
 // (1s), and like MAME keeps the low 4 bits RSWD takes for GSWD to give back.
 #include "intv/intv.h"
+#include "intv/kc.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -121,14 +130,69 @@ static uint8_t* readFile(const char* path, size_t* size) {
 // The picture as a PPM
 static void writePicture(const struct Intv* intv, const char* name) {
 	FILE* f = fopen(name, "wb");
+	int const width = intv->kc ? INTV_KC_WIDTH : INTV_WIDTH;
+	const uint8_t* const picture = intv->kc ? intv->kcPicture : intv->picture;
 	if (f) {
-		fprintf(f, "P6\n%d %d\n255\n", INTV_WIDTH, INTV_HEIGHT);
-		for (int i = 0; i < INTV_WIDTH * INTV_HEIGHT; i++) {
-			uint32_t const c = intvColor(intv->picture[i]);
+		fprintf(f, "P6\n%d %d\n255\n", width, INTV_HEIGHT);
+		for (int i = 0; i < width * INTV_HEIGHT; i++) {
+			uint32_t const c = intvColor(picture[i]);
 			uint8_t const rgb[3] = { (uint8_t) (c >> 16), (uint8_t) (c >> 8), (uint8_t) c };
 			fwrite(rgb, 1, 3, f);
 		}
 		fclose(f);
+	}
+}
+
+static unsigned long pictureCrc(const struct Intv* intv) {
+	return intv->kc ? crc32(0, intv->kcPicture, INTV_KC_WIDTH * INTV_HEIGHT) : crc32(0, intv->picture, sizeof(intv->picture));
+}
+
+// The Keyboard Component's ROMs from a folder, in one block as intvLoadKc takes them
+static uint8_t* readKc(const char* folder) {
+	static const struct {
+		const char* name;
+		size_t at, size, step;
+	} pieces[] = {
+		{ "024.u60", 0, 0x1000, 1 }, { "4d72.u62", 0x1000, 0x800, 2 }, { "4d71.u63", 0x1001, 0x800, 2 },
+		{ "0104.u20", 0x2000, 0x1000, 1 }, { "cpu2d.u21", 0x3000, 0x1000, 1 }, { "4c52.u34", 0x4000, 0x800, 1 },
+	};
+	uint8_t* const roms = malloc(INTV_KC_ROM_SIZE);
+	for (size_t k = 0; roms && k < sizeof(pieces) / sizeof(*pieces); k++) {
+		char path[4096];
+		snprintf(path, sizeof(path), "%s/%s", folder, pieces[k].name);
+		size_t size = 0;
+		uint8_t* const piece = readFile(path, &size);
+		if (!piece || size != pieces[k].size) {
+			fprintf(stderr, "clscrun: the Keyboard Component's %s isn't there or isn't %zu bytes\n", pieces[k].name, pieces[k].size);
+			free(piece);
+			free(roms);
+			return NULL;
+		}
+		for (size_t i = 0; i < size; i++) {
+			roms[pieces[k].at + i * pieces[k].step] = piece[i];
+		}
+		free(piece);
+	}
+	return roms;
+}
+
+// An input from INPUT: from a frame on, a pad's disc and keys, or a keyboard's key held or let go
+struct Event {
+	int frame, pad, disc;
+	unsigned keys;
+};
+
+static void applyEvent(struct Intv* intv, const struct Event* e) {
+	if (e->pad == 4) {
+		uint64_t const bit = 1ull << (e->disc & 63);
+		intv->keyboard = e->keys ? intv->keyboard | bit : intv->keyboard & ~bit;
+	} else if (e->pad == 5) {
+		unsigned const key = (unsigned) e->disc % (INTV_KC_LINES * 8);
+		uint8_t const bit = (uint8_t) (1u << (key & 7));
+		intv->kcKeys[key >> 3] = (uint8_t) (e->keys ? intv->kcKeys[key >> 3] | bit : intv->kcKeys[key >> 3] & ~bit);
+	} else {
+		intv->pad[e->pad & 3].disc = (uint8_t) e->disc;
+		intv->pad[e->pad & 3].keys = (uint16_t) e->keys;
 	}
 }
 
@@ -149,7 +213,17 @@ int main(int argc, char** argv) {
 	uint8_t* rom;
 	size_t romSize;
 	const char* const given = getenv("LAYOUT");
-	if (given) {
+	uint8_t* const kcRoms = getenv("KC") ? readKc(getenv("KC")) : NULL;
+	if (getenv("KC") && !kcRoms) {
+		return 1;
+	}
+	bool const kcCart = kcRoms && intvKcCartridge(game, gameSize);
+	if (kcCart) {
+		// Nothing in the console's slot
+		memset(&layout, 0, sizeof(layout));
+		rom = NULL;
+		romSize = 0;
+	} else if (given) {
 		// The file as it is, laid out as given
 		memset(&layout, 0, sizeof(layout));
 		rom = malloc(gameSize);
@@ -248,7 +322,9 @@ int main(int argc, char** argv) {
 	}
 	static struct Intv intv;
 	intv.pal = getenv("PAL") && getenv("PAL")[0] && strcmp(getenv("PAL"), "0");
-	bool const loaded = intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs, voice);
+	bool const loaded = intvLoad(&intv, exec, grom, rom, romSize, &layout, kcRoms ? NULL : ecs, voice) &&
+		(!kcRoms || intvLoadKc(&intv, kcRoms, kcCart ? game : NULL, kcCart ? gameSize : 0));
+	free(kcRoms);
 	// The machine keeps its own copies
 	free(exec);
 	free(grom);
@@ -293,26 +369,50 @@ int main(int argc, char** argv) {
 		nextInterrupt = ~0ull;
 	}
 #endif
-	int nextFrame = -1, nextPad = 0, nextDisc = 0;
-	unsigned nextKeys = 0;
-	if (input && fscanf(input, "%d %d %d %x", &nextFrame, &nextPad, &nextDisc, &nextKeys) != 4) {
-		nextFrame = -1;
+	struct Event* events = NULL;
+	size_t eventCount = 0, eventRoom = 0;
+	for (struct Event e; input && fscanf(input, "%d %d %d %x", &e.frame, &e.pad, &e.disc, &e.keys) == 4;) {
+		if (eventCount == eventRoom) {
+			eventRoom = eventRoom ? eventRoom * 2 : 64;
+			struct Event* const more = realloc(events, eventRoom * sizeof(*events));
+			if (!more) {
+				break;
+			}
+			events = more;
+		}
+		events[eventCount++] = e;
 	}
+	if (input) {
+		fclose(input);
+	}
+	int const stateFrame = getenv("STATE") ? atoi(getenv("STATE")) : -1;
+	uint8_t* state = NULL;
+	struct Intv stateInputs;
+	size_t stateEvent = 0;
+	uint32_t* const crcs = frames > 0 && stateFrame >= 0 ? calloc((size_t) frames * 2, sizeof(*crcs)) : NULL;
+	size_t next = 0;
 	for (int frame = 0; frame < frames; frame++) {
-		while (nextFrame == frame) {
-			if (nextPad == 4) {
-				uint64_t const bit = 1ull << (nextDisc & 63);
-				intv.keyboard = nextKeys ? intv.keyboard | bit : intv.keyboard & ~bit;
-			} else {
-				intv.pad[nextPad & 3].disc = (uint8_t) nextDisc;
-				intv.pad[nextPad & 3].keys = (uint16_t) nextKeys;
+		// Inputs in the file's order, each from its frame on (one for a frame already run stops the rest)
+		while (next < eventCount && events[next].frame == frame) {
+			applyEvent(&intv, &events[next++]);
+		}
+		if (frame == stateFrame) {
+			state = malloc(intvStateSize(&intv));
+			if (state) {
+				intvSave(&intv, state);
 			}
-			if (fscanf(input, "%d %d %d %x", &nextFrame, &nextPad, &nextDisc, &nextKeys) != 4) {
-				nextFrame = -1;
-			}
+			memcpy(stateInputs.pad, intv.pad, sizeof(intv.pad));
+			stateInputs.keyboard = intv.keyboard;
+			memcpy(stateInputs.kcKeys, intv.kcKeys, sizeof(intv.kcKeys));
+			stateEvent = next;
 		}
 		intvRunFrame(&intv);
-		printf("%d %08lx\n", frame, crc32(0, intv.picture, sizeof(intv.picture)));
+		unsigned long const crc = pictureCrc(&intv);
+		printf("%d %08lx\n", frame, crc);
+		if (crcs) {
+			crcs[2 * frame] = (uint32_t) crc;
+			crcs[2 * frame + 1] = (uint32_t) crc32(0, (const uint8_t*) intv.sound, (unsigned) intv.soundFrames * 4u);
+		}
 		if (shots > 0 && argc > 5 && (frame + 1) % shots == 0) {
 			char name[4096];
 			snprintf(name, sizeof(name), "%s.%d", argv[5], frame + 1);
@@ -341,6 +441,51 @@ int main(int argc, char** argv) {
 	if (printer) {
 		fclose(printer);
 	}
+	int status = 0;
+	if (state && crcs) {
+		if (!intvLoadState(&intv, state, intvStateSize(&intv))) {
+			printf("state: didn't load\n");
+			status = 1;
+		} else {
+			memcpy(intv.pad, stateInputs.pad, sizeof(intv.pad));
+			intv.keyboard = stateInputs.keyboard;
+			memcpy(intv.kcKeys, stateInputs.kcKeys, sizeof(intv.kcKeys));
+			next = stateEvent;
+			int differ = 0;
+			for (int frame = stateFrame; frame < frames; frame++) {
+				while (next < eventCount && events[next].frame == frame) {
+					applyEvent(&intv, &events[next++]);
+				}
+				intvRunFrame(&intv);
+				if ((uint32_t) pictureCrc(&intv) != crcs[2 * frame] ||
+					(uint32_t) crc32(0, (const uint8_t*) intv.sound, (unsigned) intv.soundFrames * 4u) != crcs[2 * frame + 1]) {
+					differ++;
+				}
+			}
+			printf("state: %d of %d frames differ\n", differ, frames - stateFrame);
+			status = differ != 0;
+		}
+	}
+	free(state);
+	free(crcs);
+	free(events);
+	const char* const textName = getenv("KCTEXT");
+	FILE* const text = textName && intv.kc ? fopen(textName, "w") : NULL;
+	if (text) {
+		// The rows as shown, from the top: the characters below $20 and from $7F as dots
+		const struct IntvKcState* const k = &intv.kc->s;
+		unsigned const rows = (k->crtc[3] & 0x3Fu) + 1;
+		for (unsigned y = 0; y < 24; y++) {
+			for (unsigned x = 0; x < 40; x++) {
+				uint8_t const c = k->text[(((k->top + y) % rows) * 64 + x) & 0x7FF];
+				fputc(c >= 0x20 && c < 0x7F ? c : '.', text);
+			}
+			fputc('\n', text);
+		}
+		fprintf(text, "text %s, cursor %u,%u, top %u, 6502 at %04x\n", k->textOn ? "on" : "off", k->crtc[7], k->crtc[8], k->top,
+			k->cpu.pc);
+		fclose(text);
+	}
 	if (tapeName && intv.tape) {
 		FILE* const f = fopen(tapeName, "wb");
 		if (f) {
@@ -363,5 +508,5 @@ int main(int argc, char** argv) {
 	}
 #endif
 	intvUnload(&intv);
-	return 0;
+	return status;
 }

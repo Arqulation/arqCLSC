@@ -59,6 +59,16 @@ version); more consoles of its time are to follow, one at a time.
       it, mixed with the PSG.
     - The JLP board of later cartridges: its RAM, multiplier and divider, CRC and random numbers, and
       its flash, kept as the game's save RAM.
+  - The Keyboard Component, Mattel's unreleased computer the console sits in, with MAME's
+    `intvkbd.zip` in the system folder: for a cartridge made for its own 6502 (its BASIC,
+    found by its 6502 vectors, which point into the Keyboard Component's ROM), or for every game with
+    Console set to Keyboard Component, the game then in its cartridge slot. Its 6502 (Arqulators'
+    shared `cpu/m6502`) runs beside the CP1610 at the same clock, the 16K words of 10-bit RAM they
+    share, its own ROM at `$7000`, its keyboard, its printer port (to `<game> (printer).txt`, as the
+    ECS's), and its TMS9927 CRT controller's 40 by 24 characters of white text over the STIC's picture,
+    which is twice as wide to fit them. It starts at its own title screen; its index lists its commands
+    (`CARTRIDGE` starts the game in its slot, `BASIC` the cartridge at the back). Its tape drive is
+    always empty: none of its tapes has been published. Always NTSC; the ECS can't be used with it.
 - Odyssey² and Videopac games (`.bin`, told from an Intellivision's by their bytes: an Intellivision
   dump is 10-bit words), with the BIOS in the system folder (`o2rom.bin`, `o2bios.rom` in MAME's
   `odyssey2.zip` or `videopac.zip`, or No-Intro's `[BIOS] Magnavox Odyssey2 (USA, Europe).bin`) and
@@ -228,6 +238,10 @@ laid out as a tracker's: the bottom row of letters (Z to /) the white keys from 
 the black keys; the top row of letters (Q to ]) and the digits the same from the C an octave up; Page
 Up and Page Down move both an octave.
 
+With the Keyboard Component, the keyboard is its keyboard: letters, digits, punctuation, Return,
+Space, Tab, Esc, Ctrl, Shift and the arrows as they're marked; Backspace (or Delete) its DEL, Caps
+Lock its LOCK, F1 its REPEAT and Home its CLEAR SCREEN (the number pad stays controller 1's keypad).
+
 On the Odyssey², controller 1 is the joystick most games play with (MAME's player 1), the other
 with Swap Joysticks on.
 
@@ -333,7 +347,8 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 
 | Category | Option | Values (default first) |
 | --- | --- | --- |
-| System | Region (Intellivision) | NTSC, PAL (the European console; applies on restart) |
+| System | Console (Intellivision) | Auto, Keyboard Component (Auto: the Keyboard Component for a cartridge made for its 6502; applies on restart) |
+| | Region (Intellivision) | NTSC, PAL (the European console; the Keyboard Component is always NTSC; applies on restart) |
 | | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac+ (Auto: the Videopac+ for the games made for it; applies on restart) |
 | | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+ is always PAL; applies on restart) |
 | | Region (Arcadia 2001) | Auto, NTSC, PAL (Auto: a European machine for a game whose name says it's European only; applies on restart) |
@@ -389,7 +404,9 @@ prints a CRC of each frame's picture, and the cartridge's layout; it writes the 
 the sound (16-bit stereo) when asked. `INPUT=<file>` presses buttons by a file of lines "frame pad
 disc keys" (see the top of `tests/clscrun.c`); `ECS=` and `VOICE=` name the add-ons' ROMs, `CFG=` a
 `.cfg` to lay the game out by, `TAPE=` and `PRINTER=` files for the ECS's cassette and printer, and
-`PAL=1` runs the European console. `coretest
+`PAL=1` runs the European console. `KC=<folder>` puts the console in the Keyboard Component, with its
+ROMs in that folder as `intvkbd.zip` names them; pad 5 is then its keyboard, and `KCTEXT=` writes its
+text out at the end. `STATE=n` saves a state before frame n and replays the frames after it. `coretest
 <core> <game>` drives any libretro core and checks that a save state taken and loaded again replays
 the same picture and sound; its variables are listed at the top of `tests/coretest.c`.
 
@@ -452,8 +469,12 @@ says which files the table knows.
 
 ## Known gaps
 
-- No Keyboard Component: MAME's is marked as not working, it needs its own tape drive and processor,
-  and No-Intro lists no software for it.
+- The Keyboard Component's tape drive is always empty, so its `TAPE` command finds no cassette and
+  its BASIC can't save to tape. Its tapes (a program's data and sound on each) were dumped by its
+  collectors to 4-track recordings that haven't been published; with none to check against, the drive
+  and its recording format aren't emulated (MAME has no tape either). Its cursor's look (a solid block
+  here) and where its text sits on the STIC's picture are MAME's choices, not measured (see
+  `src/intv/kc.c`).
 - A raw dump whose layout MAME doesn't list and can't be told from its jumps, with no `.cfg` beside
   it, starts in the wrong place.
 - The LTO Flash's own mapper (the `.rom` tag and `.cfg` variable for it) isn't there.
@@ -535,7 +556,11 @@ Code taken from other projects, each under its own license (see License):
 Written from the manufacturers' documents: General Instrument's CP-1600 Microprocessor Users Manual
 (May 1975), its 1978 GIMINI book of TV game circuits (the PAL console's too), and its AY-3-8910 family
 data sheet; and Schell's Electronics' manual for the Intellicart, for its `.rom` and `.cfg` files and
-its bank switching.
+its bank switching. For the Keyboard Component, Mattel's Keyboard Component Owner's Book (revised
+edition, August 1980), Texas Instruments' TMS9927/TMS9937 Single-Chip Video Timers/Controllers Data
+Manual (June 1982) and SMC's CRT5027 data sheet, with Mattel's own 6502 ROM
+for how the text's memory and cursor are wired; what its makers told collectors (on AtariAge and the
+Intellivision Wiki) of its clocks and shared RAM.
 
 For the Odyssey²: Intel's MCS-48 manuals (the 8048), Dan Boris's Odyssey 2 Technical Specs (the 8244's
 registers, the console's wiring and timing) and Paul Robson's disassembly of its BIOS; for the
@@ -609,7 +634,9 @@ encodings the data sheet leaves out) and its software list (CC0).
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,
 cartridge boards, the ECS's keyboards and the Intellivoice's mix) and its software lists and hash file
-(CC0), from which `tools/intvsets.py` makes the table of cartridge layouts; and **jzIntv's
+(CC0), from which `tools/intvsets.py` makes the table of cartridge layouts, and **MAME 0.289's
+Keyboard Component** (`intvkbd`, the same authors; its 6502's map and I/O, its keyboard's matrix and
+the text's drawing); and **jzIntv's
 documentation** (Joe Zbiciak and others), for the STIC's and the hand controllers' details, the ECS
 (its cassette and printer port), switched ROM, the PAL console's timing, the `.cfg` and `.rom` files'
 later additions, and the JLP board.

@@ -11,6 +11,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
 set(CORE_SOURCES
 	src/intv/intv.c
+	src/intv/kc.c
 	src/o2/o2.c
 	src/o2/chess.c
 	src/av/av.c
@@ -39,7 +40,7 @@ int main(void) { return 0; }" ARQ_CLSC_THUMB2)
 endif()
 
 # Arqulators, from the arqulators submodule (git submodule update --init): the shared AY-3-8910 PSG,
-# SP0256 speech processor and MCS-48 CPU, libretro.h and the libretro core's options, RetroArch's
+# SP0256 speech processor, MCS-48 CPU and 6502, libretro.h and the libretro core's options, RetroArch's
 # archive reading, and the app.
 if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/CMakeLists.txt)
 	message(FATAL_ERROR "arqCLSC builds with the arqulators submodule: git submodule update --init")
@@ -48,7 +49,7 @@ add_subdirectory(arqulators)
 
 add_library(arq_clsc STATIC ${CORE_SOURCES})
 target_include_directories(arq_clsc PUBLIC src)
-target_link_libraries(arq_clsc PUBLIC arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 arqulators-z80 ZLIB::ZLIB m)
+target_link_libraries(arq_clsc PUBLIC arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 arqulators-z80 arqulators-m6502 ZLIB::ZLIB m)
 target_compile_options(arq_clsc PRIVATE -O3 -falign-functions=64)
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo)
@@ -101,7 +102,7 @@ target_include_directories(upd7801test PRIVATE src)
 add_executable(clsctrace tests/clscrun.c ${CORE_SOURCES})
 target_include_directories(clsctrace PRIVATE src)
 target_compile_definitions(clsctrace PRIVATE INTV_TRACE=intvTrace INTV_GROM_HIGH=0xFF00 CP1610_SWD_LOW)
-target_link_libraries(clsctrace arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 arqulators-z80 ZLIB::ZLIB m)
+target_link_libraries(clsctrace arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 arqulators-z80 arqulators-m6502 ZLIB::ZLIB m)
 target_compile_options(clsctrace PRIVATE -O2)
 
 # The libretro core, with Arqulators' libretro pieces (core options) and RetroArch's archive reading for

@@ -48,6 +48,12 @@
 // and R2 its keys 1 to 4, L3 and R3 0 and 5 (as on the Intellivision), X Yes and Y No; the keyboard its
 // keyboard.
 //
+// And the Intellivision's Keyboard Component, with the game in its cartridge slot or its BASIC in the
+// one at the back: the hand controllers as above, and its keyboard on the computer's: the letters,
+// digits and punctuation it has as they are, Return, Backspace or Delete its DEL, Escape, Tab, Ctrl,
+// Shift, Caps Lock its LOCK, F1 its REPEAT, Home its CLEAR SCREEN, and the arrows (the number pad stays
+// the first controller's keypad).
+//
 // And the Entex Adventure Vision, its joystick on the D-pad or the left stick and its four buttons B, A,
 // Y and X. And the Emerson Arcadia 2001 (and its clones): each controller's stick on the D-pad or the left
 // stick, its side buttons (key 2) B and A, its keypad L (Clear), R (Enter), L3 (0), R3 (5) and the right
@@ -85,7 +91,7 @@ static uint16_t colors[16];
 // The 16 colours' low and high bytes, for looking 16 pixels up at once
 static uint8_t colorLow[16], colorHigh[16];
 #define MOST(a, b) ((a) > (b) ? (a) : (b))
-static uint16_t video[MOST(MOST(MOST(MOST(INTV_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT),
+static uint16_t video[MOST(MOST(MOST(MOST(INTV_KC_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT),
 	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_MPT_HEIGHT), MOST(VX_WIDTH * VX_HEIGHT, SCV_WIDTH * SCV_HEIGHT))))];
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
@@ -97,9 +103,15 @@ static bool swapControllers, keypadStick = true, swapJoysticks;
 // Keys and values match saved configurations; labels are what the menu shows. The sections and their
 // order are Arqulators' (docs/OPTIONS.md), the same in every arq emulator.
 static struct retro_core_option_v2_definition optionDefinitions[] = {
+	{ "arq_clsc_intv_console", "Console", NULL,
+		"Auto: the Keyboard Component for a cartridge made for its 6502 (its BASIC), else the Intellivision "
+		"alone. Keyboard Component: the console in it, with every game in its slot; it needs MAME's "
+		"intvkbd.zip in the system folder. Applies on Restart.",
+		NULL, "system", { { "Auto", NULL }, { "Keyboard Component", NULL }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_intv_region", "Region", NULL,
 		"NTSC: the American and Japanese consoles, 60 frames a second. PAL: the European ones, 50 a second, "
-		"games a little slower and their music a little higher. Applies on Restart.",
+		"games a little slower and their music a little higher (the Keyboard Component is always NTSC). "
+		"Applies on Restart.",
 		NULL, "system", { { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "NTSC" },
 	{ "arq_clsc_o2_console", "Console", NULL,
 		"Auto: the Videopac+ (G7400) for the games made for it, else the Odyssey² or Videopac. Videopac+: "
@@ -325,7 +337,9 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 		info->timing.sample_rate = o2SoundRate(&o2);
 		return;
 	}
-	info->geometry = (struct retro_game_geometry) { INTV_WIDTH, INTV_HEIGHT, INTV_WIDTH, INTV_HEIGHT, 4.0f / 3.0f };
+	// The Keyboard Component's picture twice as wide, for its text
+	unsigned const width = intv.kc ? INTV_KC_WIDTH : INTV_WIDTH;
+	info->geometry = (struct retro_game_geometry) { width, INTV_HEIGHT, width, INTV_HEIGHT, 4.0f / 3.0f };
 	info->timing.fps = intv.pal ? INTV_PAL_FPS : INTV_FPS;
 	info->timing.sample_rate = intv.pal ? INTV_PAL_SOUND_RATE : INTV_SOUND_RATE;
 }
@@ -755,7 +769,7 @@ static struct IntvPad readPad(unsigned port) {
 			{ RETROK_4, INTV_KEY_4 }, { RETROK_5, INTV_KEY_5 }, { RETROK_6, INTV_KEY_6 }, { RETROK_7, INTV_KEY_7 },
 			{ RETROK_8, INTV_KEY_8 }, { RETROK_9, INTV_KEY_9 },
 		};
-		size_t const keys = sizeof(numberPad) / sizeof(*numberPad) - (intv.ecs ? 10 : 0);
+		size_t const keys = sizeof(numberPad) / sizeof(*numberPad) - (intv.ecs || intv.kc ? 10 : 0);
 		for (size_t i = 0; i < keys; i++) {
 			if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, numberPad[i].key)) {
 				pad.keys |= numberPad[i].intvKey;
@@ -833,6 +847,41 @@ static uint64_t readKeyboard(void) {
 		}
 	}
 	return held;
+}
+
+// The Keyboard Component's keyboard from the computer's (see the top), each key into its line's bits
+static void readKcKeyboard(void) {
+	static const struct {
+		unsigned key;
+		uint8_t kcKey;
+	} keys[] = {
+		{ RETROK_a, INTV_KC_A }, { RETROK_b, INTV_KC_B }, { RETROK_c, INTV_KC_C }, { RETROK_d, INTV_KC_D },
+		{ RETROK_e, INTV_KC_E }, { RETROK_f, INTV_KC_F }, { RETROK_g, INTV_KC_G }, { RETROK_h, INTV_KC_H },
+		{ RETROK_i, INTV_KC_I }, { RETROK_j, INTV_KC_J }, { RETROK_k, INTV_KC_K }, { RETROK_l, INTV_KC_L },
+		{ RETROK_m, INTV_KC_M }, { RETROK_n, INTV_KC_N }, { RETROK_o, INTV_KC_O }, { RETROK_p, INTV_KC_P },
+		{ RETROK_q, INTV_KC_Q }, { RETROK_r, INTV_KC_R }, { RETROK_s, INTV_KC_S }, { RETROK_t, INTV_KC_T },
+		{ RETROK_u, INTV_KC_U }, { RETROK_v, INTV_KC_V }, { RETROK_w, INTV_KC_W }, { RETROK_x, INTV_KC_X },
+		{ RETROK_y, INTV_KC_Y }, { RETROK_z, INTV_KC_Z },
+		{ RETROK_0, INTV_KC_0 }, { RETROK_1, INTV_KC_1 }, { RETROK_2, INTV_KC_2 }, { RETROK_3, INTV_KC_3 },
+		{ RETROK_4, INTV_KC_4 }, { RETROK_5, INTV_KC_5 }, { RETROK_6, INTV_KC_6 }, { RETROK_7, INTV_KC_7 },
+		{ RETROK_8, INTV_KC_8 }, { RETROK_9, INTV_KC_9 },
+		{ RETROK_SPACE, INTV_KC_SPACE }, { RETROK_COMMA, INTV_KC_COMMA }, { RETROK_PERIOD, INTV_KC_PERIOD },
+		{ RETROK_SLASH, INTV_KC_SLASH }, { RETROK_SEMICOLON, INTV_KC_SEMICOLON }, { RETROK_QUOTE, INTV_KC_QUOTE },
+		{ RETROK_MINUS, INTV_KC_MINUS }, { RETROK_EQUALS, INTV_KC_EQUALS },
+		{ RETROK_LEFTBRACKET, INTV_KC_LEFT_BRACKET }, { RETROK_RIGHTBRACKET, INTV_KC_RIGHT_BRACKET },
+		{ RETROK_RETURN, INTV_KC_RETURN }, { RETROK_BACKSPACE, INTV_KC_DEL }, { RETROK_DELETE, INTV_KC_DEL },
+		{ RETROK_ESCAPE, INTV_KC_ESC }, { RETROK_TAB, INTV_KC_TAB },
+		{ RETROK_LCTRL, INTV_KC_CTRL }, { RETROK_RCTRL, INTV_KC_CTRL },
+		{ RETROK_LSHIFT, INTV_KC_SHIFT }, { RETROK_RSHIFT, INTV_KC_SHIFT },
+		{ RETROK_CAPSLOCK, INTV_KC_LOCK }, { RETROK_F1, INTV_KC_REPEAT }, { RETROK_HOME, INTV_KC_CLEAR },
+		{ RETROK_LEFT, INTV_KC_LEFT }, { RETROK_RIGHT, INTV_KC_RIGHT }, { RETROK_UP, INTV_KC_UP }, { RETROK_DOWN, INTV_KC_DOWN },
+	};
+	memset(intv.kcKeys, 0, sizeof(intv.kcKeys));
+	for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
+		if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, keys[i].key)) {
+			intv.kcKeys[keys[i].kcKey >> 3] |= (uint8_t) (1u << (keys[i].kcKey & 7));
+		}
+	}
 }
 
 // The Odyssey²: a pad's joystick (D-pad, or the left stick past halfway) and button, and the keys its
@@ -1762,21 +1811,25 @@ void retro_run(void) {
 		intv.pad[3] = readPad(3);
 		intv.keyboard = readKeyboard();
 	}
+	if (intv.kc) {
+		readKcKeyboard();
+	}
 	intvRunFrame(&intv);
 	keepPrintout();
 	refreshAchievementMemory();
 	if (intv.soundFrames) {
 		audio_batch_cb(intv.sound, (size_t) intv.soundFrames);
 	}
+	unsigned const width = intv.kc ? INTV_KC_WIDTH : INTV_WIDTH;
 	int av = RETRO_AV_ENABLE_VIDEO;
 	bool dupe = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av) && !(av & RETRO_AV_ENABLE_VIDEO) &&
 		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
-		video_cb(NULL, INTV_WIDTH, INTV_HEIGHT, INTV_WIDTH * sizeof(uint16_t));
+		video_cb(NULL, width, INTV_HEIGHT, width * sizeof(uint16_t));
 		return;
 	}
-	toRgb565(intv.picture, video, INTV_WIDTH * INTV_HEIGHT);
-	video_cb(video, INTV_WIDTH, INTV_HEIGHT, INTV_WIDTH * sizeof(uint16_t));
+	toRgb565(intv.kc ? intv.kcPicture : intv.picture, video, width * INTV_HEIGHT);
+	video_cb(video, width, INTV_HEIGHT, width * sizeof(uint16_t));
 }
 
 // --- Loading ---
@@ -1988,6 +2041,42 @@ static uint8_t* biosIn(const char* mameZip, const char* loose, const char* inZip
 
 static uint8_t* bios(const char* loose, const char* inZip, const char* noIntro, size_t wanted) {
 	return biosIn("intv.zip", loose, inZip, noIntro, wanted);
+}
+
+// The Keyboard Component's ROMs from MAME's intvkbd.zip, in one block as intvLoadKc takes them (the
+// CP1610's 4K words, its high bytes and low ones in two pieces at $7800; the 6502's; the characters)
+static uint8_t* kcRoms(void) {
+	const char* system = NULL;
+	if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) || !system) {
+		return NULL;
+	}
+	char path[4096];
+	snprintf(path, sizeof(path), "%s/intvkbd.zip", system);
+	if (!path_is_valid(path)) {
+		return NULL;
+	}
+	static const struct {
+		const char* name;
+		size_t at, size, step;
+	} pieces[] = {
+		{ "024.u60", 0, 0x1000, 1 }, { "4d72.u62", 0x1000, 0x800, 2 }, { "4d71.u63", 0x1001, 0x800, 2 },
+		{ "0104.u20", 0x2000, 0x1000, 1 }, { "cpu2d.u21", 0x3000, 0x1000, 1 }, { "4c52.u34", 0x4000, 0x800, 1 },
+	};
+	uint8_t* roms = malloc(INTV_KC_ROM_SIZE);
+	for (size_t k = 0; roms && k < sizeof(pieces) / sizeof(*pieces); k++) {
+		size_t size = 0;
+		uint8_t* const piece = archiveRead(path, pieces[k].name, &size);
+		if (piece && size == pieces[k].size) {
+			for (size_t i = 0; i < size; i++) {
+				roms[pieces[k].at + i * pieces[k].step] = piece[i];
+			}
+		} else {
+			free(roms);
+			roms = NULL;
+		}
+		free(piece);
+	}
+	return roms;
 }
 
 // The ECS's ROM: as jzIntv names it, or No-Intro, or the three pieces of MAME's intv.zip
@@ -2406,9 +2495,11 @@ bool retro_load_game(const struct retro_game_info* game) {
 	const uint8_t* data = NULL;
 	size_t size = 0;
 	bool ok = unpack(game, &data, &size);
+	// A cartridge for the Keyboard Component's 6502 goes to the Intellivision whatever else it might pass for
+	bool const kcCart = ok && intvKcCartridge(data, size);
 	// The Adventure Vision's games, by MAME's list or by a path that names it (its 4K would pass for the
 	// Odyssey²'s)
-	if (ok && (avKnows(data, size) || (size <= 0x1000 && avPath(game->path)))) {
+	if (ok && !kcCart && (avKnows(data, size) || (size <= 0x1000 && avPath(game->path)))) {
 		machine = MACHINE_AV;
 		ok = loadAv(data, size);
 		free(unpacked);
@@ -2426,7 +2517,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return true;
 	}
 	// The Arcadia 2001's, by MAME's list and No-Intro's or by a path that names it
-	if (ok && (arcKnows(data, size) || (size <= 0x4000 && arcPath(game->path)))) {
+	if (ok && !kcCart && (arcKnows(data, size) || (size <= 0x4000 && arcPath(game->path)))) {
 		machine = MACHINE_ARC;
 		ok = loadArc(game, data, size);
 		free(unpacked);
@@ -2446,7 +2537,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return true;
 	}
 	// The VC 4000's, by MAME's list or by a path that names it
-	if (ok && (vcKnows(data, size) || (size <= 0x1800 && vcPath(game->path)))) {
+	if (ok && !kcCart && (vcKnows(data, size) || (size <= 0x1800 && vcPath(game->path)))) {
 		machine = MACHINE_VC;
 		ok = vcLoad(&vc, data, size);
 		free(unpacked);
@@ -2470,7 +2561,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return true;
 	}
 	// The Channel F's, by MAME's list or by a path that names it
-	if (ok && (chfKnows(data, size) || (size <= 0x40000 && chfPath(game->path)))) {
+	if (ok && !kcCart && (chfKnows(data, size) || (size <= 0x40000 && chfPath(game->path)))) {
 		machine = MACHINE_CHF;
 		bool const pal = optionIs(environ_cb, "arq_clsc_chf_region", "PAL") ||
 			(!optionIs(environ_cb, "arq_clsc_chf_region", "NTSC") && (chfEuropean(data, size) || europeanName(game->path)));
@@ -2500,8 +2591,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	// The Visicom's, by MAME's list or a path that names it; the Studio II's, by MAME's list, an .ST2 file's
 	// header, or a path that names it, on the Studio II or the MPT-02 as the option says
-	bool const visicom = ok && (s2KnowsVisicom(data, size) || (size <= 0x800 && visicomPath(game->path)));
-	if (visicom || (ok && (s2Knows(data, size) || (size >= 4 && !memcmp(data, "RCA2", 4)) || (size <= 0x800 && s2Path(game->path))))) {
+	bool const visicom = ok && !kcCart && (s2KnowsVisicom(data, size) || (size <= 0x800 && visicomPath(game->path)));
+	if (visicom || (ok && !kcCart && (s2Knows(data, size) || (size >= 4 && !memcmp(data, "RCA2", 4)) || (size <= 0x800 && s2Path(game->path))))) {
 		machine = MACHINE_S2;
 		unsigned const model = visicom ? S2_VISICOM : optionIs(environ_cb, "arq_clsc_s2_console", "MPT-02") ? S2_MPT02 : S2_STUDIO2;
 		size_t biosSize = 0x800;
@@ -2543,7 +2634,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return true;
 	}
 	// The Super Cassette Vision's, by MAME's list or by a path that names it
-	if (ok && (scvKnows(data, size) || (size >= 0x2000 && size <= 0x20000 && scvPath(game->path)))) {
+	if (ok && !kcCart && (scvKnows(data, size) || (size >= 0x2000 && size <= 0x20000 && scvPath(game->path)))) {
 		machine = MACHINE_SCV;
 		uint8_t* const biosRom = biosIn("scv.zip", "upd7801g.s01", "upd7801g.s01", "upd7801g.s01", 0x1000);
 		uint8_t* const chr = biosIn("scv.zip", "epochtv.chr.s02", "epochtv.chr.s02", "epochtv.chr.s02", 0x400);
@@ -2596,7 +2687,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	// The Vectrex's, by MAME's list, the "g GCE" every cartridge starts with (the executive ROM won't run
 	// one without it), or a path that names it
-	if (ok && (vxKnows(data, size) || (size >= 5 && size <= 0x10000 && !memcmp(data, "g GCE", 5)) ||
+	if (ok && !kcCart && (vxKnows(data, size) || (size >= 5 && size <= 0x10000 && !memcmp(data, "g GCE", 5)) ||
 		(size <= 0x10000 && vxPath(game->path)))) {
 		machine = MACHINE_VX;
 		uint8_t* const biosRom = biosIn("vectrex.zip", "exec_rom.bin", "exec_rom.bin", "exec_rom.bin", 0x2000);
@@ -2627,7 +2718,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return true;
 	}
 	// The Astrocade's, by MAME's list or by a path that names it
-	if (ok && (astroKnows(data, size) || (size <= 0x2000 && astroPath(game->path)))) {
+	if (ok && !kcCart && (astroKnows(data, size) || (size <= 0x2000 && astroPath(game->path)))) {
 		machine = MACHINE_ASTRO;
 		uint8_t* const biosRom = astroBios();
 		ok = biosRom && astroLoad(&astro, biosRom, 0x2000, data, size);
@@ -2658,7 +2749,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return true;
 	}
 	// The PV-1000's, by MAME's list or by a path that names it
-	if (ok && (pvKnows(data, size) || (size <= 0x8000 && pvPath(game->path)))) {
+	if (ok && !kcCart && (pvKnows(data, size) || (size <= 0x8000 && pvPath(game->path)))) {
 		machine = MACHINE_PV;
 		ok = pvLoad(&pv, data, size);
 		free(unpacked);
@@ -2680,7 +2771,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
 		return true;
 	}
-	if (ok && looksLikeO2(data, size)) {
+	if (ok && !kcCart && looksLikeO2(data, size)) {
 		machine = MACHINE_O2;
 		ok = loadO2(game, data, size);
 		free(unpacked);
@@ -2716,9 +2807,24 @@ bool retro_load_game(const struct retro_game_info* game) {
 	uint8_t* rom = NULL;
 	size_t romSize = 0;
 	uint8_t* ecs = NULL;
-	ok = ok && ((unpackedCfg && intvLayoutFromCfg(data, size, unpackedCfg, unpackedCfgSize, &layout, &rom, &romSize)) ||
-		intvLayoutFor(data, size, &layout, &rom, &romSize));
-	if (ok && layout.ecs) {
+	// The Keyboard Component for a cartridge of its 6502's (nothing in the console's slot then), or for
+	// every game when it's chosen; the Intellivision alone without its ROMs, unless the game needs it
+	uint8_t* kc = NULL;
+	if (ok && (kcCart || optionIs(environ_cb, "arq_clsc_intv_console", "Keyboard Component"))) {
+		kc = kcRoms();
+		if (!kc) {
+			struct retro_message message = { "arqCLSC: the Keyboard Component needs MAME's intvkbd.zip in the system folder", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+			ok = !kcCart;
+		}
+	}
+	if (kcCart) {
+		memset(&layout, 0, sizeof(layout));
+	} else {
+		ok = ok && ((unpackedCfg && intvLayoutFromCfg(data, size, unpackedCfg, unpackedCfgSize, &layout, &rom, &romSize)) ||
+			intvLayoutFor(data, size, &layout, &rom, &romSize));
+	}
+	if (ok && layout.ecs && !kc) {
 		ecs = ecsRom();
 		if (!ecs) {
 			struct retro_message message = { "arqCLSC: this game needs the ECS's ROM in the system folder: ecs.bin, the pieces "
@@ -2735,7 +2841,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	// The region's read here, as the console's timing can't change while it runs
 	intv.pal = optionIs(environ_cb, "arq_clsc_intv_region", "PAL");
-	ok = ok && intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs, voice);
+	ok = ok && intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs, voice) &&
+		(!kc || intvLoadKc(&intv, kc, kcCart ? data : NULL, kcCart ? size : 0));
+	bool const kcGiven = kc != NULL;
+	free(kc);
 	free(exec);
 	free(grom);
 	free(ecs);
@@ -2746,8 +2855,11 @@ bool retro_load_game(const struct retro_game_info* game) {
 	free(unpackedCfg);
 	unpackedCfg = NULL;
 	if (!ok) {
-		struct retro_message message = { "arqCLSC: this Intellivision game couldn't be loaded", 360 };
-		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		// (A cartridge for the Keyboard Component without its ROMs has had its message)
+		if (!kcCart || kcGiven) {
+			struct retro_message message = { "arqCLSC: this Intellivision game couldn't be loaded", 360 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		}
 		return false;
 	}
 	giveColors(intvColor);

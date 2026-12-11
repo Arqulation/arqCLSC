@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "intv.h"
+#include "kc.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -514,6 +515,10 @@ static void printByte(struct Intv* v, uint8_t c) {
 	}
 }
 
+void intvPrintByte(struct Intv* v, uint8_t c) {
+	printByte(v, c);
+}
+
 static __attribute__((noinline, cold)) uint16_t uartRead(struct Intv* v, uint16_t a) {
 	struct IntvMachine* m = &v->m;
 	if (a == 0xE0) {
@@ -585,6 +590,10 @@ static inline uint16_t icartAddress(const struct Intv* v, uint16_t a) {
 
 // Reads and writes in the 2Ks cartSlow has: out of the bus's own code, as few games have them
 static __attribute__((noinline)) uint16_t cartRead(struct Intv* v, uint16_t a) {
+	if (v->kc && (uint16_t) (a - 0x7000) < 0x5000) {
+		// The Keyboard Component's ROM and RAM
+		return v->rom[a];
+	}
 	if (v->icart) {
 		return v->layout.icartPage[a >> 8] & INTV_ICART_READ ? v->icart[icartAddress(v, a)] : 0xFFFF;
 	}
@@ -602,6 +611,12 @@ static inline bool icartMirrored(const struct Intv* v, unsigned page) {
 }
 
 static __attribute__((noinline)) void cartWrite(struct Intv* v, uint16_t a, uint16_t value) {
+	if (v->kc && (uint16_t) (a - 0x7000) < 0x5000) {
+		if (a >= 0x8000) {
+			kcRamWrite(v, a, value);
+		}
+		return;
+	}
 	if (v->icart) {
 		uint8_t const attributes = v->layout.icartPage[a >> 8];
 		if (attributes & INTV_ICART_WRITE) {
@@ -1052,7 +1067,12 @@ static void nextRequest(const struct IntvMachine* m, const struct Timing* t, int
 	}
 }
 
+// With the Keyboard Component, its 6502 catches up to the CP1610 before each instruction: the check for
+// the frame's end is made from cycle 0 on, and the 6502 run each time before it, so the console alone
+// makes the one check it always did. (A loop of its own would have the CPU's instructions called rather
+// than inlined into each.)
 void intvRunFrame(struct Intv* v) {
+	bool const kc = v->kc != NULL;
 	struct IntvMachine* m = &v->m;
 	const struct Timing* const t = v->pal ? &palTiming : &ntscTiming;
 	machine = v;
@@ -1064,11 +1084,20 @@ void intvRunFrame(struct Intv* v) {
 	m->intrm = 1;
 	m->handshake = 0;
 	m->fetchesDone = 0;
+	if (kc) {
+		kcVblank(v);
+	}
 	// No bus request comes in bus copy
 	int32_t when = INT32_MAX;
 	int hold = 0;
+#ifndef INTV_TRACE
+	int32_t const check = kc ? 0 : t->frame;
+#endif
 	for (;;) {
 #ifdef INTV_TRACE
+		if (kc) {
+			kcRun(v, m->cycle);
+		}
 		int const frameEnd = INTV_TRACE_FRAME(INTV_TRACE)(v);
 		if (frameEnd > 0) {
 			m->cycle = t->frame;
@@ -1077,8 +1106,13 @@ void intvRunFrame(struct Intv* v) {
 			break;
 		}
 #else
-		if (m->cycle >= t->frame) {
-			break;
+		if (m->cycle >= check) {
+			if (kc) {
+				kcRun(v, m->cycle);
+			}
+			if (m->cycle >= t->frame) {
+				break;
+			}
 		}
 #endif
 		if (m->busCopy && m->cycle >= t->busCopyEnd) {
@@ -1128,8 +1162,12 @@ void intvRunFrame(struct Intv* v) {
 	m->psgCycles = (uint8_t) v->psgPending;
 	m->cycle -= t->frame;
 	drawPicture(v);
+	if (kc) {
+		kcFrameEnd(v, t->frame);
+	}
 	m->frames++;
 }
+
 
 void intvReset(struct Intv* v) {
 	struct IntvMachine* m = &v->m;
@@ -1155,6 +1193,9 @@ void intvReset(struct Intv* v) {
 	m->uartState = INTV_UART_IDLE;
 	m->tapeRecord = INTV_NO_RECORD;
 	m->tapeAt = 0;
+	if (v->kc) {
+		kcReset(v);
+	}
 }
 
 // --- Cartridges ---
@@ -1632,6 +1673,11 @@ static void pageFor(struct Intv* v, unsigned region, unsigned page, size_t* used
 bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout,
 	const uint8_t* ecs, const uint8_t* voice) {
 	memset(&v->m, 0, sizeof(v->m));
+	// The Keyboard Component's put around it afterwards (intvLoadKc)
+	free(v->kc);
+	v->kc = NULL;
+	free(v->kcPicture);
+	v->kcPicture = NULL;
 	for (int i = 0; i < 0x1000; i++) {
 		v->exec[i] = (uint16_t) (exec[i * 2] << 8 | exec[i * 2 + 1]);
 	}
@@ -1797,22 +1843,34 @@ void intvUnload(struct Intv* v) {
 	v->cartSlow = 0;
 	free(v->tape);
 	v->tape = NULL;
+	free(v->kc);
+	v->kc = NULL;
+	free(v->kcPicture);
+	v->kcPicture = NULL;
+}
+
+// The Keyboard Component's state after the console's, under a tag of its own so neither takes the other's
+static size_t icartStateSize(const struct Intv* v) {
+	return v->icartSaved ? 0x10000 * sizeof(uint16_t) : 0;
 }
 
 size_t intvStateSize(const struct Intv* v) {
-	return 8 + sizeof(struct IntvMachine) + (v->icartSaved ? 0x10000 * sizeof(uint16_t) : 0);
+	return 8 + sizeof(struct IntvMachine) + icartStateSize(v) + (v->kc ? sizeof(struct IntvKcState) : 0);
 }
 
 void intvSave(const struct Intv* v, void* data) {
-	memcpy(data, "ARQINTV3", 8);
+	memcpy(data, v->kc ? "ARQINTVK" : "ARQINTV3", 8);
 	memcpy((uint8_t*) data + 8, &v->m, sizeof(v->m));
 	if (v->icartSaved) {
 		memcpy((uint8_t*) data + 8 + sizeof(v->m), v->icart, 0x10000 * sizeof(uint16_t));
 	}
+	if (v->kc) {
+		memcpy((uint8_t*) data + 8 + sizeof(v->m) + icartStateSize(v), &v->kc->s, sizeof(v->kc->s));
+	}
 }
 
 bool intvLoadState(struct Intv* v, const void* data, size_t size) {
-	if (size < intvStateSize(v) || memcmp(data, "ARQINTV3", 8)) {
+	if (size < intvStateSize(v) || memcmp(data, v->kc ? "ARQINTVK" : "ARQINTV3", 8)) {
 		return false;
 	}
 	struct IntvMachine* const m = &v->m;
@@ -1820,6 +1878,10 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 	if (v->icartSaved) {
 		memcpy(v->icart, (const uint8_t*) data + 8 + sizeof(*m), 0x10000 * sizeof(uint16_t));
 		icartMirror(v);
+	}
+	if (v->kc) {
+		memcpy(&v->kc->s, (const uint8_t*) data + 8 + sizeof(*m) + icartStateSize(v), sizeof(v->kc->s));
+		kcLoaded(v);
 	}
 	// A state from a file or a netplay host may hold anything: the PSGs' registers and envelopes are
 	// brought into their ranges, the Intellivoice's, the pages and the JLP board's settings too (no

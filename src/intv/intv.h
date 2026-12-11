@@ -13,7 +13,8 @@
 
 // The Mattel Intellivision: the CP1610 CPU, the STIC (AY-3-8900) drawing the picture and the AY-3-8914
 // PSG, with the EXEC and GROM ROMs, and a cartridge; and the add-ons cartridges use: the ECS, the
-// Intellivoice and the JLP board.
+// Intellivoice and the JLP board. And the Keyboard Component the console sits in (kc.c), with its
+// 6502, its RAM shared with the CP1610, its keyboard and its text over the STIC's picture.
 
 // The picture: the STIC's 159 by 96 display (each of its rows two scan lines) in a border, one pixel per
 // STIC pixel across and one per scan line down
@@ -48,6 +49,31 @@ enum { INTV_SOUND_MAX = 1024 };
 enum {
 	INTV_EXEC_SIZE = 0x2000, // 4K 16-bit words, big-endian
 	INTV_GROM_SIZE = 0x800,  // 2K bytes
+};
+
+// The Keyboard Component: its ROMs as one block, the CP1610's 4K words at $7000 (big-endian: 024.u60's
+// 2K words, then 4d72.u62's high bytes with 4d71.u63's low ones), the 6502's 8K at $C000 (0104.u20, then
+// cpu2d.u21) and its characters' 2K (4c52.u34); and the most a cartridge for its 6502 holds (8K at
+// $E000). Its picture is twice as wide as the console's, for its text's 320 pixels across the STIC's 160.
+enum {
+	INTV_KC_ROM_SIZE = 0x2000 + 0x2000 + 0x800,
+	INTV_KC_CART_SIZE = 0x2000,
+	INTV_KC_WIDTH = 2 * INTV_WIDTH,
+};
+// Its keys, numbered by where they are in its keyboard's matrix: line n (the column number its 6502
+// writes) bit b is key n * 8 + b
+enum {
+	INTV_KC_SHIFT = 0, INTV_KC_CTRL,
+	INTV_KC_LOCK = 8, INTV_KC_REPEAT,
+	INTV_KC_SPACE = 16, INTV_KC_X = 18, INTV_KC_V, INTV_KC_N, INTV_KC_COMMA, INTV_KC_SLASH,
+	INTV_KC_CLEAR = 24, INTV_KC_Z = 26, INTV_KC_C, INTV_KC_B, INTV_KC_M, INTV_KC_PERIOD, INTV_KC_RIGHT,
+	INTV_KC_TAB = 32, INTV_KC_S = 34, INTV_KC_F, INTV_KC_H, INTV_KC_K, INTV_KC_SEMICOLON, INTV_KC_DOWN,
+	INTV_KC_Q = 40, INTV_KC_W = 42, INTV_KC_R, INTV_KC_Y, INTV_KC_I, INTV_KC_P, INTV_KC_RIGHT_BRACKET,
+	INTV_KC_1 = 48, INTV_KC_3 = 50, INTV_KC_5, INTV_KC_7, INTV_KC_9, INTV_KC_MINUS, INTV_KC_UP,
+	INTV_KC_LEFT_BRACKET = 56, INTV_KC_2 = 58, INTV_KC_4, INTV_KC_6, INTV_KC_8, INTV_KC_0, INTV_KC_EQUALS,
+	INTV_KC_ESC = 64, INTV_KC_E = 66, INTV_KC_T, INTV_KC_U, INTV_KC_O, INTV_KC_LEFT, INTV_KC_RETURN,
+	INTV_KC_A = 72, INTV_KC_D = 74, INTV_KC_G, INTV_KC_J, INTV_KC_L, INTV_KC_QUOTE, INTV_KC_DEL,
+	INTV_KC_LINES = 10,
 };
 
 // A hand controller: the disc's direction (0 for none, else 1 to 16, clockwise from north), and the
@@ -217,8 +243,14 @@ struct Intv {
 	uint16_t* icart;
 	bool icartSaved;
 	// The 2Ks of the map read and written through the cartridge's slower path (bit n for the 2K at n *
-	// $800): its RAM, and the Intellicart's pages that take writes or are bank-switched
+	// $800): its RAM, the Intellicart's pages that take writes or are bank-switched, and the Keyboard
+	// Component's RAM
 	uint32_t cartSlow;
+	// The Keyboard Component (kc.c), NULL without it; its keys held (a bit for each, INTV_KC_*); and the
+	// frame drawn with its text, INTV_KC_WIDTH by INTV_HEIGHT, a colour (0-15) per pixel
+	struct IntvKc* kc;
+	uint8_t kcKeys[INTV_KC_LINES];
+	uint8_t* kcPicture;
 };
 
 // The 16 colours as 0xRRGGBB
@@ -232,11 +264,19 @@ uint32_t intvColor(int index);
 bool intvLoad(struct Intv*, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout,
 	const uint8_t* ecs, const uint8_t* voice);
 enum { INTV_ECS_SIZE = 0x6000, INTV_VOICE_SIZE = 0x800, INTV_TAPE_SIZE = 0x8000 };
+// The Keyboard Component, put around the console intvLoad loaded (the ECS and a cartridge's own
+// memory at $7000-$BFFF giving way to its ROM and RAM), and reset with it: roms as INTV_KC_ROM_SIZE has
+// them, and a cartridge for its 6502 (up to INTV_KC_CART_SIZE bytes, at $E000) or NULL. Always NTSC.
+bool intvLoadKc(struct Intv*, const uint8_t* roms, const uint8_t* cart, size_t cartSize);
+// Whether a file is a cartridge for the Keyboard Component's 6502: 8K or less whose last 6 bytes, the
+// 6502's vectors, point into the Keyboard Component's ROM (its BASIC's do)
+bool intvKcCartridge(const uint8_t* data, size_t size);
 void intvUnload(struct Intv*);
 void intvReset(struct Intv*);
 void intvRunFrame(struct Intv*);
 
-// A state's size: the machine's, and the Intellicart's memory where it takes writes
+// A state's size: the machine's, the Intellicart's memory where it takes writes, and the Keyboard
+// Component's
 size_t intvStateSize(const struct Intv*);
 void intvSave(const struct Intv*, void* data);
 bool intvLoadState(struct Intv*, const void* data, size_t size);
