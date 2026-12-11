@@ -16,11 +16,11 @@ set(APP_MIME application/zip)
 # The console's screen: the window is a multiple of it before a game says its own.
 set(APP_WINDOW 176 224)
 # The game list's files (archives too), and what's looked for inside an archive.
-set(APP_EXTENSIONS int bin rom chf zip 7z)
-set(APP_ARCHIVED int bin rom)
+set(APP_EXTENSIONS int bin rom chf st2 zip 7z)
+set(APP_ARCHIVED int bin rom chf st2 u1 u2 0 1)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case).
-set(APP_SYSTEMS intellivision odyssey2 advision arcadia vc4000 pv1000 channelf astrocade)
+set(APP_SYSTEMS intellivision odyssey2 advision arcadia vc4000 pv1000 channelf astrocade studio2)
 set(APP_SYSTEM_intellivision "Intellivision" intv "mattel intellivision")
 set(APP_SYSTEM_odyssey2 "Odyssey2" o2 videopac "magnavox odyssey2" "philips videopac" "odyssey 2" "videopac+"
 	videopacplus "philips videopac+" g7400)
@@ -30,6 +30,7 @@ set(APP_SYSTEM_vc4000 "VC 4000" vc4000 "interton vc 4000" "vc 4000")
 set(APP_SYSTEM_channelf "Channel F" channelf "fairchild channel f" "channel f")
 set(APP_SYSTEM_pv1000 "PV-1000" pv1000 "casio pv-1000" "pv-1000")
 set(APP_SYSTEM_astrocade "Astrocade" astrocde "bally astrocade" "bally professional arcade")
+set(APP_SYSTEM_studio2 "Studio II" studio2 "rca studio ii" "studio ii")
 # The keyboard's default keys, as SDL names them (NONE for none), in libretro's order: B, Y, Select,
 # Start, Up, Down, Left, Right, A, X, L, R, L2, R2, L3, R3. APP_BUTTON_NAMES names them in the menus,
 # - for one the core doesn't use, and APP_BUTTON_ORDER lists them by libretro's numbers.

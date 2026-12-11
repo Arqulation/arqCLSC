@@ -4,7 +4,8 @@ A libretro core, with its own standalone app, for classic consoles of the late 1
 1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, the Magnavox Odyssey² (Philips
 Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, the Emerson Arcadia
 2001 and the Interton VC 4000 (with their clones), the Casio PV-1000, the Fairchild Channel F (with
-its European versions) and the Bally Astrocade; more consoles of its time are to follow, one at a time.
+its European versions), the Bally Astrocade and the RCA Studio II; more consoles of its time are to
+follow, one at a time.
 
 ## Legal
 
@@ -12,8 +13,8 @@ its European versions) and the Bally Astrocade; more consoles of its time are to
   dumped from your own cartridges or bought legally. arqCLSC doesn't support or promote piracy.
 - **Nothing is shared in netplay.** Each player needs their own copy of the game and of the BIOS.
 - **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment,
-  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio, Fairchild or Bally. Intellivision, Odyssey²,
-  Videopac, Adventure Vision, Arcadia, VC 4000, PV-1000, Channel F and Astrocade are
+  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio, Fairchild, Bally or RCA. Intellivision,
+  Odyssey², Videopac, Adventure Vision, Arcadia, VC 4000, PV-1000, Channel F, Astrocade and Studio II are
   trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
   copyright.
 
@@ -151,8 +152,17 @@ its European versions) and the Bally Astrocade; more consoles of its time are to
     at its volume; the four hand controllers' sticks, triggers and knobs, and the 24-key keypad.
   - Cartridges of up to 8K; 96 of the 133 in MAME's list (those needing a RAM expansion, a second
     cartridge, a tool's own board or switches, or that don't run as dumped, are left out).
+- Studio II games (`.bin`, `.st2`, or MAME's sets of a cartridge's chips; known by the CRCs of MAME's
+  list, an `.st2` file's header, or a folder or name that says `studio2` or `studio ii`); its BIOS goes
+  in the system folder: MAME's `studio2.zip`, or its four ROMs (`84932.ic11`, `84933.ic12`,
+  `85456.ic13`, `85457.ic14`) loose:
+  - The CDP1802 (written from RCA's user manual) at 1.76 MHz, and the CDP1861 putting the RAM's 64 by
+    128 dot bit map on the screen by DMA, with its interrupt, its flag lines and its line timing as RCA's
+    data sheet draws them; the beeper; the two ten-key keypads.
+  - Cartridges of 512 bytes to 2K (at 0400, and at 0C00 for the larger ones), and `.st2` files.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
-  a frontend that hands over the archive itself has it opened by the core.
+  a frontend that hands over the archive itself has it opened by the core. An archive of MAME's that
+  holds a cartridge's chips one to a file (`.u1`, `.u2`, or `.0`, `.1`) is put together as one.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
   Intellivision's and an Odyssey²'s.
 
@@ -252,6 +262,15 @@ and the computer's keyboard's.
 | Select, Start (controller 1) | Keys 0 and = |
 | Keyboard | Every key: the digits, the number pad's signs and Enter (=); Insert, Home and Page Up for C, up and down; Delete, End and Page Down for MR, MS and CH; Backspace for CE; Shift and 5 for % |
 
+On the Studio II, controller 1 is keypad A and controller 2 keypad B; Restart is the CLEAR key.
+
+| Button | What it does |
+| --- | --- |
+| D-pad, left stick | Keys 2, 8, 4 and 6; between two, the corner key (1, 3, 7 or 9) |
+| B, A | Keys 0 and 5 |
+| Y, X, L, R | Keys 1, 3, 7 and 9 |
+| Keyboard | The number pad is keypad A, the row of digits keypad B |
+
 ## Options
 
 | Category | Option | Values (default first) |
@@ -345,6 +364,10 @@ manuals.
 the BIOS's own games; `INPUT=` lines for the hand controllers, the knobs, the keypad and the light pen,
 `STATE=n`; see the top of `tests/astrorun.c`).
 
+`s2run <bios> <game|-> <frames> [picture.ppm] [sound.raw]` runs the Studio II the same way (the BIOS's
+four ROMs as one 2K file; `-` for the console's own games; `INPUT=` lines for the keypads and the CLEAR
+key, `STATE=n`; see the top of `tests/s2run.c`).
+
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
 presses the controllers; `tools/intvtrace.py schedule` takes from its trace where MAME took each
@@ -400,6 +423,11 @@ says which files the table knows.
   512K cartridges, the cassette interface and the expansion port's RAM and I/O aren't there. The sound's
   noise and vibrato are MAME's, and the palette is MAME's. Achievements see the 4K of screen RAM, the
   console's only RAM.
+- Studio II: the beeper's tone is MAME's 300 Hz (no schematic or measurement was found). The 1861's
+  timing follows RCA's data sheet to the cycle, so a game that holds off its interrupt by a long
+  instruction at the wrong moment gets the frame the data sheet warns of; three homebrew games of 2000
+  show an all-white frame now and then for it, which real consoles haven't been checked against. The
+  colour MPT-02 and the other clones aren't there.
 
 ## Credits
 
@@ -459,6 +487,11 @@ For the Astrocade: Dave Nutting Associates' "Home Video Game System" handbook (1
 manual of the hardware; and, read for behaviour without code taken where it is silent, **MAME 0.289's
 Astrocade drivers and sound device** (BSD-3-Clause: Nicola Salmoria, Mike Coates, Frank Palazzolo, Aaron
 Giles, Dirk Best; the palette, the noise and vibrato) and its software list (CC0).
+
+For the Studio II: RCA's CDP1861C data sheet (its timing diagrams and application notes) and its User
+Manual for the CDP1802 COSMAC Microprocessor (MPM-201A); and, read for behaviour without code taken
+where those are silent, **MAME 0.289's Studio II driver and CDP1861** (BSD-3-Clause: Curt Coder; the
+console's wiring, the beeper's tone) and its software list (CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,

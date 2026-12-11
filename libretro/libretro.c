@@ -11,6 +11,7 @@
 #include "pv1000/pv1000.h"
 #include "channelf/channelf.h"
 #include "astrocade/astrocade.h"
+#include "studio2/studio2.h"
 
 #include <file/archive_file.h>
 #include <file/file_path.h>
@@ -69,15 +70,16 @@ static struct Vc vc;
 static struct Pv pv;
 static struct Chf chf;
 static struct Astro astro;
+static struct S2 s2;
 // The console the game is for
-static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF, MACHINE_ASTRO } machine;
+static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF, MACHINE_ASTRO, MACHINE_S2 } machine;
 static bool loaded;
 static uint16_t colors[16];
 // The 16 colours' low and high bytes, for looking 16 pixels up at once
 static uint8_t colorLow[16], colorHigh[16];
 #define MOST(a, b) ((a) > (b) ? (a) : (b))
 static uint16_t video[MOST(MOST(MOST(MOST(INTV_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT),
-	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT)))];
+	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_HEIGHT)))];
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
 // controller 1 plays the Odyssey²'s other joystick
@@ -215,7 +217,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	// RetroArch unpacks archives itself, so achievements identify the game inside; a frontend that
 	// hands over a whole archive still has it opened here
 	info->library_name = "arqCLSC";
-	info->valid_extensions = "int|bin|rom|chf";
+	info->valid_extensions = "int|bin|rom|chf|st2|u1|u2|0|1";
 	info->need_fullpath = false;
 	info->block_extract = false;
 }
@@ -266,6 +268,13 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 		info->timing.sample_rate = chfSoundHz(chf.pal);
 		return;
 	}
+	if (machine == MACHINE_S2) {
+		// A dot is a clock of the 1.76 MHz the 1861 counts, about 3.5 times as wide as a line is high
+		info->geometry = (struct retro_game_geometry) { S2_WIDTH, S2_HEIGHT, S2_WIDTH, S2_HEIGHT, (float) S2_ASPECT };
+		info->timing.fps = s2Fps();
+		info->timing.sample_rate = s2SoundHz();
+		return;
+	}
 	if (machine == MACHINE_ASTRO) {
 		// A pixel is two clocks of 7M (the crystal over 2) wide and two lines high
 		info->geometry = (struct retro_game_geometry) { ASTRO_WIDTH, ASTRO_HEIGHT, ASTRO_WIDTH, ASTRO_HEIGHT,
@@ -303,6 +312,8 @@ void retro_reset(void) {
 		chfReset(&chf);
 	} else if (loaded && machine == MACHINE_ASTRO) {
 		astroReset(&astro);
+	} else if (loaded && machine == MACHINE_S2) {
+		s2Reset(&s2);
 	} else if (loaded && machine == MACHINE_O2) {
 		o2Reset(&o2);
 	} else if (loaded) {
@@ -406,6 +417,30 @@ static void giveDescriptors(void) {
 				RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
+		}
+		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		return;
+	}
+	if (machine == MACHINE_S2) {
+		static const struct {
+			unsigned id;
+			const char* name;
+		} s2Buttons[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_UP, "Key 2 (Up)" }, { RETRO_DEVICE_ID_JOYPAD_DOWN, "Key 8 (Down)" },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, "Key 4 (Left)" }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, "Key 6 (Right)" },
+			{ RETRO_DEVICE_ID_JOYPAD_B, "Key 0" }, { RETRO_DEVICE_ID_JOYPAD_A, "Key 5" },
+			{ RETRO_DEVICE_ID_JOYPAD_Y, "Key 1" }, { RETRO_DEVICE_ID_JOYPAD_X, "Key 3" },
+			{ RETRO_DEVICE_ID_JOYPAD_L, "Key 7" }, { RETRO_DEVICE_ID_JOYPAD_R, "Key 9" },
+		};
+		for (unsigned port = 0; port < 2; port++) {
+			for (size_t i = 0; i < sizeof(s2Buttons) / sizeof(*s2Buttons); i++) {
+				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, s2Buttons[i].id, s2Buttons[i].name };
+			}
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_X, "Keys 4 / 6" };
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_Y, "Keys 2 / 8" };
 		}
 		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
 		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
@@ -1268,6 +1303,61 @@ static void runChf(void) {
 	video_cb(video, CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH * sizeof(uint16_t));
 }
 
+// The Studio II: controller 1 is keypad A and controller 2 keypad B. The pad (or the left stick) presses
+// the key in its direction, 2, 8, 4 or 6, or the corner key between two, 1, 3, 7 or 9; the buttons press
+// 0, 5 and the corner keys. The number pad is keypad A's keys and the row of digits keypad B's.
+static void runS2(void) {
+	static const struct {
+		unsigned id;
+		uint8_t key;
+	} buttons[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_B, 0 }, { RETRO_DEVICE_ID_JOYPAD_A, 5 }, { RETRO_DEVICE_ID_JOYPAD_Y, 1 },
+		{ RETRO_DEVICE_ID_JOYPAD_X, 3 }, { RETRO_DEVICE_ID_JOYPAD_L, 7 }, { RETRO_DEVICE_ID_JOYPAD_R, 9 },
+	};
+	// The key for each way the pad points (bit 0 up, 1 down, 2 left, 3 right), none for none or opposites
+	static const int8_t pointed[16] = { -1, 2, 8, -1, 4, 1, 7, 4, 6, 3, 9, 6, -1, 2, 8, -1 };
+	for (unsigned port = 0; port < 2; port++) {
+		unsigned ways = 0;
+		ways |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP) ? 1u : 0u;
+		ways |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN) ? 2u : 0u;
+		ways |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT) ? 4u : 0u;
+		ways |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT) ? 8u : 0u;
+		int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+		int const y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+		ways |= (y < -0x4000 ? 1u : y > 0x4000 ? 2u : 0u) | (x < -0x4000 ? 4u : x > 0x4000 ? 8u : 0u);
+		uint16_t keys = 0;
+		if (pointed[ways] >= 0) {
+			keys |= (uint16_t) S2_KEY(pointed[ways]);
+		}
+		for (size_t i = 0; i < sizeof(buttons) / sizeof(*buttons); i++) {
+			if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[i].id)) {
+				keys |= (uint16_t) S2_KEY(buttons[i].key);
+			}
+		}
+		for (unsigned k = 0; k < 10; k++) {
+			if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, port ? RETROK_0 + k : RETROK_KP0 + k)) {
+				keys |= (uint16_t) S2_KEY(k);
+			}
+		}
+		s2.keys[port] = keys;
+	}
+	s2RunFrame(&s2);
+	if (s2.soundFrames) {
+		audio_batch_cb(s2.samples, (size_t) s2.soundFrames);
+	}
+	int enabled = RETRO_AV_ENABLE_VIDEO;
+	bool dupe = false;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && !(enabled & RETRO_AV_ENABLE_VIDEO) &&
+		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
+		video_cb(NULL, S2_WIDTH, S2_HEIGHT, S2_WIDTH * sizeof(uint16_t));
+		return;
+	}
+	for (unsigned i = 0; i < S2_WIDTH * S2_HEIGHT; i++) {
+		video[i] = s2.picture[i] ? 0xFFFF : 0x0000;
+	}
+	video_cb(video, S2_WIDTH, S2_HEIGHT, S2_WIDTH * sizeof(uint16_t));
+}
+
 // The Astrocade's knobs as L and R have turned them, kept in its states (as the frontend's inputs aren't)
 // so that run-ahead and netplay turn them the same; and its palette as the frontend's colours
 static uint8_t astroKnob[4];
@@ -1439,6 +1529,10 @@ void retro_run(void) {
 		runAstro();
 		return;
 	}
+	if (machine == MACHINE_S2) {
+		runS2();
+		return;
+	}
 	if (machine == MACHINE_O2) {
 		runO2();
 		return;
@@ -1529,6 +1623,66 @@ static uint8_t* unpacked;
 static char* unpackedCfg;
 static size_t unpackedCfgSize;
 
+// MAME's sets split some cartridges over their chips' dumps, named for the sockets (.u1, .u2) or numbered
+// (.0, .1): a name ending in a dot, perhaps a u, and digits
+static bool isPart(const char* name) {
+	const char* const dot = strrchr(name, '.');
+	const char* p = dot ? dot + 1 : NULL;
+	if (p && (*p == 'u' || *p == 'U')) {
+		p++;
+	}
+	if (!p || !*p) {
+		return false;
+	}
+	for (; *p; p++) {
+		if (!isdigit((unsigned char) *p)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static int byName(const void* a, const void* b) {
+	return strcmp(*(const char* const*) a, *(const char* const*) b);
+}
+
+// An archive holding only such parts, as one image: the parts joined in their names' order, as the
+// Studio II's and the Super Cassette Vision's machines take them. NULL for any other archive.
+static uint8_t* joinParts(const char* archive, size_t* size) {
+	struct string_list* const files = file_archive_get_file_list(archive, NULL);
+	const char* names[16];
+	size_t const count = files ? files->size : 0;
+	bool ok = count && count <= sizeof(names) / sizeof(*names);
+	for (size_t i = 0; ok && i < count; i++) {
+		names[i] = files->elems[i].data;
+		ok = isPart(names[i]);
+	}
+	uint8_t* joined = NULL;
+	size_t total = 0;
+	if (ok) {
+		qsort(names, count, sizeof(*names), byName);
+	}
+	for (size_t i = 0; ok && i < count; i++) {
+		size_t partSize = 0;
+		uint8_t* const part = archiveRead(archive, names[i], &partSize);
+		uint8_t* const grown = part && total + partSize <= 0x100000 ? realloc(joined, total + partSize) : NULL;
+		ok = grown != NULL;
+		if (ok) {
+			memcpy(grown + total, part, partSize);
+			joined = grown;
+			total += partSize;
+		}
+		free(part);
+	}
+	string_list_free(files);
+	if (!ok) {
+		free(joined);
+		return NULL;
+	}
+	*size = total;
+	return joined;
+}
+
 static bool unpack(const struct retro_game_info* game, const uint8_t** data, size_t* size) {
 	free(unpacked);
 	unpacked = NULL;
@@ -1536,8 +1690,10 @@ static bool unpack(const struct retro_game_info* game, const uint8_t** data, siz
 	unpackedCfg = NULL;
 	unpackedCfgSize = 0;
 	if (game->path && path_is_compressed_file(game->path)) {
-		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom");
-		if (games && games->size) {
+		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom|chf|st2");
+		if (!games || !games->size) {
+			unpacked = joinParts(game->path, size);
+		} else {
 			size_t pick = 0;
 			for (size_t i = games->size; i-- > 0;) {
 				const char* const dot = strrchr(games->elems[i].data, '.');
@@ -1559,7 +1715,14 @@ static bool unpack(const struct retro_game_info* game, const uint8_t** data, siz
 		if (hash && (size_t) (hash - game->path) < sizeof(archive)) {
 			snprintf(archive, sizeof(archive), "%.*s", (int) (hash - game->path), game->path);
 		}
-		if (hash && (size_t) (hash - game->path) < sizeof(archive) && path_is_compressed_file(archive)) {
+		if (hash && (size_t) (hash - game->path) < sizeof(archive) && path_is_compressed_file(archive) && isPart(hash + 1)) {
+			// A chip's dump of a cartridge split over several: all of them, joined
+			unpacked = joinParts(archive, size);
+			if (unpacked) {
+				*data = unpacked;
+				return true;
+			}
+		} else if (hash && (size_t) (hash - game->path) < sizeof(archive) && path_is_compressed_file(archive)) {
 			unpackedCfg = cfgFor(archive, hash + 1, &unpackedCfgSize);
 		} else {
 			unpackedCfg = cfgFor(NULL, game->path, &unpackedCfgSize);
@@ -1872,6 +2035,34 @@ static uint8_t* chfBios(bool pal) {
 	return both;
 }
 
+// Whether a game's path names the Studio II (MAME's list's name for it, and the console's)
+static bool s2Path(const char* path) {
+	char lower[4096];
+	size_t n = 0;
+	for (; path && path[n] && n < sizeof(lower) - 1; n++) {
+		lower[n] = (char) tolower((unsigned char) path[n]);
+	}
+	lower[n] = 0;
+	return strstr(lower, "studio2") || strstr(lower, "studio ii") || strstr(lower, "studio 2") ||
+		strstr(lower, "studio-ii") || strstr(lower, "studio-2");
+}
+
+// The Studio II's BIOS: its four 512-byte ROMs in order, loose or in MAME's studio2.zip
+static uint8_t* s2Bios(void) {
+	static const char* const names[4] = { "84932.ic11", "84933.ic12", "85456.ic13", "85457.ic14" };
+	uint8_t* const all = malloc(0x800);
+	for (unsigned i = 0; all && i < 4; i++) {
+		uint8_t* const rom = biosIn("studio2.zip", names[i], names[i], names[i], 0x200);
+		if (!rom) {
+			free(all);
+			return NULL;
+		}
+		memcpy(all + i * 0x200, rom, 0x200);
+		free(rom);
+	}
+	return all;
+}
+
 // Whether a game's path names the Astrocade (MAME's list's name for it, the console's, its maker's)
 static bool astroPath(const char* path) {
 	char lower[4096];
@@ -2007,6 +2198,33 @@ bool retro_load_game(const struct retro_game_info* game) {
 			return false;
 		}
 		chfPower(&chf, pal);
+		loaded = true;
+		readOptions();
+		giveDescriptors();
+		showOptions();
+		bool achievements = true;
+		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
+		return true;
+	}
+	// The Studio II's, by MAME's list, an .ST2 file's header, or a path that names it
+	if (ok && (s2Knows(data, size) || (size >= 4 && !memcmp(data, "RCA2", 4)) || (size <= 0x800 && s2Path(game->path)))) {
+		machine = MACHINE_S2;
+		uint8_t* const biosRom = s2Bios();
+		ok = biosRom && s2Load(&s2, biosRom, data, size);
+		free(biosRom);
+		free(unpacked);
+		unpacked = NULL;
+		free(unpackedCfg);
+		unpackedCfg = NULL;
+		if (!ok) {
+			struct retro_message message = { biosRom ? "arqCLSC: this Studio II game couldn't be loaded (2K at most, or an .ST2 file)"
+				: "arqCLSC: the Studio II needs its BIOS in the system folder: MAME's studio2.zip, or its four ROMs "
+				"(84932.ic11, 84933.ic12, 85456.ic13, 85457.ic14) loose", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+			machine = MACHINE_INTV;
+			return false;
+		}
+		s2Power(&s2);
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -2171,6 +2389,8 @@ void retro_unload_game(void) {
 		chfUnload(&chf);
 	} else if (loaded && machine == MACHINE_ASTRO) {
 		astroUnload(&astro);
+	} else if (loaded && machine == MACHINE_S2) {
+		s2Unload(&s2);
 	} else if (loaded && machine == MACHINE_INTV) {
 		intvUnload(&intv);
 	}
@@ -2188,7 +2408,7 @@ size_t retro_serialize_size(void) {
 	return !loaded ? 0 : machine == MACHINE_AV ? avStateSize(&av) : machine == MACHINE_ARC ? arcStateSize(&arc)
 		: machine == MACHINE_VC ? vcStateSize(&vc) : machine == MACHINE_PV ? pvStateSize()
 		: machine == MACHINE_CHF ? chfStateSize() : machine == MACHINE_ASTRO ? astroStateSize(&astro) + sizeof(astroKnob)
-		: machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
+		: machine == MACHINE_S2 ? s2StateSize() : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
 }
 
 bool retro_serialize(void* data, size_t size) {
@@ -2208,6 +2428,8 @@ bool retro_serialize(void* data, size_t size) {
 	} else if (machine == MACHINE_ASTRO) {
 		astroSaveState(&astro, data);
 		memcpy((uint8_t*) data + astroStateSize(&astro), astroKnob, sizeof(astroKnob));
+	} else if (machine == MACHINE_S2) {
+		s2SaveState(&s2, data);
 	} else if (machine == MACHINE_O2) {
 		o2SaveState(&o2, data);
 	} else {
@@ -2255,6 +2477,9 @@ bool retro_unserialize(const void* data, size_t size) {
 		}
 		memcpy(astroKnob, (const uint8_t*) data + own, sizeof(astroKnob));
 		return true;
+	}
+	if (machine == MACHINE_S2) {
+		return s2LoadState(&s2, data, size);
 	}
 	if (machine == MACHINE_O2) {
 		if (!o2LoadState(&o2, data, size)) {
@@ -2305,6 +2530,10 @@ void* retro_get_memory_data(unsigned id) {
 		// The 4K of screen RAM at 4000, the console's only RAM, which the games keep their variables in too
 		return id == RETRO_MEMORY_SYSTEM_RAM ? astro.m.ram : NULL;
 	}
+	if (machine == MACHINE_S2) {
+		// The 512 bytes of RAM at 0800 (the picture's bit map among them)
+		return id == RETRO_MEMORY_SYSTEM_RAM ? s2.m.ram : NULL;
+	}
 	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? o2Memory : NULL;
 	}
@@ -2336,6 +2565,9 @@ size_t retro_get_memory_size(unsigned id) {
 	}
 	if (machine == MACHINE_ASTRO) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(astro.m.ram) : 0;
+	}
+	if (machine == MACHINE_S2) {
+		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(s2.m.ram) : 0;
 	}
 	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(o2Memory) : 0;
