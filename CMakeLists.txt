@@ -20,6 +20,7 @@ set(CORE_SOURCES
 	src/channelf/channelf.c
 	src/astrocade/astrocade.c
 	src/studio2/studio2.c
+	src/vectrex/vectrex.c
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm" AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
@@ -55,9 +56,9 @@ endif()
 
 # Headless runners for games and test ROMs, the Intellivision's (clscrun), the Odyssey²'s (o2run), the
 # Adventure Vision's (avrun), the Arcadia 2001's (arcrun), the VC 4000's (vcrun), the PV-1000's
-# (pvrun), the Channel F's (chfrun), the Astrocade's (astrorun) and the Studio II's (s2run), and
-# clscrun built to trace each instruction (for comparing with MAME's debugger), its core compiled apart
-# so the library's has no trace in it
+# (pvrun), the Channel F's (chfrun), the Astrocade's (astrorun), the Studio II's (s2run) and the
+# Vectrex's (vxrun), and clscrun built to trace each instruction (for comparing with MAME's debugger),
+# its core compiled apart so the library's has no trace in it
 add_executable(clscrun tests/clscrun.c)
 target_link_libraries(clscrun arq_clsc m)
 add_executable(o2run tests/o2run.c)
@@ -76,6 +77,8 @@ add_executable(astrorun tests/astrorun.c)
 target_link_libraries(astrorun arq_clsc m)
 add_executable(s2run tests/s2run.c)
 target_link_libraries(s2run arq_clsc m)
+add_executable(vxrun tests/vxrun.c)
+target_link_libraries(vxrun arq_clsc m)
 # The CPUs' instructions against their makers' manuals: the COP411L's (National's data sheet), the 2650's
 # (Signetics'), the F8's (Fairchild's), the CDP1802's (RCA's) and the 6809's (Motorola's)
 add_executable(coptest tests/coptest.c)

@@ -4,8 +4,8 @@ A libretro core, with its own standalone app, for classic consoles of the late 1
 1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, the Magnavox Odyssey² (Philips
 Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, the Emerson Arcadia
 2001 and the Interton VC 4000 (with their clones), the Casio PV-1000, the Fairchild Channel F (with
-its European versions), the Bally Astrocade and the RCA Studio II; more consoles of its time are to
-follow, one at a time.
+its European versions), the Bally Astrocade, the RCA Studio II and the GCE Vectrex; more consoles of
+its time are to follow, one at a time.
 
 ## Legal
 
@@ -13,9 +13,9 @@ follow, one at a time.
   dumped from your own cartridges or bought legally. arqCLSC doesn't support or promote piracy.
 - **Nothing is shared in netplay.** Each player needs their own copy of the game and of the BIOS.
 - **Independent.** arqCLSC is not affiliated with or endorsed by Mattel, Intellivision Entertainment,
-  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio, Fairchild, Bally or RCA. Intellivision,
-  Odyssey², Videopac, Adventure Vision, Arcadia, VC 4000, PV-1000, Channel F, Astrocade and Studio II are
-  trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
+  Atari, Magnavox, Philips, Entex, Emerson, Interton, Casio, Fairchild, Bally, RCA, GCE or Milton
+  Bradley. Intellivision, Odyssey², Videopac, Adventure Vision, Arcadia, VC 4000, PV-1000, Channel F,
+  Astrocade, Studio II and Vectrex are trademarks of their owners, and the consoles' BIOS ROMs and character sets are their owners'
   copyright.
 
 ## What it runs
@@ -160,6 +160,17 @@ follow, one at a time.
     128 dot bit map on the screen by DMA, with its interrupt, its flag lines and its line timing as RCA's
     data sheet draws them; the beeper; the two ten-key keypads.
   - Cartridges of 512 bytes to 2K (at 0400, and at 0C00 for the larger ones), and `.st2` files.
+- Vectrex games (`.vec`, `.bin`, `.gam`; known by the CRCs of MAME's list, the `g GCE` every cartridge
+  starts with, or a folder or name that says `vectrex`); its executive ROM goes in the system folder:
+  MAME's `vectrex.zip`, or `exec_rom.bin` loose:
+  - The 6809 (written from Motorola's data sheets) at 1.5 MHz; the 6522 VIA (from Rockwell's data
+    sheet) with its two timers, its shift register's eight modes, its ports' latches and its control
+    lines' handshakes; the AY-3-8912 (Arqulators' shared `snd/ay8910`) reading the buttons.
+  - The analog side: the DAC, its multiplexer and sample-and-holds, and the integrators sweeping the
+    beam, with the 8.5 µs the analog signals lag the VIA by; the beam's brightness by how long it stays
+    lit, and the phosphor's glow fading. The DAC's sound with the AY's.
+  - Cartridges of up to 32K, and up to 64K switched by the VIA's PB6 (no such cartridge has been
+    dumped, so this is untested); two controllers with their analog sticks.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core. An archive of MAME's that
   holds a cartridge's chips one to a file (`.u1`, `.u2`, or `.0`, `.1`) is put together as one.
@@ -271,6 +282,15 @@ On the Studio II, controller 1 is keypad A and controller 2 keypad B; Restart is
 | Y, X, L, R | Keys 1, 3, 7 and 9 |
 | Keyboard | The number pad is keypad A, the row of digits keypad B |
 
+On the Vectrex:
+
+| Button | What it does |
+| --- | --- |
+| Left stick | The stick, as far as it's pushed |
+| D-pad | The stick pushed all the way |
+| A, B, X, Y | Buttons 1, 2, 3 and 4 |
+| L, R, L2, R2 | Buttons 1, 2, 3 and 4 too, in the controller's row's order |
+
 ## Options
 
 | Category | Option | Values (default first) |
@@ -368,6 +388,10 @@ the BIOS's own games; `INPUT=` lines for the hand controllers, the knobs, the ke
 four ROMs as one 2K file; `-` for the console's own games; `INPUT=` lines for the keypads and the CLEAR
 key, `STATE=n`; see the top of `tests/s2run.c`).
 
+`BIOS=<executive ROM> vxrun <game|-> <frames> [picture.ppm] [sound.raw]` runs the Vectrex the same way
+(`-` for the executive's own game; `INPUT=` lines for the buttons and the sticks, `DUMP=` a line a frame
+of the CPU's, the VIA's and the beam's state, `SHOTS=n`, `REPLAY=f`; see the top of `tests/vxrun.c`).
+
 `clsctrace` is `clscrun` built to trace each instruction, for comparing the CPU with MAME's:
 `tools/intvtrace.lua`, run as MAME's `-autoboot_script` with `-debug -debugger none`, traces MAME and
 presses the controllers; `tools/intvtrace.py schedule` takes from its trace where MAME took each
@@ -428,6 +452,12 @@ says which files the table knows.
   instruction at the wrong moment gets the frame the data sheet warns of; three homebrew games of 2000
   show an all-white frame now and then for it, which real consoles haven't been checked against. The
   colour MPT-02 and the other clones aren't there.
+- Vectrex: the 3D Imager isn't there (its four games draw nothing), nor the light pen (its games stop at
+  their menus or show nothing), nor the coloured overlays the games came with: the picture is white on
+  black. Cartridges with RAM aren't there either. The screen has no frame of its own, so a frame here is
+  a fixed 30,000 cycles, the time the executive ROM paces its refresh to. One prototype's dump calls into
+  the middle of an instruction and hangs after about 22 seconds of its attract mode; the other dump of
+  the same game plays.
 
 ## Credits
 
@@ -492,6 +522,12 @@ For the Studio II: RCA's CDP1861C data sheet (its timing diagrams and applicatio
 Manual for the CDP1802 COSMAC Microprocessor (MPM-201A); and, read for behaviour without code taken
 where those are silent, **MAME 0.289's Studio II driver and CDP1861** (BSD-3-Clause: Curt Coder; the
 console's wiring, the beeper's tone) and its software list (CC0).
+
+For the Vectrex: Motorola's MC6809 data sheets and programming manual, Rockwell's R6522 data sheet, and
+General Instrument's AY-3-8910 family data; and, read for behaviour without code taken where those are
+silent (GCE published no technical description), **MAME 0.289's Vectrex driver and 6522 VIA**
+(BSD-3-Clause: Mathis Rosenhauer, Peter Trauner; the analog side's scale and delay, the ports' wiring)
+and its software list (CC0).
 
 Read for how the hardware behaves, without code taken: **MAME 0.285's Intellivision driver**
 (BSD-3-Clause: Nathan Woods, Frank Palazzolo, Fabio Priuli; its timings, palette, memory map,

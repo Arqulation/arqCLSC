@@ -12,6 +12,7 @@
 #include "channelf/channelf.h"
 #include "astrocade/astrocade.h"
 #include "studio2/studio2.h"
+#include "vectrex/vectrex.h"
 
 #include <file/archive_file.h>
 #include <file/file_path.h>
@@ -71,15 +72,18 @@ static struct Pv pv;
 static struct Chf chf;
 static struct Astro astro;
 static struct S2 s2;
+static struct Vx vx;
+// The Vectrex's grey levels as RGB565
+static uint16_t vxGrey[256];
 // The console the game is for
-static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF, MACHINE_ASTRO, MACHINE_S2 } machine;
+static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF, MACHINE_ASTRO, MACHINE_S2, MACHINE_VX } machine;
 static bool loaded;
 static uint16_t colors[16];
 // The 16 colours' low and high bytes, for looking 16 pixels up at once
 static uint8_t colorLow[16], colorHigh[16];
 #define MOST(a, b) ((a) > (b) ? (a) : (b))
 static uint16_t video[MOST(MOST(MOST(MOST(INTV_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT),
-	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_HEIGHT)))];
+	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_HEIGHT), VX_WIDTH * VX_HEIGHT)))];
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
 // controller 1 plays the Odyssey²'s other joystick
@@ -217,7 +221,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	// RetroArch unpacks archives itself, so achievements identify the game inside; a frontend that
 	// hands over a whole archive still has it opened here
 	info->library_name = "arqCLSC";
-	info->valid_extensions = "int|bin|rom|chf|st2|u1|u2|0|1";
+	info->valid_extensions = "int|bin|rom|chf|st2|vec|gam|u1|u2|0|1";
 	info->need_fullpath = false;
 	info->block_extract = false;
 }
@@ -268,6 +272,13 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 		info->timing.sample_rate = chfSoundHz(chf.pal);
 		return;
 	}
+	if (machine == MACHINE_VX) {
+		// The screen stands upright, 3 wide by 4 high
+		info->geometry = (struct retro_game_geometry) { VX_WIDTH, VX_HEIGHT, VX_WIDTH, VX_HEIGHT, 3.0f / 4.0f };
+		info->timing.fps = vxFps();
+		info->timing.sample_rate = vxSoundHz();
+		return;
+	}
 	if (machine == MACHINE_S2) {
 		// A dot is a clock of the 1.76 MHz the 1861 counts, about 3.5 times as wide as a line is high
 		info->geometry = (struct retro_game_geometry) { S2_WIDTH, S2_HEIGHT, S2_WIDTH, S2_HEIGHT, (float) S2_ASPECT };
@@ -314,6 +325,8 @@ void retro_reset(void) {
 		astroReset(&astro);
 	} else if (loaded && machine == MACHINE_S2) {
 		s2Reset(&s2);
+	} else if (loaded && machine == MACHINE_VX) {
+		vxReset(&vx);
 	} else if (loaded && machine == MACHINE_O2) {
 		o2Reset(&o2);
 	} else if (loaded) {
@@ -417,6 +430,31 @@ static void giveDescriptors(void) {
 				RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
+		}
+		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		return;
+	}
+	if (machine == MACHINE_VX) {
+		static const struct {
+			unsigned id;
+			const char* name;
+		} vxButtons[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_UP, "Up" }, { RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },
+			{ RETRO_DEVICE_ID_JOYPAD_A, "Button 1" }, { RETRO_DEVICE_ID_JOYPAD_B, "Button 2" },
+			{ RETRO_DEVICE_ID_JOYPAD_X, "Button 3" }, { RETRO_DEVICE_ID_JOYPAD_Y, "Button 4" },
+			{ RETRO_DEVICE_ID_JOYPAD_L, "Button 1" }, { RETRO_DEVICE_ID_JOYPAD_R, "Button 2" },
+			{ RETRO_DEVICE_ID_JOYPAD_L2, "Button 3" }, { RETRO_DEVICE_ID_JOYPAD_R2, "Button 4" },
+		};
+		for (unsigned port = 0; port < 2; port++) {
+			for (size_t i = 0; i < sizeof(vxButtons) / sizeof(*vxButtons); i++) {
+				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, vxButtons[i].id, vxButtons[i].name };
+			}
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_X, "Stick X" };
+			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+				RETRO_DEVICE_ID_ANALOG_Y, "Stick Y" };
 		}
 		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
 		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
@@ -1303,6 +1341,53 @@ static void runChf(void) {
 	video_cb(video, CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH * sizeof(uint16_t));
 }
 
+// The Vectrex: each controller's stick is the left analog stick, or the pad pushing it all the way, and
+// its four buttons A, B, X and Y, or the shoulder buttons in their row's order (L, R, L2, R2)
+static void runVx(void) {
+	static const unsigned buttons[2][4] = {
+		{ RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y },
+		{ RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_R2 },
+	};
+	for (unsigned port = 0; port < 2; port++) {
+		uint8_t held = 0;
+		for (unsigned i = 0; i < 4; i++) {
+			bool const down = input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[0][i]) ||
+				input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[1][i]);
+			held |= down ? (uint8_t) (1u << i) : 0u;
+		}
+		vx.buttons[port] = held;
+		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) / 256;
+		int y = -input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y) / 256;
+		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT)) {
+			x = -128;
+		} else if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT)) {
+			x = 127;
+		}
+		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP)) {
+			y = 127;
+		} else if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN)) {
+			y = -128;
+		}
+		vx.stick[port][0] = (int8_t) (x < -128 ? -128 : x > 127 ? 127 : x);
+		vx.stick[port][1] = (int8_t) (y < -128 ? -128 : y > 127 ? 127 : y);
+	}
+	vxRunFrame(&vx);
+	if (vx.soundFrames) {
+		audio_batch_cb(vx.samples, (size_t) vx.soundFrames);
+	}
+	int enabled = RETRO_AV_ENABLE_VIDEO;
+	bool dupe = false;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && !(enabled & RETRO_AV_ENABLE_VIDEO) &&
+		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
+		video_cb(NULL, VX_WIDTH, VX_HEIGHT, VX_WIDTH * sizeof(uint16_t));
+		return;
+	}
+	for (unsigned i = 0; i < VX_WIDTH * VX_HEIGHT; i++) {
+		video[i] = vxGrey[vx.picture[i]];
+	}
+	video_cb(video, VX_WIDTH, VX_HEIGHT, VX_WIDTH * sizeof(uint16_t));
+}
+
 // The Studio II: controller 1 is keypad A and controller 2 keypad B. The pad (or the left stick) presses
 // the key in its direction, 2, 8, 4 or 6, or the corner key between two, 1, 3, 7 or 9; the buttons press
 // 0, 5 and the corner keys. The number pad is keypad A's keys and the row of digits keypad B's.
@@ -1533,6 +1618,10 @@ void retro_run(void) {
 		runS2();
 		return;
 	}
+	if (machine == MACHINE_VX) {
+		runVx();
+		return;
+	}
 	if (machine == MACHINE_O2) {
 		runO2();
 		return;
@@ -1690,7 +1779,7 @@ static bool unpack(const struct retro_game_info* game, const uint8_t** data, siz
 	unpackedCfg = NULL;
 	unpackedCfgSize = 0;
 	if (game->path && path_is_compressed_file(game->path)) {
-		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom|chf|st2");
+		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom|chf|st2|vec|gam");
 		if (!games || !games->size) {
 			unpacked = joinParts(game->path, size);
 		} else {
@@ -2035,6 +2124,17 @@ static uint8_t* chfBios(bool pal) {
 	return both;
 }
 
+// Whether a game's path names the Vectrex
+static bool vxPath(const char* path) {
+	char lower[4096];
+	size_t n = 0;
+	for (; path && path[n] && n < sizeof(lower) - 1; n++) {
+		lower[n] = (char) tolower((unsigned char) path[n]);
+	}
+	lower[n] = 0;
+	return strstr(lower, "vectrex") != NULL;
+}
+
 // Whether a game's path names the Studio II (MAME's list's name for it, and the console's)
 static bool s2Path(const char* path) {
 	char lower[4096];
@@ -2233,6 +2333,38 @@ bool retro_load_game(const struct retro_game_info* game) {
 		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
 		return true;
 	}
+	// The Vectrex's, by MAME's list, the "g GCE" every cartridge starts with (the executive ROM won't run
+	// one without it), or a path that names it
+	if (ok && (vxKnows(data, size) || (size >= 5 && size <= 0x10000 && !memcmp(data, "g GCE", 5)) ||
+		(size <= 0x10000 && vxPath(game->path)))) {
+		machine = MACHINE_VX;
+		uint8_t* const biosRom = biosIn("vectrex.zip", "exec_rom.bin", "exec_rom.bin", "exec_rom.bin", 0x2000);
+		ok = biosRom && vxLoad(&vx, biosRom, 0x2000, data, size);
+		free(biosRom);
+		free(unpacked);
+		unpacked = NULL;
+		free(unpackedCfg);
+		unpackedCfg = NULL;
+		if (!ok) {
+			struct retro_message message = { biosRom ? "arqCLSC: this Vectrex game couldn't be loaded (64K at most)"
+				: "arqCLSC: the Vectrex needs its executive ROM in the system folder: MAME's vectrex.zip, or "
+				"exec_rom.bin loose", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+			machine = MACHINE_INTV;
+			return false;
+		}
+		for (unsigned i = 0; i < 256; i++) {
+			vxGrey[i] = (uint16_t) ((i >> 3) << 11 | (i >> 2) << 5 | i >> 3);
+		}
+		vxPower(&vx);
+		loaded = true;
+		readOptions();
+		giveDescriptors();
+		showOptions();
+		bool achievements = true;
+		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
+		return true;
+	}
 	// The Astrocade's, by MAME's list or by a path that names it
 	if (ok && (astroKnows(data, size) || (size <= 0x2000 && astroPath(game->path)))) {
 		machine = MACHINE_ASTRO;
@@ -2391,6 +2523,8 @@ void retro_unload_game(void) {
 		astroUnload(&astro);
 	} else if (loaded && machine == MACHINE_S2) {
 		s2Unload(&s2);
+	} else if (loaded && machine == MACHINE_VX) {
+		vxUnload(&vx);
 	} else if (loaded && machine == MACHINE_INTV) {
 		intvUnload(&intv);
 	}
@@ -2408,7 +2542,7 @@ size_t retro_serialize_size(void) {
 	return !loaded ? 0 : machine == MACHINE_AV ? avStateSize(&av) : machine == MACHINE_ARC ? arcStateSize(&arc)
 		: machine == MACHINE_VC ? vcStateSize(&vc) : machine == MACHINE_PV ? pvStateSize()
 		: machine == MACHINE_CHF ? chfStateSize() : machine == MACHINE_ASTRO ? astroStateSize(&astro) + sizeof(astroKnob)
-		: machine == MACHINE_S2 ? s2StateSize() : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
+		: machine == MACHINE_S2 ? s2StateSize() : machine == MACHINE_VX ? vxStateSize() : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
 }
 
 bool retro_serialize(void* data, size_t size) {
@@ -2430,6 +2564,8 @@ bool retro_serialize(void* data, size_t size) {
 		memcpy((uint8_t*) data + astroStateSize(&astro), astroKnob, sizeof(astroKnob));
 	} else if (machine == MACHINE_S2) {
 		s2SaveState(&s2, data);
+	} else if (machine == MACHINE_VX) {
+		vxSaveState(&vx, data);
 	} else if (machine == MACHINE_O2) {
 		o2SaveState(&o2, data);
 	} else {
@@ -2480,6 +2616,9 @@ bool retro_unserialize(const void* data, size_t size) {
 	}
 	if (machine == MACHINE_S2) {
 		return s2LoadState(&s2, data, size);
+	}
+	if (machine == MACHINE_VX) {
+		return vxLoadState(&vx, data, size);
 	}
 	if (machine == MACHINE_O2) {
 		if (!o2LoadState(&o2, data, size)) {
@@ -2534,6 +2673,10 @@ void* retro_get_memory_data(unsigned id) {
 		// The 512 bytes of RAM at 0800 (the picture's bit map among them)
 		return id == RETRO_MEMORY_SYSTEM_RAM ? s2.m.ram : NULL;
 	}
+	if (machine == MACHINE_VX) {
+		// The 1K of RAM at $C800
+		return id == RETRO_MEMORY_SYSTEM_RAM ? vx.m.ram : NULL;
+	}
 	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? o2Memory : NULL;
 	}
@@ -2568,6 +2711,9 @@ size_t retro_get_memory_size(unsigned id) {
 	}
 	if (machine == MACHINE_S2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(s2.m.ram) : 0;
+	}
+	if (machine == MACHINE_VX) {
+		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(vx.m.ram) : 0;
 	}
 	if (machine == MACHINE_O2) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(o2Memory) : 0;
