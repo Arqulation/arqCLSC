@@ -110,6 +110,10 @@ static const uint32_t knownRoms[] = {
 };
 // The golf game, whose last 2K is at 4000 (MAME's dump of 6K, and No-Intro's, padded to 8K)
 static const uint32_t golfRoms[] = { 0xA23C7A01, 0x9DA024D3 };
+// The Palladium's own cartridges, too big for the Emerson's 8K: the dictionary of 12K, a 4K program and two
+// 4K word lists, whose slots its three parts were dumped from (MAME's set joined, and its two reordered
+// dumps)
+static const uint32_t palladiumRoms[] = { 0x6289F607, 0x0739504D };
 
 static const char stateMagic[8] = { 'A', 'R', 'Q', 'A', 'R', 'C', 'S', '1' };
 
@@ -141,6 +145,12 @@ bool arcKnows(const uint8_t* rom, size_t size) {
 	return inList(knownRoms, sizeof knownRoms / sizeof *knownRoms, crc);
 }
 
+unsigned arcModelFor(const uint8_t* rom, size_t size) {
+	if (!size) return ARC_EMERSON;
+	uint32_t const crc = (uint32_t) crc32(0, rom, (uInt) size);
+	return inList(palladiumRoms, sizeof palladiumRoms / sizeof *palladiumRoms, crc) ? ARC_PALLADIUM : ARC_EMERSON;
+}
+
 // --- The bus
 
 static uint8_t romAt(const struct Arc* o, uint32_t offset) {
@@ -167,6 +177,9 @@ static uint8_t selectRead(const struct Arc* o, unsigned offset) {
 	switch (offset) {
 	case 0: case 1: case 2: return (uint8_t) (o->keys[0] >> (4 * offset) & 0x0F);
 	case 4: case 5: case 6: return (uint8_t) (o->keys[1] >> (4 * (offset - 4)) & 0x0F);
+	// The Palladium's four more keys (13 to 16, bits 0 to 3)
+	case 3: return o->model == ARC_PALLADIUM ? (uint8_t) (o->keys[0] >> 12) : 0;
+	case 7: return o->model == ARC_PALLADIUM ? (uint8_t) (o->keys[1] >> 12) : 0;
 	case 8: return o->panel;
 	default: return 0;
 	}
@@ -220,8 +233,23 @@ static void uviWrite(struct Arc* o, uint16_t a, uint8_t v) {
 // decoded), the cartridge's next 4K at 2000 and the one after at 3000 (the UVI again for a smaller
 // cartridge); A14 isn't decoded either, except by the golf game's cartridge, which puts its last 2K at
 // 4000
+// The Palladium decodes the whole 32K: the UVI at 1800-1BFF only, and the cartridge everywhere else, its
+// 4K pieces in the order WinArcadia's guide gives (the first four at the start of each 8K page, the next
+// three at the second halves of the last three, then 2K at 1000 and 1K at 1C00)
+static uint8_t palladiumRead(struct Arc* o, uint16_t a) {
+	static const uint16_t piece[8] = { 0x0000, 0x7000, 0x1000, 0x4000, 0x2000, 0x5000, 0x3000, 0x6000 };
+	a &= 0x7FFF;
+	if (a >> 12 == 1) {
+		if (a < 0x1800) return romAt(o, 0x7000 | (a & 0x07FFu));
+		if (a >= 0x1C00) return romAt(o, 0x7800 | (a & 0x03FFu));
+		return uviRead(o, a & 0x3FF);
+	}
+	return romAt(o, piece[a >> 12] | (a & 0x0FFFu));
+}
+
 static uint8_t busRead(struct Arc* o, uint16_t a) {
 	if (o->golf && (a & 0x7000) == 0x4000) return romAt(o, 0x1000 | (a & 0x0FFFu));
+	if (o->model == ARC_PALLADIUM) return palladiumRead(o, a);
 	a &= 0x3FFF;
 	switch (a >> 12) {
 	case 0: return romAt(o, a);
@@ -235,6 +263,10 @@ static uint8_t busRead(struct Arc* o, uint16_t a) {
 
 static void busWrite(struct Arc* o, uint16_t a, uint8_t v) {
 	if (o->golf && (a & 0x7000) == 0x4000) return;
+	if (o->model == ARC_PALLADIUM) {
+		if ((a & 0x7C00) == 0x1800) uviWrite(o, a & 0x3FF, v);
+		return;
+	}
 	a &= 0x3FFF;
 	if ((a >> 12) == 1 || ((a >> 12) == 3 && o->romSize <= 0x2000)) uviWrite(o, a & 0x3FF, v);
 }
@@ -484,7 +516,7 @@ static void makeFonts(struct Arc* o) {
 }
 
 bool arcLoad(struct Arc* o, const uint8_t* rom, size_t size) {
-	if (!size || size > 0x4000) return false;
+	if (!size || size > (o->model == ARC_PALLADIUM ? 0x7C00u : 0x4000u)) return false;
 	arcUnload(o);
 	o->rom = malloc(size);
 	if (!o->rom) return false;
@@ -548,3 +580,12 @@ bool arcLoadState(struct Arc* o, const uint8_t* in, size_t size) {
 	m->noise &= 0x1FF;
 	return true;
 }
+
+// Notes on the sources:
+// - The Palladium Video-Computer-Game (ARC_PALLADIUM) has no document of Neckermann's here. Its keypads
+//   (16 keys, 13 to 16 on bits 0-3 of 1903 and 1907) are MAME's arcadia.cpp's; its memory map (the UVI
+//   at 1800-1BFF only, the cartridge everywhere else, up to 31K) and the order its pieces are put in are
+//   WinArcadia's coding guide's, which says no cartridge over 12K is known. MAME puts a 12K cartridge's
+//   third 4K at 3000, the guide at 4000: the dictionary's program reads its second word list at 4000
+//   (with it at 3000 that list's name comes out garbled), so the guide's order is taken. Which
+//   cartridges are the Palladium's own (the dictionary) is MAME's list's.

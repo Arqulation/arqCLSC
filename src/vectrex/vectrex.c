@@ -242,7 +242,7 @@ static inline int32_t penBeamY(const struct Vx* o) {
 // Whether the light pen, held against the screen, sees the lit beam swept from one place to another:
 // whether the line passes within its reach
 static void penLook(struct Vx* o, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
-	if (!o->penDown || o->port2 != VX_LIGHT_PEN) return;
+	if (!o->penDown || (o->port2 != VX_LIGHT_PEN && o->port1 != VX_LIGHT_PEN)) return;
 	int64_t const px = penBeamX(o), py = penBeamY(o);
 	if (px < (x0 < x1 ? x0 : x1) - PEN_REACH || px > (x0 > x1 ? x0 : x1) + PEN_REACH ||
 		py < (y0 < y1 ? y0 : y1) - PEN_REACH || py > (y0 > y1 ? y0 : y1) + PEN_REACH) {
@@ -427,10 +427,14 @@ static void soundOut(struct Vx* o, int32_t sum, unsigned run) {
 static void soundRun(struct Vx* o, int32_t cycle);
 
 // The PSG's port A: the first controller's buttons on IO0-IO3 and the second's on IO4-IO7 (each held
-// low); with the light pen or the imager in the second outlet, IO4-IO6 pulled up and IO7 as it drives it
+// low); with the light pen or the imager in the second outlet, IO4-IO6 pulled up and IO7 as it drives it;
+// with the light pen in the first, IO0-IO2 pulled up and IO3 low while it sees the beam
 static inline uint8_t psgPortIn(const struct Vx* o) {
-	if (o->port2 == VX_CONTROLLER) return (uint8_t) ~(o->buttons[0] | o->buttons[1] << 4);
-	return (uint8_t) (~o->buttons[0] & (o->m.io7 ? 0xFF : 0x7F));
+	uint8_t v;
+	if (o->port2 == VX_CONTROLLER) v = (uint8_t) ~(o->buttons[0] | o->buttons[1] << 4);
+	else v = (uint8_t) (~o->buttons[0] & (o->m.io7 ? 0xFF : 0x7F));
+	if (o->port1 == VX_LIGHT_PEN) v = (uint8_t) ((v & 0xF0) | (o->m.firq ? 0x07 : 0x0F));
+	return v;
 }
 
 #define AY8910_NAME(x) vxPsg##x
@@ -748,7 +752,7 @@ static inline void busWrite(struct Vx* o, uint16_t a, uint8_t v) {
 #define M6809_READ(m, a) busRead((m), (uint16_t) (a))
 #define M6809_WRITE(m, a, v) busWrite((m), (uint16_t) (a), (uint8_t) (v))
 #define M6809_IRQ(m) vxViaIrq(&(m)->m.via)
-#define M6809_FIRQ(m) 0
+#define M6809_FIRQ(m) ((m)->m.firq)
 #include "m6809/m6809.inc"
 
 // --- Running
@@ -783,12 +787,8 @@ static __attribute__((noinline)) void followStep(struct Vx* o, int n) {
 	if (imager) o->ink = discInk(o);
 	// Not past the frame's end, where the picture is taken (and a line split, as when not following)
 	beamTo(o, (m->cycle < VX_FRAME ? m->cycle : VX_FRAME) * VX_TICKS, true);
-	if (o->port2 == VX_CONTROLLER) return;
-	unsigned io7 = !(m->psg.regs[7] & 0x40) || (m->psg.regs[14] & 0x80);
-	if (imager) {
-		turnDisc(m, n);
-		if ((m->discAngle >> DISC_MARK_SHIFT) == (UINT64_MAX >> DISC_MARK_SHIFT)) io7 = 0;
-	} else {
+	if (o->port2 == VX_CONTROLLER && o->port1 == VX_CONTROLLER) return;
+	if (o->pens) {
 		if (o->penSaw) {
 			o->penSaw = false;
 			m->penLit = 1;
@@ -796,11 +796,24 @@ static __attribute__((noinline)) void followStep(struct Vx* o, int n) {
 		} else if (m->penLit && m->cycle - m->penSeen >= PEN_GLOW) {
 			m->penLit = 0;
 		}
-		if (m->penLit) io7 = 0;
 	}
-	if (io7 != m->io7) {
-		m->io7 = (uint8_t) io7;
-		vxViaInCa1(o, &m->via, io7);
+	if (o->port2 != VX_CONTROLLER) {
+		unsigned io7 = !(m->psg.regs[7] & 0x40) || (m->psg.regs[14] & 0x80);
+		if (imager) {
+			turnDisc(m, n);
+			if ((m->discAngle >> DISC_MARK_SHIFT) == (UINT64_MAX >> DISC_MARK_SHIFT)) io7 = 0;
+		} else if (m->penLit) {
+			io7 = 0;
+		}
+		if (io7 != m->io7) {
+			m->io7 = (uint8_t) io7;
+			vxViaInCa1(o, &m->via, io7);
+		}
+	}
+	if (__builtin_expect(o->port1 == VX_LIGHT_PEN, 0)) {
+		// IO3, as the PSG drives it (high when an input) and pulled low by the pen, is FIRQ
+		unsigned const io3 = (!(m->psg.regs[7] & 0x40) || (m->psg.regs[14] & 0x08)) && !m->penLit;
+		m->firq = (uint8_t) !io3;
 	}
 }
 
@@ -816,7 +829,8 @@ void vxRunFrame(struct Vx* o) {
 	} else if (o->port2 == VX_LIGHT_PEN && !o->penDown) {
 		m->penLit = 0;
 	}
-	bool const following = o->port2 != VX_CONTROLLER || o->followAlways;
+	if (o->port1 == VX_LIGHT_PEN && !o->penDown) m->penLit = 0;
+	bool const following = o->port2 != VX_CONTROLLER || o->port1 != VX_CONTROLLER || o->followAlways;
 	while (m->cycle < VX_FRAME) {
 		o->viaBase = m->cycle;
 		int const n = vxCpuStep(o, &m->cpu);
@@ -886,7 +900,14 @@ bool vxPlug(struct Vx* o, unsigned port2, unsigned disc) {
 			return false;
 		}
 	}
+	o->pens = o->port1 == VX_LIGHT_PEN || o->port2 == VX_LIGHT_PEN;
 	return true;
+}
+
+void vxPlugFirst(struct Vx* o, unsigned port1) {
+	o->port1 = (uint8_t) (port1 == VX_LIGHT_PEN ? VX_LIGHT_PEN : VX_CONTROLLER);
+	if (o->port1 == VX_LIGHT_PEN && o->port2 == VX_LIGHT_PEN) o->port2 = VX_CONTROLLER;
+	o->pens = o->port1 == VX_LIGHT_PEN || o->port2 == VX_LIGHT_PEN;
 }
 
 void vxUnload(struct Vx* o) {
@@ -895,7 +916,8 @@ void vxUnload(struct Vx* o) {
 	o->romSize = 0;
 	free(o->eyes);
 	o->eyes = NULL;
-	o->port2 = VX_CONTROLLER;
+	o->port1 = o->port2 = VX_CONTROLLER;
+	o->pens = false;
 	o->ramCart = o->eepromCart = false;
 	o->ramFrom = o->ramTo = 0;
 }
@@ -1005,6 +1027,7 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 	m->dcLevel = clampRange(m->dcLevel, -(1 << 24), 1 << 24);
 	m->io7 &= 1;
 	m->penLit &= 1;
+	m->firq &= 1;
 	m->penSeen = clampRange(m->penSeen, -(1 << 30), end);
 	if (m->discSpeed > DISC_TOP) m->discSpeed = DISC_TOP;
 	m->wireLow &= 1;
@@ -1044,7 +1067,8 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 // 10. CA1 is the PSG's IO7 line (GCE's logic board schematic: VIA pin 40 to IO7, with a 3.3K pull-up),
 //     which the second controller's fourth button pulls low; with a controller there, CA1 is set from
 //     the button once a frame. The schematic also wires IO3 (the first controller's fourth button) to the
-//     6809's FIRQ; that isn't, as no game here unmasks FIRQ but a prototype test cartridge.
+//     6809's FIRQ; that's followed only with the light pen in the first outlet (note 16), not for the
+//     button, as no game here unmasks FIRQ but a prototype test cartridge.
 // 11. The picture: lines and spots drawn into 360 by 480 grey levels, each pixel the brighter of what it
 //     held and what the beam gives it: the brightness (Z) times the time the beam spends on the pixel,
 //     saturating and through a square root (brightness()); each frame the picture fades by a quarter, a
@@ -1078,7 +1102,10 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 //     only as it passes: a lit line or spot within 3 pixels of where the pen is held, IO7 staying low
 //     10 us after (a guess at the phosphor's glow and the pen's response; GCE gives neither). The pen
 //     sees the beam whatever its brightness. MAME pulses CA1 when the beam comes near (or FIRQ for a pen
-//     in the first outlet, not done here).
+//     in the first outlet). The pen in the first outlet (an option; GCE made no game for it, its manuals
+//     putting the pen in the second) pulls IO3 low the same way, with IO0-IO2 pulled up: IO3, as the PSG
+//     drives it and the pen pulls it, is FIRQ, a level as the schematic wires it (MAME pulses it once as
+//     the beam reaches the pen). Checked with a test program of a few lines that counts its FIRQs.
 // 17. The 3D imager: a disc, half black and half three colours, spun by a motor in front of the eyes, which
 //     are on opposite sides of the hub, so the coloured half passes one eye while the black covers the
 //     other. An index mark holds IO7 low as it passes. The games measure each turn with timer 2 against

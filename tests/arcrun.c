@@ -5,7 +5,8 @@
 // Headless runner: arcrun <game> <frames> [picture.ppm] [sound.raw]
 // Runs an Arcadia 2001 game for a number of frames, printing a CRC of each frame's picture, and writes
 // the last picture as a PPM and all the sound as raw 16-bit stereo (a sample a line). PAL=1 runs it on a
-// PAL machine. INPUT names a file of lines "frame what n hex" held from that frame on: keys (controller n's
+// PAL machine, PALLADIUM=1 on the Palladium (PALLADIUM=0 the Emerson; else the game's own). INPUT names
+// a file of lines "frame what n hex" held from that frame on: keys (controller n's
 // ARC_KEY_* bits), panel (n 0; ARC_START, ARC_OPTION, ARC_SELECT) or stick (controller n's pots, the
 // vertical one's value then the horizontal one's, as 4 hex digits). DUMP names a file to get a line a
 // frame: the frame's number, the 2650's PC, PSU, PSL and registers, the UVI's 1F8-1FB and the RAM's
@@ -61,6 +62,8 @@ int main(int argc, char** argv) {
 	size_t gameSize = 0;
 	uint8_t* const game = readFile(argv[1], &gameSize);
 	arc.pal = getenv("PAL") && atoi(getenv("PAL"));
+	arc.model = getenv("PALLADIUM") ? (atoi(getenv("PALLADIUM")) ? ARC_PALLADIUM : ARC_EMERSON)
+		: game ? (uint8_t) arcModelFor(game, gameSize) : ARC_EMERSON;
 	bool const loaded = game && arcLoad(&arc, game, gameSize);
 	fprintf(stderr, "cart: %zu bytes%s%s\n", gameSize, game && arcKnows(game, gameSize) ? ", known" : "",
 		arc.golf ? ", golf's mapping" : "");

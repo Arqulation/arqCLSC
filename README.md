@@ -158,6 +158,10 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     volumes.
   - Cartridges of 2K to 12K, and the golf game's, whose last 2K is at 4000. NTSC (60 frames a second)
     or PAL (50), by the game's name or the option.
+  - The Palladium Video-Computer-Game (Neckermann's, and the Polybrain, Trakton and Mr. Altus made as
+    it is), for its own dictionary cartridge (12K: a program and two word lists) or every game, as
+    Console says: its keypads' 16 keys (four more than the Arcadia's, read at 1903 and 1907) and no side
+    buttons, and cartridge space wherever the UVI isn't, up to 31K, as WinArcadia's guide lays it out.
 - VC 4000 games (`.bin`, known by the CRCs of MAME's list, or by a folder or name that says `vc4000`,
   `vc 4000` or `interton`); no BIOS:
   - The same 2650 at a quarter of the 2636 PVI's clock, with SENSE on its vertical reset and its
@@ -165,8 +169,12 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   - The 2636 PVI (written from its data sheet): four objects of 8 by 10 at four sizes, with their
     duplicates down the screen and the completion interrupts; the background's bars and extensions;
     the four-digit score; the collisions; the pots, chosen by the 2650's FLAG; the square wave.
-  - Cartridges of 2K and 4K, 4K with 1K of RAM, and the chess cartridges' 6K with RAM, by MAME's list.
-    PAL (50 frames a second), as the console was sold only there.
+  - Cartridges of 2K and 4K, 4K with 1K of RAM, and the chess cartridges' 6K with RAM, by MAME's list;
+    the clones' own cartridges too, by MAME's lists for the CX 3000, the Database, the H-21, the
+    MPU-1000 and the Rowtron. PAL (50 frames a second), as the console was sold only there.
+  - The screen and the background's bars as bright as the objects, as the Fountain and some other clones
+    show them, or at half brightness, as WinArcadia's guide says the Interton itself does (Background
+    Brightness).
 - PV-1000 games (`.bin`, known by the CRCs of MAME's list, which No-Intro's set matches, or by a folder
   or name that says `pv1000` or `pv-1000`); no BIOS:
   - The Z80 (Arqulators' shared one) at 3.58 MHz, held off the bus while the picture's tiles are
@@ -254,7 +262,9 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     (the one with a narrow red for the 3D version of the built-in game). The picture is one eye's, a
     red-cyan anaglyph or both side by side (3D Imager View).
   - The light pen, plugged in for the three games made for it (known by their CRCs), on the mouse,
-    the touchscreen or a light gun: it sees the beam pass under it as the real one does.
+    the touchscreen or a light gun: it sees the beam pass under it as the real one does. It can go in the
+    first controller port instead (Controller Port 1), where it pulls the line the schematic wires to
+    the 6809's FIRQ, as MAME has it.
   - Cartridges with RAM: MAME's `vec_sram` (a cartridge whose header says `SRAM` where the year goes),
     and the 2K at $2000 that GCE's animation cartridge for the light pen keeps its drawings in (MAME's
     list has it as ROM alone, and it then crashes once its title has gone); homebrew cartridges with a
@@ -364,6 +374,21 @@ real ones), and either one presses the console's buttons.
 The VC 4000 is the same, with L Enter and R Clear (its keypads have them the other way round from the
 Arcadia's) and no Option button.
 
+The Palladium's keypads have 16 unlabelled keys and no side buttons. They're numbered as its manuals
+have them: 1 to 9 where the Arcadia's are, 10, 11 and 12 where its Clear, 0 and Enter are, 13 to 15 in a
+row above 1, 16 and 3, and 16 between 1 and 3.
+
+| Button | What it does |
+| --- | --- |
+| D-pad, left stick | The stick |
+| B | Key 2 |
+| A | Key 16 |
+| L2, X, R2 | Keys 13, 14 and 15 |
+| L, R | Keys 10 and 12 |
+| Right stick | Keys 1 to 9 as they're laid out |
+| R3, L3 | 5, 11 |
+| Start, Y, Select | The console's Start, Selector A and Selector B |
+
 On the PV-1000, controllers 1 and 2 are the console's two.
 
 | Button | What it does |
@@ -417,7 +442,8 @@ On the Vectrex:
 | A, B, X, Y | Buttons 1, 2, 3 and 4 |
 | L, R, L2, R2 | Buttons 1, 2, 3 and 4 too, in the controller's row's order |
 
-With the light pen or the 3D Imager in the second port there's no second controller. The light pen is
+With the light pen or the 3D Imager in the second port there's no second controller; with the light pen
+in the first port (Controller Port 1), controller 1 is the second controller. The light pen is
 the mouse or the touchscreen (against the screen while the button is held or the screen touched), or,
 with Light Pen set to Light Gun, the light gun (against the screen while the trigger is held). A
 crosshair shows where it points (Light Pen Crosshair).
@@ -454,17 +480,20 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | | GRAM (Intellivision) | 64 Cards, 128 Cards, 256 Cards (more graphics RAM, as jzIntv allows; the TutorVision always has 256; applies on restart) |
 | | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac C52 (France), Videopac+, Jopac (France), Odyssey³ (Prototype) (Auto: the Videopac+ for the games made for it, the Jopac for Brandt's and the Odyssey³ for its prototypes; applies on restart) |
 | | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+, C52 and Jopac are always PAL, the Odyssey³ NTSC; applies on restart) |
+| | Console (Arcadia 2001) | Auto, Arcadia 2001, Palladium (Auto: the Palladium for its own dictionary cartridge; applies on restart) |
 | | Region (Arcadia 2001) | Auto, NTSC, PAL (Auto: a European machine for a game whose name says it's European only; applies on restart) |
 | | Region (Channel F) | Auto, NTSC, PAL (Auto: a European console for the German and Swedish cartridges and a game whose name says it's European only; applies on restart) |
 | | Console (Studio II) | Studio II, MPT-02 (Colour) (the Victory MPT-02 and its clones, in colour at 50 frames a second; Visicom games always run on the Visicom; applies on restart) |
 | | Region (Super Cassette Vision) | Auto, NTSC, PAL (Auto: the European console for a game whose name says Europe or France and not Japan; applies on restart) |
 | | Expansion Port (Astrocade) | Auto, None, Blue RAM 4K, Blue RAM 16K, Blue RAM 32K, VIPER System 1 (16K), Lil' WHITE RAM (32K), R&L 64K RAM (44K) (Auto: the 32K Blue RAM for the Blue RAM's BASICs, the VIPER for its BASIC, the R&L board for the two games that need RAM at FFFF, else none; applies on restart) |
 | | RAM Protect (Astrocade) | Off, On (the board's write protect switch; shown with a board) |
-| Video | 3D Imager View (Vectrex) | Left Eye, Right Eye, Red-Cyan Anaglyph, Side by Side (one eye's picture in the disc's colours; both in depth through red-cyan glasses, without the colours; both in colour side by side, for a stereo viewer) |
+| Video | Background Brightness (VC 4000) | Full, Half (the screen and the bars as bright as the objects, or at half brightness as on the Interton itself) |
+| | 3D Imager View (Vectrex) | Left Eye, Right Eye, Red-Cyan Anaglyph, Side by Side (one eye's picture in the disc's colours; both in depth through red-cyan glasses, without the colours; both in colour side by side, for a stereo viewer) |
 | | Overlay (Vectrex) | On, Off |
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
 | | Swap Joysticks (Odyssey²) | Off, On |
+| | Controller Port 1 (Vectrex) | Controller, Light Pen (the pen here answers through FIRQ; no game of GCE's was made for it; applies on restart) |
 | | Controller Port 2 (Vectrex) | Auto, Controller, Light Pen, 3D Imager (Auto: the light pen or the 3D Imager for the games made for them, else a controller; applies on restart) |
 | Input: Light Guns and Mice | Light Pen (Vectrex) | Pointer, Light Gun |
 | | Light Pen Crosshair (Vectrex) | On, Off |
@@ -639,7 +668,7 @@ says which files the table knows.
   so a program built for it (jzIntv's `syn_test`) reads the typing keyboard instead.
 - Philips' Service Test cartridges: their LED digits are drawn over the picture's top right corner.
 - Odyssey²: the PAL console's character height and sound aren't checked against one; the Chess
-  Module is known only from MAME's description of it. The Voice's speech isn't checked against a real
+  Module is known only from MAME's description of it, and the service test cartridges' LED digits too. The Voice's speech isn't checked against a real
   module, only against MAME's.
 - Videopac+: the EF9340 draws each line as the 8245 does, at its HBLANK, and takes each transfer at
   once (busy never reads set). One of the 16K board's games stops at times, as MAME notes it does there
@@ -658,13 +687,18 @@ says which files the table knows.
 - Arcadia 2001: the UVI's own font hasn't been dumped, so its 56 characters are drawn after the
   specification's figures; the length of vertical reset (19 lines) comes from notes measured on a
   console, and the objects' offsets, the pots' 10-line delay and the noise's shift register from
-  MAME; the PAL machines' timing is the NTSC one's with 50 more lines, unchecked. The Palladium and
-  the other clones' extra keys aren't there.
+  MAME; the PAL machines' timing is the NTSC one's with 50 more lines, unchecked. The Palladium is
+  known only from MAME's keypads and WinArcadia's guide's memory map (no document of Neckermann's has
+  been found); the MPT-03 group's differences from the Emerson, which WinArcadia's guide says keep some
+  games from running on the other groups, aren't described anywhere found, so they aren't there. The
+  console's reset button is the frontend's reset (the 2650 alone, as the guide says a soft reset leaves
+  the UVI and RAM as they were).
 - VC 4000: the length of vertical reset (43 lines) and the objects' and score's places come from the
   data sheet and MAME where the 2621 sync generator's timing isn't documented here. Bit 5 of 1E80
   isn't wired to the picture: on a clone it's documented to invert the screen's and bars' colours, but
-  on the VC 4000 itself it's said to change their brightness, by an amount not found; nor are the
-  screen and bars dimmer than the objects, as the VC 4000 is said to show them.
+  on the VC 4000 itself it's said to change their brightness, by an amount not found. Background
+  Brightness's Half dims the screen and the bars by half, a guess at the amount. The Elektor TV Games
+  Computer, the VC 4000's kin with a monitor and a cassette, isn't there (see the comparison's notes).
 - Channel F: a write to the video RAM takes effect at once (a real console needs a short wait after
   each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' and the 3853's
   timers and interrupts aren't there (no known game uses them). The tones' decay is MAME's
@@ -701,8 +735,10 @@ says which files the table knows.
 - Vectrex: GCE documented neither the 3D Imager's motor nor which line drives it. IO6 drives it here,
   as in MAME (a maker of replica imagers wires IO5, which the games drive the same way), and how fast
   it spins up is a guess that lets the games bring it into step within three seconds. The light pen's
-  reach (3 pixels) and how long it keeps seeing the beam after it passes (10 µs) are guesses too. A
-  light pen in the first controller port (wired to FIRQ in MAME) isn't there. Whether a RAM cartridge
+  reach (3 pixels) and how long it keeps seeing the beam after it passes (10 µs) are guesses too. No
+  game is known that wants the pen in the first port, so it was checked only with a test program. A
+  controller's fourth button in the first port doesn't drive FIRQ, though the schematic wires it there,
+  as no game here unmasks FIRQ but a prototype test cartridge. Whether a RAM cartridge
   kept its RAM with a battery isn't known, so it doesn't. No overlays come with the core: the picture
   is white on black until one is given. The screen has no frame of its own, so a frame here is
   a fixed 30,000 cycles, the time the executive ROM paces its refresh to. One prototype's dump calls into
@@ -766,12 +802,13 @@ Data Manual, and its 2637 UVI preliminary specification (with the notes measured
 on the copy passed around). Read for how the hardware behaves where those are silent, without code
 taken, **MAME 0.289's Arcadia driver** (GPL-2.0-or-later: Peter Trauner, with notes by Manfred
 Schneider, Paul Robson and plgDavid; the memory map and keypads, the colours, the objects' offsets,
-the pots, the noise) and its **2650** (BSD-3-Clause), and its software list (CC0).
+the pots, the noise, the Palladium's keypads) and its **2650** (BSD-3-Clause), and its software list
+(CC0); and James Jacobs' coding guide for WinArcadia (Amigan Software; the Palladium's memory map).
 
 For the VC 4000: Signetics' 2636 PVI data sheet (Valvo's preliminary specification), and, read for
 behaviour without code taken, **MAME 0.289's VC 4000 driver** (GPL-2.0-or-later: Peter Trauner and Robbbert,
-with thanks to Manfred Schneider) and its **s2636** (BSD-3-Clause, Vas Crabb), and its software list
-(CC0).
+with thanks to Manfred Schneider) and its **s2636** (BSD-3-Clause, Vas Crabb), and its software lists
+(CC0: the VC 4000's and its clones'); and WinArcadia's coding guide (the half-bright background).
 
 For the PV-1000 (Casio published nothing): the hardware notes on the Obscure nesdev wiki's Casio PV-1000
 pages (measured timings, the gate array's registers, the picture's fetches, the sound's mixing and

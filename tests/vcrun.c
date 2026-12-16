@@ -46,7 +46,8 @@ static void writePicture(const struct Vc* o, const char* path) {
 	fprintf(f, "P6\n%d %d\n255\n", VC_WIDTH, height);
 	for (int i = 0; i < VC_WIDTH * height; i++) {
 		uint8_t const c = o->picture[i];
-		uint8_t const rgb[3] = { (c & 2) ? 0 : 255, (c & 4) ? 0 : 255, (c & 1) ? 0 : 255 };
+		uint8_t const on = (c & 8) ? 128 : 255;
+		uint8_t const rgb[3] = { (c & 2) ? 0 : on, (c & 4) ? 0 : on, (c & 1) ? 0 : on };
 		fwrite(rgb, 1, 3, f);
 	}
 	fclose(f);

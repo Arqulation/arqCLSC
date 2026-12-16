@@ -39,8 +39,8 @@ enum { VC_START = 0x40, VC_SELECT = 0x80 };
 // and down, and its middle
 enum { VC_STICK_MIN = 20, VC_STICK_MAX = 225, VC_STICK_CENTRE = 122 };
 // The picture's 3-bit colours, coded as the Arcadia's are: 7 black, 0 white; bit 0 clear is blue, bit 1
-// red, bit 2 green
-enum { VC_COLORS = 8 };
+// red, bit 2 green; bit 3 set the same at half brightness
+enum { VC_COLORS = 16 };
 // Most samples in a frame: a line each
 enum { VC_SOUND_MAX = VC_LINES + 4 };
 // The cartridges: 2K or 4K of ROM at 0000; 4K at 0000 with 1K of RAM at 1000 (mirrored to 15FF and at
@@ -86,8 +86,11 @@ struct Vc {
 	uint16_t keys[2];
 	uint8_t panel;
 	uint8_t stick[2][2];
-	// The picture (VC_WIDTH by VC_HEIGHT, colours 0-7) and the frame's sound (stereo pairs, a sample a
-	// line)
+	// The screen and the background's bars at half brightness (colours 8-15), as WinArcadia's guide has
+	// the Interton itself show them, rather than as bright as the objects
+	bool halfBright;
+	// The picture (VC_WIDTH by VC_HEIGHT, colours 0-7, or 8-15 the same at half brightness) and the
+	// frame's sound (stereo pairs, a sample a line)
 	uint8_t picture[VC_WIDTH * VC_HEIGHT];
 	int16_t samples[VC_SOUND_MAX * 2];
 	int soundFrames;

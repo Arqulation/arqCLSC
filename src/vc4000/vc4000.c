@@ -42,18 +42,22 @@ static const uint8_t digitRows[10][5] = {
 // between digits, 20 between the fields (figure 8)
 static const uint8_t digitLeft[2][4] = { { 0, 16, 48, 64 }, { 0, 16, 32, 48 } };
 
-// The cartridges known to be the VC 4000's, by CRC-32 (MAME 0.289's software list); of those, the ones
+// The cartridges known to be the VC 4000's, by CRC-32 (MAME 0.289's software lists: the VC 4000's and its
+// clones', the CX 3000's, the Database's, the H-21's, the MPU-1000's and the Rowtron's); of those, the ones
 // with 1K of RAM, and the chess cartridges (MAME's "ram1k" and "chess2" types, which the files don't
 // show). The rest are ROM alone, mapped to their size.
 static const uint32_t knownRoms[] = {
-	0x05AF8228, 0x08209D98, 0x08CD8135, 0x0AB80F3E, 0x11DD7F0D, 0x1B948AEB, 0x27CCE96F, 0x306E37BB,
-	0x31978AD4, 0x468E4779, 0x4D3F9CFB, 0x50FD6A18, 0x52B8C6E7, 0x55011F0A, 0x5C7F11E0, 0x619C07C9,
-	0x66C5975E, 0x682B876A, 0x7B868473, 0x8AB96827, 0x922C9F0D, 0x9497204A, 0xA46C2F9E, 0xA47FE1BF,
-	0xA640A330, 0xAAEA290F, 0xADD99C6E, 0xB1C31F9A, 0xB3ED1129, 0xBDD652B7, 0xD399CE07, 0xD68DA80A,
-	0xE38E0C03, 0xE9C53288, 0xEA8F717F, 0xEC2A91B3, 0xF3D37699,
+	0x05AF8228, 0x08209D98, 0x08CD8135, 0x0AB80F3E, 0x105EB530, 0x11DD7F0D, 0x1B948AEB, 0x27CCE96F,
+	0x2C770DC3, 0x306E37BB, 0x31978AD4, 0x3DA31BC5, 0x468E4779, 0x4D3F9CFB, 0x50FD6A18, 0x52B8C6E7,
+	0x55011F0A, 0x5C7F11E0, 0x5E8EE224, 0x619C07C9, 0x66C5975E, 0x682B876A, 0x683E02E1, 0x704A1593,
+	0x7B868473, 0x8AB96827, 0x8F3F2E9C, 0x922C9F0D, 0x9497204A, 0x9C8E7DE6, 0xA0F5320A, 0xA46C2F9E,
+	0xA47FE1BF, 0xA640A330, 0xAAEA290F, 0xADD99C6E, 0xB1C31F9A, 0xB3ED1129, 0xBD90FCA7, 0xBDD652B7,
+	0xCB28B9FE, 0xD399CE07, 0xD68DA80A, 0xDF923137, 0xE38E0C03, 0xE9C53288, 0xEA8F717F, 0xEC2A91B3,
+	0xF3D37699, 0xF66C8E3A,
 };
 static const uint32_t ramRoms[] = {
 	0x08CD8135, 0x11DD7F0D, 0x27CCE96F, 0x306E37BB, 0x55011F0A, 0x7B868473, 0xBDD652B7, 0xD399CE07,
+	0x8F3F2E9C, 0xBD90FCA7,
 };
 static const uint32_t chessRoms[] = { 0x1B948AEB, 0xE9C53288 };
 
@@ -339,8 +343,9 @@ static void drawLine(struct Vc* o, int32_t line) {
 	// the other way); the score has the bars' colour.
 	bool const enabled = p[PVI_BACKGROUND] & 8;
 	unsigned const barColour = enabled ? p[PVI_BACKGROUND] >> 4 & 7 : 0;
-	uint8_t const screen = (uint8_t) (7 ^ code(enabled ? p[PVI_BACKGROUND] & 7u : 0));
-	uint8_t const bars = (uint8_t) (7 ^ code(barColour)), score = code(barColour);
+	uint8_t const dim = o->halfBright ? 8 : 0;
+	uint8_t const screen = (uint8_t) ((7 ^ code(enabled ? p[PVI_BACKGROUND] & 7u : 0)) | dim);
+	uint8_t const bars = (uint8_t) ((7 ^ code(barColour)) | dim), score = code(barColour);
 	uint8_t colour[4];
 	for (int i = 0; i < 4; i++)
 		colour[i] = code(p[PVI_COLOURS12 + i / 2] >> ((i & 1) ? 0 : 3) & 7);
@@ -474,3 +479,11 @@ bool vcLoadState(struct Vc* o, const uint8_t* in, size_t size) {
 	m->soundLevel &= 1;
 	return true;
 }
+
+// Notes on the sources:
+// - The clones' own cartridges (MAME 0.289's lists for the CX 3000, the Database, the H-21, the MPU-1000
+//   and the Rowtron) are known by their CRCs and mapped as those lists' types have them; the H-21's slot
+//   differs from the VC 4000's only in its shape, as MAME has it.
+// - Half brightness (halfBright) is WinArcadia's coding guide's: the screen and the bars at half
+//   brightness on the Interton and others, at full on the Fountain and some more, the objects and the
+//   score always at full. How much dimmer isn't given; half here. Off unless chosen, as before.

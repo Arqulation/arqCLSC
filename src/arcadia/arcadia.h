@@ -34,14 +34,21 @@ enum { ARC_VRST_LINES = 19 };
 // clocks wide) to 24 right of it
 enum { ARC_WIDTH = 176, ARC_HEIGHT_NTSC = ARC_LINES_NTSC - ARC_VRST_LINES };
 enum { ARC_HEIGHT_PAL = ARC_LINES_PAL - ARC_VRST_LINES, ARC_HEIGHT_MAX = ARC_HEIGHT_PAL };
-// The controller's keypad, as the bits it's read in (three columns of four keys, then the console's
-// three buttons); a key held is 1. Both side buttons are wired to key 2.
+// The controller's keypad, as the bits it's read in (three columns of four keys, then the Palladium's
+// fourth column); a key held is 1. Both side buttons are wired to key 2. The Palladium's keypads have
+// 16 unlabelled keys, numbered 1 to 16, wired as the Arcadia's 12 (its 10, 11 and 12 the Arcadia's Clear,
+// 0 and Enter) and four more, read at 1903 and 1907.
 enum {
 	ARC_KEY_1 = 0x08, ARC_KEY_4 = 0x04, ARC_KEY_7 = 0x02, ARC_KEY_CLEAR = 0x01,
 	ARC_KEY_2 = 0x80, ARC_KEY_5 = 0x40, ARC_KEY_8 = 0x20, ARC_KEY_0 = 0x10,
 	ARC_KEY_3 = 0x800, ARC_KEY_6 = 0x400, ARC_KEY_9 = 0x200, ARC_KEY_ENTER = 0x100,
+	ARC_KEY_13 = 0x1000, ARC_KEY_14 = 0x2000, ARC_KEY_15 = 0x4000, ARC_KEY_16 = 0x8000,
 };
+// The console's three buttons (on the Palladium Start, Selector A and Selector B)
 enum { ARC_START = 1, ARC_OPTION = 2, ARC_SELECT = 4 };
+// The machine: the Emerson Arcadia 2001 and the clones made as it is, or the Palladium Video-Computer-
+// Game's group, with its 16-key keypads and cartridge space wherever the UVI isn't (up to 31K)
+enum { ARC_EMERSON, ARC_PALLADIUM };
 // The picture's 3-bit colours (as the UVI's registers give them): 7 black, 0 white; bit 0 clear is
 // blue, bit 1 red, bit 2 green
 enum { ARC_COLORS = 8 };
@@ -80,13 +87,15 @@ struct ArcMachine {
 
 struct Arc {
 	struct ArcMachine m;
-	// The cartridge (its ROM, at most 16K), and whether it's mapped as the golf game is (its last 2K at
-	// 4000)
+	// The cartridge (its ROM, at most 16K on the Emerson, 31K on the Palladium), and whether it's mapped
+	// as the golf game is (its last 2K at 4000)
 	uint8_t* rom;
 	uint32_t romSize;
 	bool golf;
-	// PAL timing (312 lines at 50 Hz) rather than NTSC (262 at 60)
+	// PAL timing (312 lines at 50 Hz) rather than NTSC (262 at 60), and the machine (ARC_EMERSON or
+	// ARC_PALLADIUM), set before arcLoad
 	bool pal;
+	uint8_t model;
 	// The controllers' keys (ARC_KEY_*), the console's buttons, and the sticks: each pot's value as the
 	// UVI reads it (0-254), the first controller's vertical then horizontal, then the second's
 	uint16_t keys[2];
@@ -106,9 +115,12 @@ int arcLines(const struct Arc*);
 int arcHeight(const struct Arc*);
 double arcFps(const struct Arc*);
 double arcSoundHz(const struct Arc*);
-// Whether a game (by its ROM) is one of the Arcadia's
+// Whether a game (by its ROM) is one of the Arcadia's, and the machine it was made for (ARC_PALLADIUM for
+// the Palladium's own, which won't fit the Emerson's 8K)
 bool arcKnows(const uint8_t* rom, size_t size);
-// False for a ROM that's empty or larger than 16K; the ROM is copied
+unsigned arcModelFor(const uint8_t* rom, size_t size);
+// False for a ROM that's empty or larger than the machine takes (16K, or the Palladium's 31K); the ROM
+// is copied
 bool arcLoad(struct Arc*, const uint8_t* rom, size_t size);
 void arcUnload(struct Arc*);
 void arcPower(struct Arc*);

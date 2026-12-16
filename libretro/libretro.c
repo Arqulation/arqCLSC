@@ -59,7 +59,9 @@
 // And the Entex Adventure Vision, its joystick on the D-pad or the left stick and its four buttons B, A,
 // Y and X. And the Emerson Arcadia 2001 (and its clones): each controller's stick on the D-pad or the left
 // stick, its side buttons (key 2) B and A, its keypad L (Clear), R (Enter), L3 (0), R3 (5) and the right
-// stick (1 to 9 as they're laid out); the console's Start, Select and Option are Start, Select and Y.
+// stick (1 to 9 as they're laid out); the console's Start, Select and Option are Start, Select and Y. The
+// Palladium the same, but B is key 2, A key 16, L2, X and R2 keys 13, 14 and 15, and Y and Select its
+// Selector A and B.
 // And the Interton VC 4000 (and its clones) the same way, with L Enter and R Clear (as its keypads have
 // them, the other way round from the Arcadia's) and no Option.
 //
@@ -158,6 +160,12 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Europe and not USA, else the Arcadia 2001. NTSC: 60 frames a second. PAL: 50 a second, games a "
 		"little slower. Applies on Restart.",
 		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
+	{ "arq_clsc_arc_console", "Console", NULL,
+		"Auto: the Palladium for its own dictionary cartridge, else the Arcadia 2001. Arcadia 2001: Emerson's "
+		"console and the clones made as it is. Palladium: Neckermann's Palladium Video-Computer-Game and its "
+		"group (Polybrain, Trakton, Mr. Altus), with 16 keys on each keypad and no side buttons, and room for "
+		"bigger cartridges. Applies on Restart.",
+		NULL, "system", { { "Auto", NULL }, { "Arcadia 2001", NULL }, { "Palladium", NULL }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_chf_region", "Region", NULL,
 		"Auto: a European console (SABA, Luxor, ITT, Ingelen) for the German and Swedish cartridges and a "
 		"game whose name says Europe and not USA, else the Channel F. NTSC: 1.79 MHz, 60 frames a second. "
@@ -185,6 +193,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"The board's write protect switch: On makes its RAM read only, as for a program kept in it; the BASICs "
 		"that run from it need it Off.",
 		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_clsc_vc_brightness", "Background Brightness", NULL,
+		"Full: the screen and the background's bars as bright as the objects, as the Fountain and some other "
+		"clones show them. Half: at half brightness, as WinArcadia's guide has the Interton VC 4000 itself show "
+		"them (how much dimmer isn't documented). Only the picture changes, so states aren't affected.",
+		NULL, "video", { { "full", "Full" }, { "half", "Half" }, { NULL, NULL } }, "full" },
 	{ "arq_clsc_vx_3d_view", "3D Imager View", NULL,
 		"Left Eye or Right Eye: that eye's picture in the disc's colours, without depth. Red-Cyan Anaglyph: both "
 		"in depth through red-cyan glasses, without the colours. Side by Side: both in colour, for a stereo viewer.",
@@ -206,6 +219,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Off: controller 1 is the joystick most one-player games read. On: the other one, for games played "
 		"with it.",
 		NULL, "input", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_clsc_vx_port1", "Controller Port 1", NULL,
+		"What's plugged into the first controller's port: its controller, or a light pen, which FIRQ answers "
+		"(no game of GCE's was made for that: their pen goes in port 2). With the pen here, port 2 can't have "
+		"one too, and controller 1 is the second controller. Applies on Restart.",
+		NULL, "input", { { "controller", "Controller" }, { "pen", "Light Pen" }, { NULL, NULL } }, "controller" },
 	{ "arq_clsc_vx_port2", "Controller Port 2", NULL,
 		"What's plugged into the second controller's port. Auto: the light pen or the 3D imager for the games "
 		"made for them, else a controller. Applies on Restart.",
@@ -242,8 +260,8 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 
 static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The console's model and region." },
-	{ "video", "Video", "The Vectrex's 3D imager pictures and overlays." },
-	{ "input", "Input", "Which controller plays first, the keypad, and the Vectrex's second controller port." },
+	{ "video", "Video", "The VC 4000's background, and the Vectrex's 3D imager pictures and overlays." },
+	{ "input", "Input", "Which controller plays first, the keypad, and the Vectrex's controller ports." },
 	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's and the Astrocade's light pens." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
 	{ NULL, NULL, NULL },
@@ -264,6 +282,7 @@ static bool showOptions(void) {
 			(!strncmp(d->key, "arq_clsc_s2_", 12) && (machine != MACHINE_S2 || s2.model == S2_VISICOM)) ||
 			(!strncmp(d->key, "arq_clsc_scv_", 13) && machine != MACHINE_SCV) ||
 			(!strncmp(d->key, "arq_clsc_vx_", 12) && machine != MACHINE_VX) ||
+			(!strncmp(d->key, "arq_clsc_vc_", 12) && machine != MACHINE_VC) ||
 			(!strncmp(d->key, "arq_clsc_astro_", 15) && machine != MACHINE_ASTRO))) {
 			show = false;
 		}
@@ -278,7 +297,8 @@ static bool showOptions(void) {
 		}
 		// The imager's view only with the imager, the pen's only with the pen
 		if (loaded && machine == MACHINE_VX && ((!strcmp(d->key, "arq_clsc_vx_3d_view") && vx.port2 != VX_IMAGER) ||
-			((!strcmp(d->key, "arq_clsc_vx_pen") || !strcmp(d->key, "arq_clsc_vx_crosshair")) && vx.port2 != VX_LIGHT_PEN))) {
+			((!strcmp(d->key, "arq_clsc_vx_pen") || !strcmp(d->key, "arq_clsc_vx_crosshair")) && vx.port2 != VX_LIGHT_PEN &&
+				vx.port1 != VX_LIGHT_PEN))) {
 			show = false;
 		}
 		struct retro_core_option_display display = { d->key, show };
@@ -492,6 +512,12 @@ static unsigned penDescriptors(struct retro_input_descriptor* descriptors, unsig
 	return count;
 }
 
+// How many of the Vectrex's controllers are plugged in (the first outlet's, unless the light pen is
+// there, and the second's, unless the light pen or the imager is)
+static unsigned vxControllers(void) {
+	return (vx.port1 == VX_CONTROLLER ? 1u : 0u) + (vx.port2 == VX_CONTROLLER ? 1u : 0u);
+}
+
 static void giveDescriptors(void) {
 	static const struct {
 		unsigned id;
@@ -542,9 +568,24 @@ static void giveDescriptors(void) {
 			{ RETRO_DEVICE_ID_JOYPAD_R, "Enter" }, { RETRO_DEVICE_ID_JOYPAD_L3, "0" },
 			{ RETRO_DEVICE_ID_JOYPAD_R3, "5" },
 		};
+		bool const palladium = machine == MACHINE_ARC && arc.model == ARC_PALLADIUM;
 		for (unsigned port = 0; port < 2; port++) {
 			for (size_t i = 0; i < sizeof(arcButtons) / sizeof(*arcButtons); i++) {
 				const char* name = arcButtons[i].name;
+				if (palladium) {
+					// Its keys numbered 1 to 16: 10, 11 and 12 where the Arcadia's Clear, 0 and Enter are;
+					// its console's Selector A and B
+					switch (arcButtons[i].id) {
+					case RETRO_DEVICE_ID_JOYPAD_B: name = "2"; break;
+					case RETRO_DEVICE_ID_JOYPAD_A: name = "16"; break;
+					case RETRO_DEVICE_ID_JOYPAD_L: name = "10"; break;
+					case RETRO_DEVICE_ID_JOYPAD_R: name = "12"; break;
+					case RETRO_DEVICE_ID_JOYPAD_L3: name = "11"; break;
+					case RETRO_DEVICE_ID_JOYPAD_Y: name = "Selector A"; break;
+					case RETRO_DEVICE_ID_JOYPAD_SELECT: name = "Selector B"; break;
+					default: break;
+					}
+				}
 				if (machine == MACHINE_VC) {
 					// The VC 4000 has no Option, and Enter and Clear the other way round
 					if (arcButtons[i].id == RETRO_DEVICE_ID_JOYPAD_Y) continue;
@@ -552,6 +593,11 @@ static void giveDescriptors(void) {
 					if (arcButtons[i].id == RETRO_DEVICE_ID_JOYPAD_R) name = "Clear";
 				}
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, arcButtons[i].id, name };
+			}
+			if (palladium) {
+				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "13" };
+				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "14" };
+				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "15" };
 			}
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 				RETRO_DEVICE_ID_ANALOG_X, "Joystick" };
@@ -671,8 +717,9 @@ static void giveDescriptors(void) {
 			{ RETRO_DEVICE_ID_JOYPAD_L, "Button 1" }, { RETRO_DEVICE_ID_JOYPAD_R, "Button 2" },
 			{ RETRO_DEVICE_ID_JOYPAD_L2, "Button 3" }, { RETRO_DEVICE_ID_JOYPAD_R2, "Button 4" },
 		};
-		// The second controller only when it's plugged in; the light pen on the pointer or the light gun
-		for (unsigned port = 0; port < (vx.port2 == VX_CONTROLLER ? 2u : 1u); port++) {
+		// The second controller only when it's plugged in (the only one, as controller 1, with the light pen
+		// in the first outlet); the light pen on the pointer or the light gun
+		for (unsigned port = 0; port < vxControllers(); port++) {
 			for (size_t i = 0; i < sizeof(vxButtons) / sizeof(*vxButtons); i++) {
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, vxButtons[i].id, vxButtons[i].name };
 			}
@@ -681,7 +728,7 @@ static void giveDescriptors(void) {
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Stick Y" };
 		}
-		if (vx.port2 == VX_LIGHT_PEN) {
+		if (vx.port2 == VX_LIGHT_PEN || vx.port1 == VX_LIGHT_PEN) {
 			count = penDescriptors(descriptors, count, "Light Pen Against the Screen");
 		}
 		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
@@ -835,6 +882,7 @@ static void readOptions(void) {
 		}
 	}
 	intv.muted = muted;
+	vc.halfBright = optionIs(environ_cb, "arq_clsc_vc_brightness", "half");
 	vxOverlayOn = !optionIs(environ_cb, "arq_clsc_vx_overlay", "disabled");
 	vxPenGun = optionIs(environ_cb, "arq_clsc_vx_pen", "lightgun");
 	vxCrosshair = !optionIs(environ_cb, "arq_clsc_vx_crosshair", "disabled");
@@ -1499,11 +1547,31 @@ static void runArc(void) {
 			{ RETRO_DEVICE_ID_JOYPAD_L, ARC_KEY_CLEAR }, { RETRO_DEVICE_ID_JOYPAD_R, ARC_KEY_ENTER },
 			{ RETRO_DEVICE_ID_JOYPAD_L3, ARC_KEY_0 }, { RETRO_DEVICE_ID_JOYPAD_R3, ARC_KEY_5 },
 		};
+		// The Palladium's keypads have no side buttons and four more keys: 13 to 15 in a row above 1, 16
+		// and 3, and 16 between 1 and 3
+		static const struct {
+			unsigned id;
+			uint16_t key;
+		} palladiumKeys[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_B, ARC_KEY_2 }, { RETRO_DEVICE_ID_JOYPAD_A, ARC_KEY_16 },
+			{ RETRO_DEVICE_ID_JOYPAD_L, ARC_KEY_CLEAR }, { RETRO_DEVICE_ID_JOYPAD_R, ARC_KEY_ENTER },
+			{ RETRO_DEVICE_ID_JOYPAD_L3, ARC_KEY_0 }, { RETRO_DEVICE_ID_JOYPAD_R3, ARC_KEY_5 },
+			{ RETRO_DEVICE_ID_JOYPAD_L2, ARC_KEY_13 }, { RETRO_DEVICE_ID_JOYPAD_X, ARC_KEY_14 },
+			{ RETRO_DEVICE_ID_JOYPAD_R2, ARC_KEY_15 },
+		};
 		uint16_t held = arcStickKey(input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X),
 			input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y));
-		for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
-			if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, keys[i].id)) {
-				held |= keys[i].key;
+		if (arc.model == ARC_PALLADIUM) {
+			for (size_t i = 0; i < sizeof(palladiumKeys) / sizeof(*palladiumKeys); i++) {
+				if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, palladiumKeys[i].id)) {
+					held |= palladiumKeys[i].key;
+				}
+			}
+		} else {
+			for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
+				if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, keys[i].id)) {
+					held |= keys[i].key;
+				}
 			}
 		}
 		arc.keys[port] = held;
@@ -1613,10 +1681,18 @@ static void runVc(void) {
 		video_cb(NULL, VC_WIDTH, VC_HEIGHT, VC_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	// Coded as the Arcadia's: bit 0 clear is blue, bit 1 red, bit 2 green
-	static uint16_t const palette[VC_COLORS] = { 0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000 };
-	for (unsigned i = 0; i < VC_WIDTH * VC_HEIGHT; i++) {
-		video[i] = palette[vc.picture[i] & 7];
+	// Coded as the Arcadia's: bit 0 clear is blue, bit 1 red, bit 2 green; bit 3 at half brightness
+	static uint16_t const palette[VC_COLORS] = { 0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000,
+		0x7BEF, 0x7BE0, 0x03EF, 0x03E0, 0x780F, 0x7800, 0x000F, 0x0000 };
+	// Two loops, so the usual one looks up a table of 8 (which the compiler can keep in registers)
+	if (vc.halfBright) {
+		for (unsigned i = 0; i < VC_WIDTH * VC_HEIGHT; i++) {
+			video[i] = palette[vc.picture[i] & 15];
+		}
+	} else {
+		for (unsigned i = 0; i < VC_WIDTH * VC_HEIGHT; i++) {
+			video[i] = palette[vc.picture[i] & 7];
+		}
 	}
 	video_cb(video, VC_WIDTH, VC_HEIGHT, VC_WIDTH * sizeof(uint16_t));
 }
@@ -1903,30 +1979,36 @@ static void vxVideo(void) {
 }
 
 static void vxDrawCrosshair(void) {
-	if (vx.port2 == VX_LIGHT_PEN && vxCrosshair) {
+	if ((vx.port2 == VX_LIGHT_PEN || vx.port1 == VX_LIGHT_PEN) && vxCrosshair) {
 		drawCrosshair(VX_WIDTH, VX_HEIGHT, vxAimX, vxAimY, vx.penDown);
 	}
 }
 
 // The Vectrex: each controller's stick is the left analog stick, or the pad pushing it all the way, and
 // its four buttons A, B, X and Y, or the shoulder buttons in their row's order (L, R, L2, R2). With the
-// light pen or the 3D imager in the second port there's no second controller.
+// light pen or the 3D imager in the second port there's no second controller; with the light pen in the
+// first, controller 1 is the second controller.
 static void runVx(void) {
 	static const unsigned buttons[2][4] = {
 		{ RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y },
 		{ RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_L2, RETRO_DEVICE_ID_JOYPAD_R2 },
 	};
-	if (vx.port2 == VX_LIGHT_PEN) {
+	if (vx.port2 == VX_LIGHT_PEN || vx.port1 == VX_LIGHT_PEN) {
 		readPen();
 	}
-	for (unsigned port = 0; port < (vx.port2 == VX_CONTROLLER ? 2u : 1u); port++) {
+	unsigned const first = vx.port1 == VX_LIGHT_PEN ? 1u : 0u;
+	for (unsigned c = 0; c < 2; c++) {
+		vx.buttons[c] = 0;
+		vx.stick[c][0] = vx.stick[c][1] = 0;
+	}
+	for (unsigned port = 0; port < vxControllers(); port++) {
 		uint8_t held = 0;
 		for (unsigned i = 0; i < 4; i++) {
 			bool const down = input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[0][i]) ||
 				input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[1][i]);
 			held |= down ? (uint8_t) (1u << i) : 0u;
 		}
-		vx.buttons[port] = held;
+		vx.buttons[first + port] = held;
 		int x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) / 256;
 		int y = -input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y) / 256;
 		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT)) {
@@ -1939,12 +2021,8 @@ static void runVx(void) {
 		} else if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN)) {
 			y = -128;
 		}
-		vx.stick[port][0] = (int8_t) (x < -128 ? -128 : x > 127 ? 127 : x);
-		vx.stick[port][1] = (int8_t) (y < -128 ? -128 : y > 127 ? 127 : y);
-	}
-	if (vx.port2 != VX_CONTROLLER) {
-		vx.buttons[1] = 0;
-		vx.stick[1][0] = vx.stick[1][1] = 0;
+		vx.stick[first + port][0] = (int8_t) (x < -128 ? -128 : x > 127 ? 127 : x);
+		vx.stick[first + port][1] = (int8_t) (y < -128 ? -128 : y > 127 ? 127 : y);
 	}
 	vxRunFrame(&vx);
 	if (vx.soundFrames) {
@@ -3074,11 +3152,14 @@ static bool arcPath(const char* path) {
 }
 
 static bool loadArc(const struct retro_game_info* game, const uint8_t* data, size_t size) {
-	// The region's read here, as the console's timing can't change while it runs
+	// The region and the console are read here, as they can't change while it runs
 	arc.pal = optionIs(environ_cb, "arq_clsc_arc_region", "PAL") ||
 		(!optionIs(environ_cb, "arq_clsc_arc_region", "NTSC") && europeanName(game->path));
+	arc.model = optionIs(environ_cb, "arq_clsc_arc_console", "Palladium") ? ARC_PALLADIUM
+		: optionIs(environ_cb, "arq_clsc_arc_console", "Arcadia 2001") ? ARC_EMERSON : (uint8_t) arcModelFor(data, size);
 	if (!arcLoad(&arc, data, size)) {
-		struct retro_message message = { "arqCLSC: this Arcadia 2001 game couldn't be loaded (16K at most)", 360 };
+		struct retro_message message = { arc.model == ARC_PALLADIUM ? "arqCLSC: this Palladium game couldn't be loaded (31K at most)"
+			: "arqCLSC: this Arcadia 2001 game couldn't be loaded (16K at most; the Palladium takes 31K)", 360 };
 		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 		return false;
 	}
@@ -3641,6 +3722,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			vxGrey[i] = (uint16_t) ((i >> 3) << 11 | (i >> 2) << 5 | i >> 3);
 		}
 		vxPlug(&vx, port2, disc);
+		vxPlugFirst(&vx, optionIs(environ_cb, "arq_clsc_vx_port1", "pen") ? VX_LIGHT_PEN : VX_CONTROLLER);
 		free(vxOverlay);
 		vxOverlay = vxOverlayFor(game->path);
 		vxAimX = vxAimY = -1;

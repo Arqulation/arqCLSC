@@ -73,7 +73,9 @@ struct VxMachine {
 	// The beam's changes still to come, in time order
 	struct VxEvent events[VX_EVENTS];
 	uint8_t eventHead, eventCount;
-	uint8_t pad[2];
+	// The 6809's FIRQ, held while the PSG's IO3 is low with the light pen in the first outlet
+	uint8_t firq;
+	uint8_t pad;
 	// The sound: the time the PSG has run to (cycles), the steps in the sample being made and their sum,
 	// and the DC level taken away (a slow follower, in 1/256)
 	int32_t psgCycle, soundSum, dcLevel;
@@ -115,11 +117,12 @@ struct Vx {
 	int soundFrames;
 	// The cycle the VIA's current run started at (not saved: set before each instruction)
 	int32_t viaBase;
-	// What's in the second outlet (VX_CONTROLLER and the rest) and, for the imager, its disc (VX_DISC_*);
+	// What's in the first outlet (VX_CONTROLLER or VX_LIGHT_PEN) and the second (VX_CONTROLLER and the
+	// rest) and, for the imager, its disc (VX_DISC_*);
 	// whether the cartridge has a 1-Wire EEPROM on PB6, or RAM: over its whole 32K (MAME's "SRAM" header)
-	// or a part of it, from ramFrom to before ramTo
-	uint8_t port2, disc;
-	bool eepromCart, ramCart;
+	// or a part of it, from ramFrom to before ramTo; whether a light pen is in either outlet (pens)
+	uint8_t port1, port2, disc;
+	bool eepromCart, ramCart, pens;
 	uint16_t ramFrom, ramTo;
 	// The light pen as the player holds it: against the screen or not, and where (the picture's pixels)
 	bool penDown;
@@ -153,6 +156,9 @@ bool vxLoad(struct Vx*, const uint8_t* bios, size_t biosSize, const uint8_t* rom
 // Plugs an accessory (VX_CONTROLLER and the rest) into the second outlet, with the imager's disc; before
 // vxPower, as the state's size depends on it. False if the imager's picture can't be allocated.
 bool vxPlug(struct Vx*, unsigned port2, unsigned disc);
+// Plugs the light pen (VX_LIGHT_PEN) or a controller into the first outlet, after vxPlug (there's one pen:
+// one in the second outlet gives its place to a controller)
+void vxPlugFirst(struct Vx*, unsigned port1);
 void vxUnload(struct Vx*);
 void vxPower(struct Vx*);
 void vxReset(struct Vx*);

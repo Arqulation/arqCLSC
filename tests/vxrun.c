@@ -9,7 +9,8 @@
 // buttons, hex), x or y (its stick, -128 to 127), pen (the light pen against the screen, 1, or not, 0),
 // penx or peny (where, in the picture's pixels), from that frame on. ACCESSORY says what's in the
 // second outlet: auto (what the game wants, the default), controller, pen or imager; with the imager
-// the CRC is of its two eyes' pictures, and the PPM has them side by side. FOLLOW=1 follows the beam up
+// the CRC is of its two eyes' pictures, and the PPM has them side by side. PORT1=pen puts the light pen
+// in the first outlet instead of the first controller. FOLLOW=1 follows the beam up
 // to each instruction whatever is plugged in (the picture must come out the same). EEPROM names a file
 // holding a cartridge EEPROM's 32 bytes, read first if it's there and written at the end. DUMP names a
 // file to get a line a frame: the frame's number, the 6809's PC, S and CC, the VIA's IFR, IER, ACR, PCR,
@@ -155,11 +156,13 @@ int main(int argc, char** argv) {
 	if (!vxPlug(&vx, port2, disc)) {
 		return 1;
 	}
+	unsigned const port1 = getenv("PORT1") && !strcmp(getenv("PORT1"), "pen") ? VX_LIGHT_PEN : VX_CONTROLLER;
+	vxPlugFirst(&vx, port1);
 	vx.followAlways = getenv("FOLLOW") && atoi(getenv("FOLLOW"));
 	static const char* const port2Names[] = { "controller", "light pen", "3D imager" };
-	fprintf(stderr, "cart: %zu bytes%s%s%s; second outlet: %s\n", gameSize,
+	fprintf(stderr, "cart: %zu bytes%s%s%s; outlets: %s, %s\n", gameSize,
 		game && vxKnows(game, gameSize) ? ", known" : "", vx.eepromCart ? ", EEPROM" : "",
-		vx.ramCart ? ", RAM" : "", port2Names[port2]);
+		vx.ramCart ? ", RAM" : "", port2Names[vx.port1], port2Names[vx.port2]);
 	const char* const eepromPath = getenv("EEPROM");
 	if (eepromPath) {
 		size_t size = 0;
@@ -238,6 +241,7 @@ int main(int argc, char** argv) {
 		if (!vxLoad(&again, bios, biosSize, game, gameSize) || !vxPlug(&again, port2, disc)) {
 			return 1;
 		}
+		vxPlugFirst(&again, port1);
 		again.followAlways = vx.followAlways;
 		vxPower(&again);
 		again.m.frame = 12345;
