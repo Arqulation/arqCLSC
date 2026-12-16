@@ -65,13 +65,19 @@ static const uint32_t palette[16] = {
 	0xbdacc8, 0x24b8ff, 0xffb41f, 0x546e00, 0xff4e57, 0xa496ff, 0x75cc80, 0xb51a58,
 };
 
+// The PAL console's, which its encoder gives differently: jzIntv's (20200712, src/gfx/palette.c), made
+// with Oscar Toledo G.'s help from a PAL console (no measured one is on hand)
+static const uint32_t palPalette[16] = {
+	0x000000, 0x0075ff, 0xff4c39, 0xd1b951, 0x09b900, 0x30df10, 0xffe501, 0xffffff,
+	0x8c8c8c, 0x28e5c0, 0xffa02e, 0x646700, 0xff29ff, 0x8c8fff, 0x7ced00, 0xc42bfc,
+};
+
 uint32_t intvColor(int index) {
 	return palette[index & 15];
 }
 
-// The PAL console's: the NTSC one's, as no measured or documented PAL palette has been found
 uint32_t intvPalColor(int index) {
-	return palette[index & 15];
+	return palPalette[index & 15];
 }
 
 // --- The hand controllers, as the PSG's ports read them: each key pulls lines low ---
@@ -2297,5 +2303,5 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 //    (cp1600/op_exec_ext.c, on whenever its JLP or mapper is) aren't taken: they live in jzIntv's CPU,
 //    which a cartridge can't change, and jzIntv's documents don't describe them.
 //    Nothing here was checked against an LTO Flash.
-// 5. The PAL console's colours are the NTSC one's: no measured or documented PAL palette has been
-//    found, and MAME has no PAL console.
+// 5. The PAL console's colours are jzIntv's (src/gfx/palette.c, made with Oscar Toledo G.'s help); MAME
+//    has no PAL console.

@@ -658,7 +658,7 @@ says which files the table knows.
   not against the cartridge; its native LUIGI files aren't read (the `.rom` or `.bin` and `.cfg` they're
   made from are), and jzIntv's extended CPU instructions for it aren't there (see `src/intv/intv.c`).
 - The TutorVision follows jzIntv's notes alone (MAME doesn't have it), and wasn't checked with its ROMs,
-  which weren't on hand. The PAL console's colours are the NTSC one's.
+  which weren't on hand. The PAL console's colours are jzIntv's, not measured from a console.
 - Of jzIntv's other features, its Emu-Link calls to the emulator, its random memory at power on, its
   cheats, its own palette files and its PC adapters for real hand controllers aren't there.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
