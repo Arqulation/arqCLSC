@@ -46,20 +46,22 @@ waits on a measurement or a dump:
 A versioned release with the core for x86-64 and 64-bit ARM Linux, the AppImages and the APK. Every
 console is in, so it waits only on Jake's word.
 
-## 4. Choices waiting on Jake
+## 4. Choices made
 
-- The Keyboard Component's tape drive: build it from the collectors' notes on the tape format,
-  with no published tape to check it against (only a save and load of our own), or leave it out.
-- Odyssey²: whether Auto should pick the Jopac for Brandt's Videopac+ games (they then show the
-  Jopac's RGB colours), whether the Jopac should show RGB colours at all, the C52 being chosen by
-  hand only, and where the Odyssey³'s `-` and `=` go on the computer's keyboard.
+Decided 2026-12-16, for what is most natural to a player and closest to the hardware:
+
+- Keyboard Component: build the tape drive from what its ROMs do (being built), with tapes in a
+  documented file format, not left out.
+- Odyssey²: Auto picks the Jopac for Brandt's Videopac+ games, as they were made for it; the Jopac
+  shows its RGB colours, as it puts them out; the C52 is chosen by hand only, as no game needs it;
+  the Odyssey³'s `-` and `=` are the computer's own `-` and `=`. All as main has them now.
+- Save states keep a tape's position, not what's recorded on it, as a real cassette would.
 
 ## 5. Hardware not there yet
 
-- Intellivision: LUIGI files (the LTO Flash's own format), being built; the TutorVision's ROMs (not
-  dumped publicly); the Keyboard Component's tape drive (see 4).
-- Home Computer Module: the 32K RAM upgrade; keeping recordings made on tapes added through disk
-  control.
+- Intellivision: the TutorVision's ROMs (not dumped publicly); the Keyboard Component's tape drive
+  (being built).
+- Vectrex: a higher resolution, drawn from the beam (being built).
 - Astrocade: saving to the 300-baud tape (it loads only).
 - Arcadia 2001: the MPT-03 group's differences, which no document describes.
 - The Elektor TV Games Computer, a kit computer on the VC 4000's chips: no software on hand to
@@ -69,7 +71,9 @@ console is in, so it waits only on Jake's word.
 
 Added since the last roadmap: the LTO Flash's mapper, the Intellivision II, Sears and TutorVision
 consoles, the PAL console's colours (jzIntv's), the Astrocade's bank-switched cartridges, expansion
-RAM boards and tape, the Palladium and the VC 4000's clones, and the Vectrex light pen in port 1.
+RAM boards and tape, the Palladium and the VC 4000's clones, and the Vectrex light pen in port 1,
+LUIGI files, the ECS and ECS Keyboard options, and the Home Computer Module's 32K and kept
+recordings.
 
 ## 6. Accuracy that needs a document or a measurement
 
