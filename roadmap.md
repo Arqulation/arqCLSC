@@ -11,8 +11,8 @@ Videopac+, the C52, the Jopac, the Odyssey³ and the Home Computer Module), the 
 Arcadia 2001 and VC 4000 families, the PV-1000, the Channel F, the Astrocade (with its light pen),
 the Studio II (with the MPT-02 family and the Visicom), the Vectrex (with the 3D Imager, the light
 pen, cartridge RAM and overlays), the Cassette Vision and the Super Cassette Vision. Each passes its
-runner's checks, coretest's state replay (under the sanitizers too), the same pictures and sound on
-x86 and ARM, optcheck and lrdesc.
+runner's checks, the consoles' own hardware test programs, coretest's state replay (under the
+sanitizers too), the same pictures and sound on x86 and ARM, optcheck and lrdesc.
 
 There's no versioned release yet, only the nightly.
 
@@ -56,14 +56,20 @@ console is in, so it waits only on Jake's word.
 
 ## 5. Hardware not there yet
 
-- Intellivision: the LTO Flash's own mapper; the PAL console's colours.
+- Intellivision: LUIGI files (the LTO Flash's own format), being built; the TutorVision's ROMs (not
+  dumped publicly); the Keyboard Component's tape drive (see 4).
 - Home Computer Module: the 32K RAM upgrade; keeping recordings made on tapes added through disk
   control.
-- Arcadia 2001: the Palladium's and the other clones' extra keys.
-- Astrocade: the commercial machine, the bank-switched 256K and 512K cartridges, the cassette
-  interface and the expansion port's RAM and I/O.
-- Vectrex: a light pen in the first controller port.
-- The app's netplay with RetroArch, not only with another arq_clsc.
+- Astrocade: saving to the 300-baud tape (it loads only).
+- Arcadia 2001: the MPT-03 group's differences, which no document describes.
+- The Elektor TV Games Computer, a kit computer on the VC 4000's chips: no software on hand to
+  check.
+- The app's netplay with RetroArch, not only with another arq_clsc: shared app code, so an
+  Arqulators task.
+
+Added since the last roadmap: the LTO Flash's mapper, the Intellivision II, Sears and TutorVision
+consoles, the PAL console's colours (jzIntv's), the Astrocade's bank-switched cartridges, expansion
+RAM boards and tape, the Palladium and the VC 4000's clones, and the Vectrex light pen in port 1.
 
 ## 6. Accuracy that needs a document or a measurement
 
