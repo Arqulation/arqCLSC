@@ -67,7 +67,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     with a message saying so: it plays only on that cartridge. A
     damaged file (a CRC that doesn't match, cut short, out of range) is refused too.
   - The add-ons the games use:
-    - The Entertainment Computer System, for the games that need it, with its ROM in the system
+    - The Entertainment Computer System, for the games that need it (or always, or never, by the
+      ECS option), with its ROM in the system
       folder (`ecs.bin`, the pieces in MAME's `intv_ecs.zip`, `intvecs.zip` or `intv.zip`, or
       No-Intro's `[BIOS] Entertainment Computer System EXEC-BASIC (USA, Europe).bin`): its RAM, its second PSG, its keyboard (or its music
       keyboard, for the game played on that) and its two more hand controllers. Its cassette: what
@@ -485,6 +486,7 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | System | Console (Intellivision) | Auto, Intellivision, Intellivision II, Sears Super Video Arcade, TutorVision, Keyboard Component (Auto: the Keyboard Component for a cartridge made for its 6502, the TutorVision for a game made for it, else the console `exec.bin` is for; applies on restart) |
 | | Region (Intellivision) | NTSC, PAL (the European console; the TutorVision and the Keyboard Component are always NTSC; applies on restart) |
 | | GRAM (Intellivision) | 64 Cards, 128 Cards, 256 Cards (more graphics RAM, as jzIntv allows; the TutorVision always has 256; applies on restart) |
+| | ECS (Intellivision) | Auto, On, Off (plugged in for the games whose `.cfg` or LUIGI file says they need it, always or never; applies on restart) |
 | | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac C52 (France), Videopac+, Jopac (France), Odyssey³ (Prototype) (Auto: the Videopac+ for the games made for it, the Jopac for Brandt's and the Odyssey³ for its prototypes; applies on restart) |
 | | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+, C52 and Jopac are always PAL, the Odyssey³ NTSC; applies on restart) |
 | | Console (Arcadia 2001) | Auto, Arcadia 2001, Palladium (Auto: the Palladium for its own dictionary cartridge; applies on restart) |

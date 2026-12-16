@@ -38,7 +38,8 @@
 // top ones), Y (lower left) and A (lower right); its keypad is Start (Enter), Select (Clear), L, R, L2
 // and R2 (1 to 4) and the right stick, which points at the keys 1 to 9 as they're laid out, with R3 for
 // 5 and L3 for 0 (X for 0 when the stick is off). The keyboard's number pad and its row of digits are the
-// first controller's keypad too. A game that needs the ECS has it, with its ROM from the system folder:
+// first controller's keypad too. A game that needs the ECS has it (or every game, by the ECS option), with
+// its ROM from the system folder:
 // pads 3 and 4 are its hand controllers, and the keyboard is its keyboard (the number pad staying the
 // first controller's keypad); or, for a game played on its music keyboard, that: the bottom row of
 // letters (Z to /) and the row above for its black keys from one C, the top row of letters (Q to ]) and
@@ -141,6 +142,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"64 Cards: the console's graphics RAM. 128 or 256 Cards: more of it, as jzIntv lets homebrew have "
 		"(the TutorVision always has 256). Applies on Restart.",
 		NULL, "system", { { "64", "64 Cards" }, { "128", "128 Cards" }, { "256", "256 Cards" }, { NULL, NULL } }, "64" },
+	{ "arq_clsc_intv_ecs", "ECS", NULL,
+		"Auto: the Entertainment Computer System plugged in for a game whose .cfg or LUIGI file says it "
+		"needs it (a .rom's claim isn't taken: homebrew often makes it wrongly). On: always, for one that "
+		"needs it but doesn't say so. Off: never. Applies on Restart.",
+		NULL, "system", { { "Auto", NULL }, { "enabled", NULL }, { "disabled", NULL }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_o2_console", "Console", NULL,
 		"Auto: the Videopac+ (G7400) for the games made for it (the Jopac for Brandt's, the Odyssey³ for its "
 		"prototypes), else the Odyssey² or Videopac. The others play every game on that console (the French "
@@ -3896,10 +3902,14 @@ bool retro_load_game(const struct retro_game_info* game) {
 			ok = !kcCart;
 		}
 	}
+	// The ECS as the option has it: Auto takes the game's word for it
+	if (optionIs(environ_cb, "arq_clsc_intv_ecs", "enabled") || optionIs(environ_cb, "arq_clsc_intv_ecs", "disabled")) {
+		layout.ecs = optionIs(environ_cb, "arq_clsc_intv_ecs", "enabled");
+	}
 	if (ok && layout.ecs && !kc) {
 		ecs = ecsRom();
 		if (!ecs) {
-			struct retro_message message = { "arqCLSC: this game needs the ECS's ROM in the system folder: ecs.bin, the pieces "
+			struct retro_message message = { "arqCLSC: the ECS needs its ROM in the system folder: ecs.bin, the pieces "
 				"in intv.zip, or No-Intro's [BIOS] Entertainment Computer System EXEC-BASIC", 480 };
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 		}
