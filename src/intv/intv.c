@@ -2174,6 +2174,7 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 	const uint8_t* ecs, const uint8_t* voice) {
 	memset(&v->m, 0, sizeof(v->m));
 	// The Keyboard Component's put around it afterwards (intvLoadKc)
+	intvKcTapeEject(v);
 	free(v->kc);
 	v->kc = NULL;
 	free(v->kcPicture);
@@ -2430,6 +2431,7 @@ void intvUnload(struct Intv* v) {
 	v->cartSlow = 0;
 	free(v->tape);
 	v->tape = NULL;
+	intvKcTapeEject(v);
 	free(v->kc);
 	v->kc = NULL;
 	free(v->kcPicture);

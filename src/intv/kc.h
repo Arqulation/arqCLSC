@@ -26,13 +26,22 @@ struct IntvKcState {
 	// The 6502's interrupts: the clock's (each frame, from the STIC's SR1) and the tape's waiting, the
 	// tape's enabled, the external one's masked ($4042 written 1); and whether the text is shown
 	uint8_t clockWaiting, tapeWaiting, tapeEnabled, externalMasked, textOn;
-	// The tape drive's controls as last written: its motor (bit 2 on, bit 1 forward, bit 0 fast), record,
+	// The tape drive's controls as last written: its motor (bit 2 on, bit 1 winding, bit 0 forward), record,
 	// the two audio tracks' mutes, the mode (which track's data is read or what's recorded), erase and
 	// the data bit to write
 	uint8_t motor, record, muteA, muteB, mode, erase, writeData;
 	// The printer port: whether it reports the printer ready, and whether the printer is (a byte sent
 	// makes it busy until its status is next read)
 	uint8_t printerReportsReady, printerReady;
+	// The tape drive: the 6502's cycle (in the frame, as cycle) its clock next ticks at (INT32_MAX while
+	// the tape doesn't move) and the twelve-thousandths of a cycle past it; the cell under the heads
+	// (negative on the leader at the start, the tape's length and on at the end), the tape's speed
+	// (thousandths of a cell a tick, forward positive) and the thousandths of a cell it's gone past that
+	// cell; and the bit the drive read from the last cell played and whether that cell had no signal
+	int32_t tapeAt;
+	uint32_t tapePhase;
+	int32_t tapePosition, tapeSpeed, tapeTravel;
+	uint8_t tapeBit, tapeDropout;
 };
 
 struct IntvKc {
@@ -43,6 +52,13 @@ struct IntvKc {
 	uint8_t cart[INTV_KC_CART_SIZE];
 	bool cartIn;
 	uint8_t font[0x800];
+	// The cassette in the drive (kept out of save states, as a disk is): its two data tracks' cells,
+	// each tapeCells long and packed as the tape's file has them (NULL with none in); whether it's been
+	// recorded on since it was last kept; and whether the 6502 has ejected it (for the frontend to
+	// keep and take out)
+	uint8_t* tape;
+	uint32_t tapeCells;
+	bool tapeChanged, tapeEjected;
 };
 
 // Each frame: when VBLANK begins, the 6502 run up to a cycle of the frame, and at the frame's end (kept

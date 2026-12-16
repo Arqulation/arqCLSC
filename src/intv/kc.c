@@ -22,14 +22,162 @@
 // bytes; its ROM at $C000-$DFFF and the cartridge at $E000-$FFFF. Nothing else answers: those read as
 // all ones. Where it comes from, and what was chosen where nothing says, is in the notes at the end.
 
-// --- The 6502's I/O ---
+// --- The tape drive ---
+//
+// A cassette's two data tracks as cells of 1/3000 second at play speed, each holding a bit or no signal
+// (unrecorded, erased, or the clear leader past either end); the audio tracks aren't kept (they play
+// silence). The drive's clock ticks each 1/3000 second while the tape moves. Playing, a cell passes the
+// heads each tick and the drive interrupts the 6502 with the bit it read (and whether there was any
+// signal); recording, it puts the bit last written to $4040 in the cell. Winding, the tape moves
+// TAPE_WIND times as fast and nothing is read but the gaps. The tape takes time to get up to speed and to
+// stop: its speed changes by TAPE_PULL each tick. What's taken from the ROM and what's chosen is in note
+// 10.
 
-// The tape drive's signals, bit 7 of $4000 to $4005: no cassette is ever in it here, so no data, no
-// leader seen, the drive ready, not playing, no signal
-static uint8_t tapeRead(unsigned r) {
-	static const uint8_t lines[6] = { 0, 0x80, 0, 0x80, 0, 0x80 };
-	return lines[r];
+// The cells: 2 bits each, four to a byte, the first in the low bits; 0 no signal, 2 a 0, 3 a 1 (1 isn't
+// written, and reads as no signal)
+enum { TAPE_NONE = 0, TAPE_ZERO = 2, TAPE_ONE = 3 };
+// Cells a second at play speed; how many times as fast it winds; the clear leader at each end, in cells;
+// the speed's units (a cell a tick, play speed, being TAPE_SPEED) and how much it changes a tick
+enum { TAPE_RATE = 3000, TAPE_WIND = 20, TAPE_LEADER = 2 * TAPE_RATE, TAPE_SPEED = 1000, TAPE_PULL = 50 };
+// The file: "ARQKCTAP", its version, the cell rate, then the cells on each track and the two tracks
+enum { TAPE_HEAD = 20, TAPE_VERSION = 1, TAPE_MOST = 60 * 60 * TAPE_RATE };
+
+static size_t trackBytes(uint32_t cells) {
+	return (cells + 3u) / 4;
 }
+
+static unsigned cellAt(const uint8_t* track, uint32_t i) {
+	return track[i >> 2] >> (i & 3) * 2 & 3;
+}
+
+static void cellSet(uint8_t* track, uint32_t i, unsigned value) {
+	unsigned const shift = (i & 3) * 2;
+	track[i >> 2] = (uint8_t) ((track[i >> 2] & ~(3u << shift)) | value << shift);
+}
+
+static bool tapeIn(const struct IntvKc* k) {
+	return k->tape && !k->tapeEjected;
+}
+
+// The track the mode bit picks (1 the read-only one, A; 0 the other, B), at the cell under the heads
+static unsigned cellUnder(const struct IntvKc* k) {
+	int32_t const at = k->s.tapePosition;
+	if (at < 0 || (uint32_t) at >= k->tapeCells) {
+		return TAPE_NONE;
+	}
+	return cellAt(k->tape + (k->s.mode ? 0 : trackBytes(k->tapeCells)), (uint32_t) at);
+}
+
+// The motor's bits: on ($4020), winding ($4021) and forward ($4022)
+enum { MOTOR_ON = 4, MOTOR_WIND = 2, MOTOR_FORWARD = 1 };
+
+// The speed the motor drives the tape at: play speed forward, winding TAPE_WIND times that either way
+static int32_t tapeDrive(const struct IntvKc* k) {
+	if (!tapeIn(k) || !(k->s.motor & MOTOR_ON)) {
+		return 0;
+	}
+	switch (k->s.motor & (MOTOR_WIND | MOTOR_FORWARD)) {
+	case MOTOR_FORWARD: return TAPE_SPEED;
+	case MOTOR_WIND | MOTOR_FORWARD: return TAPE_WIND * TAPE_SPEED;
+	case MOTOR_WIND: return -TAPE_WIND * TAPE_SPEED;
+	}
+	return 0;
+}
+
+static bool tapeMoving(const struct IntvKc* k) {
+	return tapeIn(k) && (tapeDrive(k) || k->s.tapeSpeed);
+}
+
+// The drive's signals, bit 7 of $4000 to $4005: the bit read, the watermark (always there), the leader,
+// no cassette, not in a gap (a signal on the track picked), no signal in the last cell. With no cassette
+// in: no data, no leader seen, no signal
+static uint8_t tapeRead(const struct IntvKc* k, unsigned r) {
+	static const uint8_t empty[6] = { 0, 0x80, 0, 0x80, 0, 0x80 };
+	if (!tapeIn(k)) {
+		return empty[r];
+	}
+	int32_t const at = k->s.tapePosition;
+	switch (r) {
+	case 0: return (uint8_t) (k->s.tapeBit << 7);
+	case 2: return at < 0 || (uint32_t) at >= k->tapeCells ? 0x80 : 0;
+	case 3: return 0;
+	case 4: return cellUnder(k) >= TAPE_ZERO ? 0x80 : 0;
+	case 5: return (uint8_t) (k->s.tapeDropout << 7);
+	}
+	return 0x80;
+}
+
+// The next tick's time: 1/3000 second of the CP1610's (and 6502's) clock, kept to the twelve-thousandth
+// of a cycle (the clock being 3579545/4 Hz)
+static void tapeNext(struct IntvKc* k) {
+	k->s.tapePhase += 3579545u;
+	k->s.tapeAt += (int32_t) (k->s.tapePhase / 12000u);
+	k->s.tapePhase %= 12000u;
+}
+
+// The motor started, stopped or changed, or the cassette in or out: the ticks timed from now (while the
+// tape moves)
+static void tapeTime(struct IntvKc* k) {
+	if (!tapeMoving(k)) {
+		k->s.tapeAt = INT32_MAX;
+	} else if (k->s.tapeAt == INT32_MAX) {
+		k->s.tapeAt = k->s.cycle;
+		k->s.tapePhase = 0;
+		tapeNext(k);
+	}
+}
+
+static void kcIrq(struct IntvKc* k);
+
+// A tick: the speed nearer the motor's, and the tape on (to the leader's end at most, where it stops).
+// Playing, each cell leaving the heads recorded or erased (the other track, B: recording with the mode bit
+// 0, or the erase head on) and read, and if any did, the drive interrupting the 6502 if it's let.
+__attribute__((noinline)) static void tapeCell(struct IntvKc* k) {
+	int32_t const drive = tapeDrive(k);
+	int32_t speed = k->s.tapeSpeed;
+	speed = speed < drive ? (drive - speed > TAPE_PULL ? speed + TAPE_PULL : drive)
+		: (speed - drive > TAPE_PULL ? speed - TAPE_PULL : drive);
+	k->s.tapeSpeed = speed;
+	int32_t const travel = k->s.tapeTravel + speed;
+	int32_t cells = travel / TAPE_SPEED;
+	k->s.tapeTravel = travel % TAPE_SPEED;
+	int32_t const end = (int32_t) k->tapeCells + TAPE_LEADER;
+	int32_t at = k->s.tapePosition;
+	if (at + cells < -TAPE_LEADER || at + cells > end) {
+		cells = (at + cells < -TAPE_LEADER ? -TAPE_LEADER : end) - at;
+		k->s.tapeSpeed = k->s.tapeTravel = 0;
+	}
+	if (k->s.motor != (MOTOR_ON | MOTOR_FORWARD) || cells <= 0) {
+		k->s.tapePosition = at + cells;
+	} else {
+		uint8_t* const b = k->tape + trackBytes(k->tapeCells);
+		bool const writing = (k->s.record && !k->s.mode) || k->s.erase;
+		unsigned const value = k->s.record && !k->s.mode ? TAPE_ZERO | k->s.writeData : TAPE_NONE;
+		unsigned cell = TAPE_NONE;
+		for (; cells; cells--, at++) {
+			if (writing && at >= 0 && (uint32_t) at < k->tapeCells && cellAt(b, (uint32_t) at) != value) {
+				cellSet(b, (uint32_t) at, value);
+				k->tapeChanged = true;
+			}
+			k->s.tapePosition = at;
+			cell = cellUnder(k);
+		}
+		k->s.tapePosition = at;
+		k->s.tapeBit = cell == TAPE_ONE;
+		k->s.tapeDropout = cell < TAPE_ZERO;
+		if (k->s.tapeEnabled) {
+			k->s.tapeWaiting = 1;
+			kcIrq(k);
+		}
+	}
+	if (tapeMoving(k)) {
+		tapeNext(k);
+	} else {
+		k->s.tapeAt = INT32_MAX;
+	}
+}
+
+// --- The 6502's I/O ---
 
 static void kcIrq(struct IntvKc* k) {
 	k->s.cpu.irq = (uint8_t) ((k->s.clockWaiting ? 1 : 0) | (k->s.tapeWaiting && k->s.tapeEnabled ? 2 : 0));
@@ -38,7 +186,7 @@ static void kcIrq(struct IntvKc* k) {
 static uint8_t ioRead(struct Intv* v, unsigned r) {
 	struct IntvKc* const k = v->kc;
 	if (r < 6) {
-		return tapeRead(r);
+		return tapeRead(k, r);
 	}
 	switch (r) {
 	case 0x06:
@@ -65,8 +213,12 @@ static void ioWrite(struct Intv* v, unsigned r, uint8_t value) {
 	uint8_t const bit = value & 1;
 	switch (r) {
 	case 0x20: case 0x21: case 0x22:
-		// The motor's on, forward and fast bits
+		// The motor's on, winding and forward bits: on alone ejects the cassette
 		k->s.motor = (uint8_t) ((k->s.motor & ~(4u >> (r - 0x20))) | (unsigned) bit << (2 - (r - 0x20)));
+		if (k->s.motor == MOTOR_ON && tapeIn(k)) {
+			k->tapeEjected = true;
+		}
+		tapeTime(k);
 		break;
 	case 0x23: k->s.record = bit; break;
 	case 0x24: k->s.muteB = bit; break;
@@ -227,8 +379,15 @@ static void kcWrite(struct Intv* v, uint16_t a, uint8_t value) {
 
 // --- Running ---
 
+// The 6502 run to a cycle, the tape's ticks (while it moves) coming between its instructions
 __attribute__((noinline)) void kcRun(struct Intv* v, int32_t until) {
 	struct IntvKc* const k = v->kc;
+	while (k->s.tapeAt < until) {
+		while (k->s.cycle < k->s.tapeAt) {
+			kcCpuStep(v, &k->s.cpu);
+		}
+		tapeCell(k);
+	}
 	while (k->s.cycle < until) {
 		kcCpuStep(v, &k->s.cpu);
 	}
@@ -280,6 +439,9 @@ static void kcDraw(struct Intv* v) {
 __attribute__((noinline)) void kcFrameEnd(struct Intv* v, int32_t frame) {
 	kcRun(v, frame);
 	v->kc->s.cycle -= frame;
+	if (v->kc->s.tapeAt != INT32_MAX) {
+		v->kc->s.tapeAt -= frame;
+	}
 	kcDraw(v);
 }
 
@@ -292,6 +454,9 @@ void kcReset(struct Intv* v) {
 	k->s.printerReportsReady = 0;
 	k->s.printerReady = 1;
 	k->s.crtcStopped = 0;
+	// The tape stays where it is, the motor off (one still moving runs down)
+	k->s.tapeAt = INT32_MAX;
+	tapeTime(k);
 	kcIrq(k);
 	kcCpuReset(v, &k->s.cpu);
 }
@@ -310,6 +475,201 @@ void kcLoaded(struct Intv* v) {
 		ramSet(v, n, k->s.ram[n] & 0x3FF);
 	}
 	k->s.top %= crtcRows(k);
+	k->s.record &= 1;
+	k->s.mode &= 1;
+	k->s.erase &= 1;
+	k->s.writeData &= 1;
+	k->s.tapeBit &= 1;
+	k->s.tapeDropout &= 1;
+	k->s.tapePhase %= 12000u;
+	// The tape, moving, ticking within a tick of the frame's start, on the cassette and no faster than it
+	// winds
+	if (k->s.tapePosition < -TAPE_LEADER || k->s.tapePosition > (int32_t) k->tapeCells + TAPE_LEADER) {
+		k->s.tapePosition = -TAPE_LEADER;
+	}
+	if (k->s.tapeSpeed < -TAPE_WIND * TAPE_SPEED || k->s.tapeSpeed > TAPE_WIND * TAPE_SPEED) {
+		k->s.tapeSpeed = 0;
+	}
+	k->s.tapeTravel %= TAPE_SPEED;
+	if (!tapeMoving(k)) {
+		k->s.tapeAt = INT32_MAX;
+	} else if (k->s.tapeAt < k->s.cycle - 300 || k->s.tapeAt > k->s.cycle + 300) {
+		k->s.tapeAt = INT32_MAX;
+		tapeTime(k);
+	}
+}
+
+// --- The cassette ---
+
+static void put32(uint8_t* p, uint32_t value) {
+	for (unsigned i = 0; i < 4; i++) {
+		p[i] = (uint8_t) (value >> i * 8);
+	}
+}
+
+static uint32_t get32(const uint8_t* p) {
+	return (uint32_t) p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
+}
+
+// A blank data cassette, as the 6502's ROM reads one. Its read-only track (A) holds TAPE_RECORDS records,
+// numbered from 0 as the ROM counts the gaps from the leader, each laid down as the ROM's own writing lays
+// one: zeros, the sync (bytes 7E, BD, DB and E7, each after 24 zeros), then its chunks, each 15 rows of
+// the marker 11101 and a bit of each of 32 words (a word's 15 bits a column: 5 check bits then its 10, the
+// highest first). A record's first chunk is its header: its number, its length in chunks, three blocks of
+// 9 bytes (flags, 2 bytes the ROM counts in, an address, a length in chunks and the next block's address)
+// and the byte making the low bytes add to 0; its other chunks hold zeros. The other track (B) is blank,
+// for BASIC to record on. Note 10 has where each figure comes from.
+enum { TAPE_RECORDS = 16, TAPE_CHUNKS = 90, TAPE_BASIC_HEADER = 2, TAPE_ZEROS = 512, TAPE_GAP = TAPE_RATE };
+
+// A word's column, as the ROM's encoder ($DB19) gives it: the check bits ($DB41 and $DB61's syndromes of
+// its low 5 and high 5 bits) over the word
+static uint16_t tapeColumn(unsigned word) {
+	static const uint8_t low[32] = { 0x00, 0x0D, 0x1A, 0x17, 0x15, 0x18, 0x0F, 0x02, 0x0B, 0x06, 0x11, 0x1C, 0x1E, 0x13, 0x04,
+		0x09, 0x16, 0x1B, 0x0C, 0x01, 0x03, 0x0E, 0x19, 0x14, 0x1D, 0x10, 0x07, 0x0A, 0x08, 0x05, 0x12, 0x1F };
+	static const uint8_t high[32] = { 0x00, 0x13, 0x07, 0x14, 0x0E, 0x1D, 0x09, 0x1A, 0x1C, 0x0F, 0x1B, 0x08, 0x12, 0x01, 0x15,
+		0x06, 0x19, 0x0A, 0x1E, 0x0D, 0x17, 0x04, 0x10, 0x03, 0x05, 0x16, 0x02, 0x11, 0x0B, 0x18, 0x0C, 0x1F };
+	word &= 0x3FF;
+	return (uint16_t) ((low[word & 31] ^ high[word >> 5]) << 10 | word);
+}
+
+struct TapeWriter {
+	uint8_t* track;
+	uint32_t at;
+};
+
+static void tapeBits(struct TapeWriter* w, uint32_t bits, unsigned count) {
+	while (count--) {
+		if (w->track) {
+			cellSet(w->track, w->at, count < 32 && bits >> count & 1 ? TAPE_ONE : TAPE_ZERO);
+		}
+		w->at++;
+	}
+}
+
+// The blank cassette's read-only track (or with track NULL, just how long it is)
+static uint32_t blankTrack(uint8_t* track) {
+	struct TapeWriter w = { track, TAPE_GAP };
+	for (unsigned record = 0; record < TAPE_RECORDS; record++) {
+		tapeBits(&w, 0, TAPE_ZEROS);
+		static const uint8_t sync[4] = { 0x7E, 0xBD, 0xDB, 0xE7 };
+		for (unsigned i = 0; i < 4; i++) {
+			tapeBits(&w, sync[i], 32);
+		}
+		for (unsigned chunk = 0; chunk < TAPE_CHUNKS; chunk++) {
+			uint16_t words[32] = { 0 };
+			if (!chunk) {
+				words[0] = (uint16_t) (record & 0xFF);
+				words[1] = (uint16_t) (record >> 8);
+				words[2] = TAPE_CHUNKS & 0xFF;
+				words[3] = TAPE_CHUNKS >> 8;
+				// Its blocks: the first is what BASIC's saving runs, the second its loading: both the
+				// chunks of BASIC's header at $0500, then on to the block BASIC keeps at its start
+				static const uint8_t block[9] = { 0, 0, 0, 0x00, 0x05, TAPE_BASIC_HEADER, 0, 0x00, 0x05 };
+				for (unsigned i = 0; i < 9; i++) {
+					words[4 + i] = words[13 + i] = block[i];
+				}
+				unsigned sum = 0;
+				for (unsigned i = 0; i < 31; i++) {
+					sum += words[i];
+				}
+				words[31] = (uint16_t) (-sum & 0xFF);
+			}
+			uint16_t columns[32];
+			for (unsigned i = 0; i < 32; i++) {
+				columns[i] = tapeColumn(words[i]);
+			}
+			for (unsigned row = 0; row < 15; row++) {
+				uint32_t bits = 0;
+				for (unsigned i = 0; i < 32; i++) {
+					bits = bits << 1 | (columns[i] >> (14 - row) & 1);
+				}
+				tapeBits(&w, 0x1D, 5);
+				tapeBits(&w, bits, 32);
+			}
+		}
+		w.at += TAPE_GAP;
+	}
+	return w.at;
+}
+
+static void tapeFree(struct IntvKc* k) {
+	free(k->tape);
+	k->tape = NULL;
+	k->tapeCells = 0;
+	k->tapeChanged = k->tapeEjected = false;
+}
+
+bool intvKcTapeInsert(struct Intv* v, const uint8_t* file, size_t size) {
+	struct IntvKc* const k = v->kc;
+	if (!k) {
+		return false;
+	}
+	uint32_t cells = 0;
+	if (file) {
+		cells = size >= TAPE_HEAD ? get32(file + 16) : 0;
+		if (size < TAPE_HEAD || memcmp(file, "ARQKCTAP", 8) || get32(file + 8) != TAPE_VERSION || get32(file + 12) != TAPE_RATE ||
+			!cells || cells > TAPE_MOST || size != TAPE_HEAD + 2 * trackBytes(cells)) {
+			return false;
+		}
+	} else {
+		cells = blankTrack(NULL);
+	}
+	uint8_t* const tape = calloc(2, trackBytes(cells));
+	if (!tape) {
+		return false;
+	}
+	if (file) {
+		memcpy(tape, file + TAPE_HEAD, 2 * trackBytes(cells));
+	} else {
+		blankTrack(tape);
+	}
+	tapeFree(k);
+	k->tape = tape;
+	k->tapeCells = cells;
+	k->s.tapePosition = -TAPE_LEADER;
+	k->s.tapeSpeed = k->s.tapeTravel = 0;
+	k->s.tapeBit = 0;
+	k->s.tapeDropout = 1;
+	tapeTime(k);
+	return true;
+}
+
+void intvKcTapeEject(struct Intv* v) {
+	if (v->kc) {
+		tapeFree(v->kc);
+		tapeTime(v->kc);
+	}
+}
+
+uint8_t* intvKcTapeFile(const struct Intv* v, size_t* size) {
+	const struct IntvKc* const k = v->kc;
+	if (!k || !k->tape) {
+		return NULL;
+	}
+	size_t const bytes = 2 * trackBytes(k->tapeCells);
+	uint8_t* const file = malloc(TAPE_HEAD + bytes);
+	if (file) {
+		memcpy(file, "ARQKCTAP", 8);
+		put32(file + 8, TAPE_VERSION);
+		put32(file + 12, TAPE_RATE);
+		put32(file + 16, k->tapeCells);
+		memcpy(file + TAPE_HEAD, k->tape, bytes);
+		*size = TAPE_HEAD + bytes;
+	}
+	return file;
+}
+
+bool* intvKcTapeChanged(struct Intv* v) {
+	static bool none;
+	return v->kc ? &v->kc->tapeChanged : &none;
+}
+
+bool intvKcTapeMoving(const struct Intv* v) {
+	return v->kc && tapeMoving(v->kc);
+}
+
+bool intvKcTapeEjected(const struct Intv* v) {
+	return v->kc && v->kc->tape && v->kc->tapeEjected;
 }
 
 // --- Loading ---
@@ -320,6 +680,7 @@ bool intvKcCartridge(const uint8_t* data, size_t size) {
 }
 
 bool intvLoadKc(struct Intv* v, const uint8_t* roms, const uint8_t* cart, size_t cartSize) {
+	intvKcTapeEject(v);
 	free(v->kc);
 	free(v->kcPicture);
 	v->kc = calloc(1, sizeof(*v->kc));
@@ -405,10 +766,46 @@ bool intvLoadKc(struct Intv* v, const uint8_t* roms, const uint8_t* cart, size_t
 //    writes $40A0, as the ROM's handler does first thing. MAME pulses the IRQ for 100 cycles instead.
 //    The tape's interrupt, enabled by $4041, works the same way with $4080; the external one ($4042)
 //    has no source here, nothing being known of what drives it.
-// 10. The tape drive: none of the Keyboard Component's tapes has been published, so no cassette is
-//     ever in the drive here; its controls are kept as written and its signals say it's empty (bit 7 of
-//     $4003), which has the ROM say it can't see a cassette, as the owner's book has it do. The drive's
-//     own format (two data tracks, two audio) isn't emulated.
+// 10. The tape drive. Nothing of Mattel's on it is on hand but the owner's book, and none of its tapes
+//     has been published, so it's built as the 6502's ROM drives and reads it.
+//     - The controls are $4020-$4027 as the ROM's table of motor bytes uses them ($D2F4): on, winding,
+//       forward (MAME's names for these two are the other way round), record, the audio tracks' mutes,
+//       the mode (1 reads track A; 0 reads track B, and records on it) and erase; $4040 the bit to record,
+//       $4041 the interrupt's enable, $4080 its acknowledge. The signals at $4000-$4005: the bit read, the
+//       watermark (read only by the copy protection a header can ask for, $D93E; it reads 1, and the
+//       blank cassette doesn't ask), the leader (which collectors say is seen by infrared through the
+//       clear leader), no cassette, a signal on the track picked (0 in a gap) and none in the last cell.
+//       On alone (the ROM's byte for its eject command) ejects the cassette.
+//     - The format is the ROM's reader's and writer's ($CDF8-$D00E): an interrupt for each bit cell,
+//       playing or recording. A record is zeros, the sync and chunks of 15 rows; each row is the marker
+//       11101 and 32 bits, a bit of each of 32 columns; a column is a 10-bit word and 5 check bits ($DB19
+//       makes them, from the tables at $DB41 and $DB61). The ROM numbers records by counting the gaps
+//       from the leader ($D00F), reads a record's header from track A ($D8EB checks it) and runs its
+//       blocks ($D496). Frank Palazzolo's kctools (github.com/palazzol/kctools), from the collectors'
+//       recordings, have the same sync, rows and code.
+//     - The rate: 3000 cells a second, the drive's speed as collectors measured it (a 3 kHz tone played
+//       at 2.992 kHz; AtariAge, "Intellivision Keyboard Component Pics", 2018), who also tell of records
+//       of about 17 seconds with 1-second gaps on the 30-minute tape, which the blank cassette has.
+//     - Chosen, the drive's speeds not being known: the leader's 2 seconds, winding at 20 times play
+//       speed, and the tape getting to speed or stopping by 1/20 of play speed a tick (winding speed in
+//       0.13 second). The ROM seeks a record by winding until it's in the gap before it, then turning
+//       back (15 frames back and 5 on, or 8 on when it came back), and plays to read the header there; a
+//       tape that changed speed at once would overshoot into the record and the ROM would go round
+//       again. With these, it lands in the gap, going either way. The 6502 is interrupted for each cell
+//       while it plays with $4041 set, as MAME has it; a gap is seen the moment it's under the heads;
+//       erasing leaves track B blank.
+//     - The blank cassette: 16 records (the owner's book's 32K, at BASIC's 2K a record) of 90 chunks.
+//       Each header's first block is what BASIC's saving runs ($04E4) and its second what its loading
+//       runs ($04ED, BASIC's own cartridge shows both): 2 chunks to or from $0500, BASIC's 37-byte
+//       header, then on to the block that header holds (BASIC's program or variables, up to 64 chunks).
+//       The ROM leaves a record's length less an eighth less 13 chunks for recording on track B ($D566);
+//       90 leaves BASIC's 66. Its other blocks, its flags and the watermark's bits are 0.
+//     - The TAPE command with it: the monitor loads record 1's first block and starts what that put in
+//       memory, which on a data cassette isn't a program, so the console stops answering until it's
+//       reset. What Mattel's own data cassettes held for TAPE isn't known.
+//     - The file (.kct): "ARQKCTAP", then 32-bit little-endian numbers: the version (1), the cells a
+//       second (3000) and the cells on a track; then track A's cells and track B's, four to a byte from
+//       the low bits, 0 no signal, 2 a 0 bit, 3 a 1 bit. The audio tracks aren't kept and play silence.
 // 11. The printer port at $B7F8-$B7FF: bit 5 written to $B7FE has bit 7 of reading it say the printer
 //     is ready; a byte to $B7FF prints it, and the printer is busy until the status is next read (as
 //     MAME has it). It never runs out of paper. What's printed goes where the ECS's printing goes.

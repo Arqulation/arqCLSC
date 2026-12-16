@@ -1405,6 +1405,7 @@ static void choosePrinterPath(const char* game) {
 }
 
 static void keepTape(void);
+static bool tapeSetEject(bool ejected);
 
 // A Service Test cartridge's LEDs, drawn in the picture's top right corner as the cartridge shows them:
 // each digit 9 by 15 dots, its segments red when lit and dark red when not, its point beside it
@@ -2351,6 +2352,15 @@ void retro_run(void) {
 		readKcKeyboard();
 	}
 	intvRunFrame(&intv);
+	if (intv.kc) {
+		// The cassette the Keyboard Component ejected is taken out (kept first if recorded on); a recording
+		// is kept once the tape stops
+		if (intvKcTapeEjected(&intv)) {
+			tapeSetEject(true);
+		} else if (*intvKcTapeChanged(&intv) && !intvKcTapeMoving(&intv)) {
+			keepTape();
+		}
+	}
 	keepPrintout();
 	refreshAchievementMemory();
 	if (intv.soundFrames) {
@@ -2756,12 +2766,13 @@ static uint8_t* besideGame(const char* path, const char* name, size_t wanted) {
 	return NULL;
 }
 
-// The recorder of the Home Computer Module or of the Astrocade, through the frontend's disk control: its
-// tapes are WAV files. The first is the game's own in the save folder (a blank one until it's recorded
+// The recorder of the Home Computer Module or of the Astrocade, or the Keyboard Component's tape drive,
+// through the frontend's disk control: the recorders' tapes are WAV files, the drive's its own (.kct, as
+// kc.c's notes have it). The first is the game's own in the save folder (a blank one until it's recorded
 // on), which a recording is written to when the motor stops; the others are files added. On the
-// Astrocade those are read and never written to; on the module a recording is written back into the
-// tape's file (in its own format) when the motor stops, the tape's taken out or the game's closed, or
-// if the file can't take it, beside it as "<tape> (recorded).wav".
+// Astrocade those are read and never written to; on the module and the drive a recording is written back
+// into the tape's file (in its own format) when the motor stops, the tape's taken out or the game's
+// closed, or if the file can't take it, beside it as "<tape> (recorded).wav" (or .kct).
 enum { TAPES_MOST = 16 };
 static char tapePaths[TAPES_MOST][4096];
 static unsigned tapeCount, tapeIndex;
@@ -2776,19 +2787,23 @@ static char tapeBeside[4096];
 
 // The machine's recorder: whether it has one, its tape changed, put in and taken out
 static bool hasRecorder(void) {
-	return (machine == MACHINE_O2 && o2.computerRom) || (machine == MACHINE_ASTRO && astro.jack != ASTRO_JACK_NONE);
+	return (machine == MACHINE_O2 && o2.computerRom) || (machine == MACHINE_ASTRO && astro.jack != ASTRO_JACK_NONE) ||
+		(machine == MACHINE_INTV && intv.kc);
 }
 
 static bool* tapeChanged(void) {
-	return machine == MACHINE_ASTRO ? &astro.tape.changed : &o2.tape.changed;
+	return machine == MACHINE_INTV ? intvKcTapeChanged(&intv) : machine == MACHINE_ASTRO ? &astro.tape.changed : &o2.tape.changed;
 }
 
 static bool recorderInsert(const uint8_t* wav, size_t size) {
-	return machine == MACHINE_ASTRO ? astroTapeInsert(&astro, wav, size) : o2TapeInsert(&o2, wav, size);
+	return machine == MACHINE_INTV ? intvKcTapeInsert(&intv, wav, size)
+		: machine == MACHINE_ASTRO ? astroTapeInsert(&astro, wav, size) : o2TapeInsert(&o2, wav, size);
 }
 
 static void recorderEject(void) {
-	if (machine == MACHINE_ASTRO) {
+	if (machine == MACHINE_INTV) {
+		intvKcTapeEject(&intv);
+	} else if (machine == MACHINE_ASTRO) {
 		astroTapeEject(&astro);
 	} else {
 		o2TapeEject(&o2);
@@ -2880,12 +2895,71 @@ static void keepO2Tape(void) {
 	}
 }
 
+// The Keyboard Component's cassette, recorded on, written back whole into its file, or (the reason told
+// once) beside it
+static void keepKcTape(void) {
+	const char* const path = tapePaths[tapeIndex];
+	size_t size = 0;
+	uint8_t* const tape = intvKcTapeFile(&intv, &size);
+	const char* reason = NULL;
+	if (!tapeBeside[0]) {
+		size_t oldSize = 0;
+		uint8_t* const old = tapeFromFile ? readFile(path, &oldSize) : NULL;
+		if (tapeFromFile && (!old || oldSize != tapeFileSize || crc32(0, old, (uInt) oldSize) != tapeFileCrc)) {
+			reason = "its file has changed since the tape went in";
+		} else if (tape && writeWhole(path, tape, size)) {
+			tapeFileSize = size;
+			tapeFileCrc = crc32(0, tape, (uInt) size);
+			tapeFromFile = true;
+			*tapeChanged() = false;
+		} else {
+			reason = "its file can't be written";
+		}
+		free(old);
+		if (!reason) {
+			free(tape);
+			return;
+		}
+		const char* const name = path_basename(path);
+		const char* const dot = strrchr(name, '.');
+		int const length = dot ? (int) (dot - name) : (int) strlen(name);
+		snprintf(tapeBeside, sizeof(tapeBeside), "%.*s%.*s (recorded).kct", (int) (name - path), path, length, name);
+	}
+	bool written = tape && writeWhole(tapeBeside, tape, size);
+	const char* folder = NULL;
+	if (tape && !written && environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder && folder[0]) {
+		char saved[4096];
+		snprintf(saved, sizeof(saved), "%s/%s", folder, path_basename(tapeBeside));
+		snprintf(tapeBeside, sizeof(tapeBeside), "%s", saved);
+		written = writeWhole(tapeBeside, tape, size);
+	}
+	free(tape);
+	*tapeChanged() = false;
+	if (!written) {
+		reason = reason ? reason : "no file beside it can be written";
+	}
+	if (reason) {
+		char text[4400];
+		snprintf(text, sizeof(text), "arqCLSC: the tape's recording is kept in %s, as %s", written ? tapeBeside : "no file", reason);
+		struct retro_log_callback log;
+		if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log) && log.log) {
+			log.log(RETRO_LOG_WARN, "%s\n", text);
+		}
+		struct retro_message message = { text, 480 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+	}
+}
+
 static void keepTape(void) {
 	if (!loaded || !hasRecorder() || !*tapeChanged() || tapeOut || tapeIndex >= tapeCount || !tapePaths[tapeIndex][0]) {
 		return;
 	}
 	if (machine == MACHINE_O2) {
 		keepO2Tape();
+		return;
+	}
+	if (machine == MACHINE_INTV) {
+		keepKcTape();
 		return;
 	}
 	if (tapeIndex) {
@@ -2919,7 +2993,8 @@ static void insertTape(void) {
 		recorderEject();
 		tapeOut = true;
 		if (tapeIndex < tapeCount) {
-			struct retro_message message = { "arqCLSC: the recorder plays WAV files of 8-bit or 16-bit PCM; that tape isn't one", 300 };
+			struct retro_message message = { machine == MACHINE_INTV ? "arqCLSC: the Keyboard Component's drive takes arqCLSC's own "
+				"tapes (.kct); that file isn't one" : "arqCLSC: the recorder plays WAV files of 8-bit or 16-bit PCM; that tape isn't one", 300 };
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 		}
 	}
@@ -3006,8 +3081,8 @@ static bool tapeGetLabel(unsigned index, char* label, size_t length) {
 	return true;
 }
 
-// The game's tape (its name in the save folder, without its extension, then " (tape).wav") in the
-// recorder, and the frontend told of the recorder
+// The game's tape (its name in the save folder, without its extension, then " (tape).wav", or .kct for
+// the Keyboard Component) in the recorder, and the frontend told of the recorder
 static void setUpTapes(const char* game) {
 	static struct retro_disk_control_ext_callback control = {
 		tapeSetEject, tapeGetEject, tapeGetIndex, tapeSetIndex, tapeGetCount, tapeReplace, tapeAdd, NULL, tapeGetPath,
@@ -3027,7 +3102,7 @@ static void setUpTapes(const char* game) {
 		}
 		const char* const dot = strrchr(name, '.');
 		int const length = dot ? (int) (dot - name) : (int) strlen(name);
-		snprintf(tapePaths[0], sizeof(tapePaths[0]), "%s/%.*s (tape).wav", folder, length, name);
+		snprintf(tapePaths[0], sizeof(tapePaths[0]), "%s/%.*s (tape).%s", folder, length, name, machine == MACHINE_INTV ? "kct" : "wav");
 	}
 	insertTape();
 	if (!environ_cb(RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE, &control)) {
@@ -4078,6 +4153,9 @@ bool retro_load_game(const struct retro_game_info* game) {
 	giveColors(intv.pal ? intvPalColor : intvColor);
 	loaded = true;
 	choosePrinterPath(game->path);
+	if (intv.kc) {
+		setUpTapes(game->path);
+	}
 	readOptions();
 	giveDescriptors();
 	showOptions();
@@ -4118,6 +4196,7 @@ void retro_unload_game(void) {
 	} else if (loaded && machine == MACHINE_SCV) {
 		scvUnload(&scv);
 	} else if (loaded && machine == MACHINE_INTV) {
+		keepTape();
 		intvUnload(&intv);
 	}
 	loaded = false;

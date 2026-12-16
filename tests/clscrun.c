@@ -25,7 +25,9 @@
 // console in it: the game is then the cartridge in its slot, or, if it's a cartridge for the Keyboard
 // Component's 6502 (its BASIC), that, with none in the console's slot. Its pictures are twice as wide;
 // pad 5 is its keyboard, disc a key (INTV_KC_*) and keys 1 to hold it, 0 to let it go; and at the end
-// its text is written out, a row a line, as KCTEXT names.
+// its text is written out, a row a line, as KCTEXT names (and every KCTEXTS frames as well, if given,
+// each after a line with the frame's number). KCTAPE names its cassette (kc.c's format): read first if
+// it's there (a blank one if not), and written at the end or when the Keyboard Component ejects it.
 //
 // clsctrace is the same built to trace, for comparing the CPU with MAME's (tools/intvtrace.lua and
 // intvtrace.py). TRACE names a file to get a line before each instruction (not the interrupt, nor one
@@ -198,6 +200,33 @@ static void applyEvent(struct Intv* intv, const struct Event* e) {
 	}
 }
 
+// The Keyboard Component's text as shown, a row a line from the top: the characters below $20 and from
+// $7F as dots
+static void writeKcText(FILE* text, const struct Intv* intv) {
+	const struct IntvKcState* const k = &intv->kc->s;
+	unsigned const rows = (k->crtc[3] & 0x3Fu) + 1;
+	for (unsigned y = 0; y < 24; y++) {
+		for (unsigned x = 0; x < 40; x++) {
+			uint8_t const c = k->text[(((k->top + y) % rows) * 64 + x) & 0x7FF];
+			fputc(c >= 0x20 && c < 0x7F ? c : '.', text);
+		}
+		fputc('\n', text);
+	}
+	fprintf(text, "text %s, cursor %u,%u, top %u, 6502 at %04x\n", k->textOn ? "on" : "off", k->crtc[7], k->crtc[8], k->top,
+		k->cpu.pc);
+}
+
+static void writeKcTape(const char* name, const struct Intv* intv) {
+	size_t size = 0;
+	uint8_t* const tape = intvKcTapeFile(intv, &size);
+	FILE* const f = tape ? fopen(name, "wb") : NULL;
+	if (f) {
+		fwrite(tape, 1, size, f);
+		fclose(f);
+	}
+	free(tape);
+}
+
 int main(int argc, char** argv) {
 	if (argc < 5) {
 		fprintf(stderr, "usage: clscrun exec.bin grom.bin game frames [picture.ppm] [sound.raw]\n");
@@ -351,6 +380,16 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "clscrun: can't load\n");
 		return 1;
 	}
+	const char* const kcTapeName = getenv("KCTAPE");
+	if (kcTapeName && intv.kc) {
+		size_t tapeSize = 0;
+		uint8_t* const tape = readFile(kcTapeName, &tapeSize);
+		if (!intvKcTapeInsert(&intv, tape, tapeSize)) {
+			fprintf(stderr, "clscrun: %s isn't a Keyboard Component tape\n", kcTapeName);
+			return 1;
+		}
+		free(tape);
+	}
 	const char* const tapeName = getenv("TAPE");
 	if (tapeName && intv.tape) {
 		size_t tapeSize = 0;
@@ -366,6 +405,8 @@ int main(int argc, char** argv) {
 	FILE* input = getenv("INPUT") ? fopen(getenv("INPUT"), "r") : NULL;
 	FILE* dump = getenv("DUMP") ? fopen(getenv("DUMP"), "w") : NULL;
 	int const shots = getenv("SHOTS") ? atoi(getenv("SHOTS")) : 0;
+	int const textEvery = getenv("KCTEXTS") ? atoi(getenv("KCTEXTS")) : 0;
+	FILE* const texts = textEvery > 0 && getenv("KCTEXT") && intv.kc ? fopen(getenv("KCTEXT"), "w") : NULL;
 #ifdef INTV_TRACE
 	traceFile = getenv("TRACE") ? fopen(getenv("TRACE"), "w") : NULL;
 	traceFrom = getenv("TRACE_FROM") ? (uint32_t) atoi(getenv("TRACE_FROM")) : 0;
@@ -449,6 +490,15 @@ int main(int argc, char** argv) {
 		if (sound) {
 			fwrite(intv.sound, sizeof(int16_t) * 2, (size_t) intv.soundFrames, sound);
 		}
+		if (texts && (frame + 1) % textEvery == 0) {
+			fprintf(texts, "frame %d\n", frame + 1);
+			writeKcText(texts, &intv);
+		}
+		if (kcTapeName && intvKcTapeEjected(&intv)) {
+			writeKcTape(kcTapeName, &intv);
+			intvKcTapeEject(&intv);
+			printf("%d cassette ejected\n", frame);
+		}
 		if (printer && intv.printoutLength) {
 			fwrite(intv.printout, 1, (size_t) intv.printoutLength, printer);
 		}
@@ -485,21 +535,13 @@ int main(int argc, char** argv) {
 	free(crcs);
 	free(events);
 	const char* const textName = getenv("KCTEXT");
-	FILE* const text = textName && intv.kc ? fopen(textName, "w") : NULL;
+	FILE* const text = textName && intv.kc ? (texts ? texts : fopen(textName, "w")) : NULL;
 	if (text) {
-		// The rows as shown, from the top: the characters below $20 and from $7F as dots
-		const struct IntvKcState* const k = &intv.kc->s;
-		unsigned const rows = (k->crtc[3] & 0x3Fu) + 1;
-		for (unsigned y = 0; y < 24; y++) {
-			for (unsigned x = 0; x < 40; x++) {
-				uint8_t const c = k->text[(((k->top + y) % rows) * 64 + x) & 0x7FF];
-				fputc(c >= 0x20 && c < 0x7F ? c : '.', text);
-			}
-			fputc('\n', text);
-		}
-		fprintf(text, "text %s, cursor %u,%u, top %u, 6502 at %04x\n", k->textOn ? "on" : "off", k->crtc[7], k->crtc[8], k->top,
-			k->cpu.pc);
+		writeKcText(text, &intv);
 		fclose(text);
+	}
+	if (kcTapeName && intv.kc && intv.kc->tape) {
+		writeKcTape(kcTapeName, &intv);
 	}
 	if (tapeName && intv.tape) {
 		FILE* const f = fopen(tapeName, "wb");

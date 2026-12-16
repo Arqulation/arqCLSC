@@ -90,8 +90,18 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     share, its own ROM at `$7000`, its keyboard, its printer port (to `<game> (printer).txt`, as the
     ECS's), and its TMS9927 CRT controller's 40 by 24 characters of white text over the STIC's picture,
     which is twice as wide to fit them. It starts at its own title screen; its index lists its commands
-    (`CARTRIDGE` starts the game in its slot, `BASIC` the cartridge at the back). Its tape drive is
-    always empty: none of its tapes has been published. Always NTSC; the ECS can't be used with it.
+    (`CARTRIDGE` starts the game in its slot, `BASIC` the cartridge at the back). Its tape drive, as
+    its 6502's ROM drives it (two data tracks; the two audio tracks play silence), takes arqCLSC's own
+    tapes (`.kct`, described at the end of `src/intv/kc.c`): the game's own, `<game> (tape).kct` in the
+    save folder, is in the drive (a blank data cassette, as BASIC's came, until something's saved on
+    it); others can be added and put in through the frontend's disk control (the app's Tapes). BASIC's
+    `PSAV` and `PLOD` (and `VSAV` and `VLOD` for its variables) save to it and load from it. A recording
+    is written back into the tape's file each time the motor stops after it, when the tape's taken out
+    (by the frontend or by the monitor's `EJECT`) and when the game's closed, through a temporary file;
+    a file changed by something else since it went in is left alone, and the tape is written beside it
+    as `<tape> (recorded).kct` (or in the save folder), with a message saying why. A save state keeps
+    where the tape is and what the drive's doing, not what's on the tape. Always NTSC; the ECS can't be
+    used with it.
 - Odyssey² and Videopac games (`.bin`, told from an Intellivision's by their bytes: an Intellivision
   dump is 10-bit words), with the BIOS in the system folder (`o2rom.bin`, `o2bios.rom` in MAME's
   `odyssey2.zip` or `videopac.zip`, or No-Intro's `[BIOS] Magnavox Odyssey2 (USA, Europe).bin`) and
@@ -590,7 +600,8 @@ to lay the game out by, `TAPE=` and `PRINTER=` files for the ECS's cassette and 
 runs the European console; an `exec.bin` of 8.5 KiB runs the Intellivision II, of 16 KiB the
 TutorVision, and `GRAM=128` or `256` gives that much GRAM. `KC=<folder>` puts the console in the
 Keyboard Component, with its ROMs in that folder as `intvkbd.zip` names them; pad 5 is then its
-keyboard, and `KCTEXT=` writes its text out at the end. `STATE=n` saves a state before frame n and
+keyboard, `KCTEXT=` writes its text out at the end (and every `KCTEXTS=n` frames too), and `KCTAPE=`
+names its cassette, read first if it's there (blank if not) and written at the end or when it's ejected. `STATE=n` saves a state before frame n and
 replays the frames after it. `coretest <core> <game>` drives any libretro core and checks that a save
 state taken and loaded again replays the same picture and sound; its variables are listed at the top of
 `tests/coretest.c`.
@@ -664,11 +675,13 @@ says which files the table knows.
 
 ## Known gaps
 
-- The Keyboard Component's tape drive is always empty, so its `TAPE` command finds no cassette and
-  its BASIC can't save to tape. Its tapes (a program's data and sound on each) were dumped by its
-  collectors to 4-track recordings that haven't been published; with none to check against, the drive
-  and its recording format aren't emulated (MAME has no tape either). Its cursor's look (a solid block
-  here) and where its text sits on the STIC's picture are MAME's choices, not measured (see
+- The Keyboard Component's tape drive is built from its 6502's ROM alone: its tapes (a program's data
+  and sound on each) were dumped by its collectors to 4-track recordings that haven't been published,
+  so there's nothing to check it against, and its programs' cassettes can't be played. How fast it
+  winds and gets up to speed are chosen to suit the ROM's seeking, and the blank cassette's layout is
+  worked out from what the ROM and BASIC ask of it; its audio tracks play silence. `TAPE` with a data
+  cassette in starts nothing the console can come back from without a reset. Its cursor's look (a
+  solid block here) and where its text sits on the STIC's picture are MAME's choices, not measured (see
   `src/intv/kc.c`).
 - A raw dump whose layout MAME doesn't list and can't be told from its jumps, with no `.cfg` beside
   it, starts in the wrong place.
@@ -798,8 +811,10 @@ data sheet; and Schell's Electronics' manual for the Intellicart, for its `.rom`
 its bank switching. For the Keyboard Component, Mattel's Keyboard Component Owner's Book (revised
 edition, August 1980), Texas Instruments' TMS9927/TMS9937 Single-Chip Video Timers/Controllers Data
 Manual (June 1982) and SMC's CRT5027 data sheet, with Mattel's own 6502 ROM
-for how the text's memory and cursor are wired; what its makers told collectors (on AtariAge and the
-Intellivision Wiki) of its clocks and shared RAM.
+for how the text's memory and cursor are wired and for its tape drive; what its makers told collectors
+(on AtariAge and the Intellivision Wiki) of its clocks and shared RAM, and what collectors measured of
+its tape drive (on AtariAge). Read for its tapes' format, without code taken, Frank Palazzolo's
+**kctools** (the sync, the rows and the error-correcting code its collectors decoded).
 
 For the Odyssey²: Intel's MCS-48 manuals (the 8048), Dan Boris's Odyssey 2 Technical Specs (the 8244's
 registers, the console's wiring and timing) and Paul Robson's disassembly of its BIOS; for the

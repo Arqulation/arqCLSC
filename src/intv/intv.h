@@ -325,6 +325,18 @@ bool intvLoadKc(struct Intv*, const uint8_t* roms, const uint8_t* cart, size_t c
 // Whether a file is a cartridge for the Keyboard Component's 6502: 8K or less whose last 6 bytes, the
 // 6502's vectors, point into the Keyboard Component's ROM (its BASIC's do)
 bool intvKcCartridge(const uint8_t* data, size_t size);
+// The Keyboard Component's tape drive: a cassette rewound and put in from its file (kc.c's notes have its
+// format), or a blank one for NULL (a data cassette as BASIC's came: its read-only data track formatted
+// and nothing on the other), false for a file that isn't a tape; taken out; the cassette written out
+// whole as such a file (malloc'd, NULL with none in); whether it's been recorded on since it was last
+// written out (and that cleared once it has); whether the tape is moving; and whether the 6502 has
+// ejected it (the frontend then keeps it and takes it out)
+bool intvKcTapeInsert(struct Intv*, const uint8_t* file, size_t size);
+void intvKcTapeEject(struct Intv*);
+uint8_t* intvKcTapeFile(const struct Intv*, size_t* size);
+bool* intvKcTapeChanged(struct Intv*);
+bool intvKcTapeMoving(const struct Intv*);
+bool intvKcTapeEjected(const struct Intv*);
 void intvUnload(struct Intv*);
 void intvReset(struct Intv*);
 void intvRunFrame(struct Intv*);
