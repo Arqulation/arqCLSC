@@ -615,8 +615,9 @@ says which files the table knows.
 - Channel F: a write to the video RAM takes effect at once (a real console needs a short wait after
   each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' and the 3853's
   timers and interrupts aren't there (no known game uses them). The tones' decay is MAME's
-  measurement and the beeper's least sounding time its estimate. Achievements see only the F8's 64
-  bytes of scratchpad.
+  measurement and the beeper's least sounding time its estimate. Achievements see the F8's 64 bytes
+  of scratchpad and a cartridge's RAM (its 2K, or a 2102's bits) at RetroAchievements' addresses, but
+  not the video RAM.
 - PV-1000: the controllers answer at once (the console's take a few dozen of the Z80's clocks), and
   turning the display on in the middle of a line doesn't draw the few pixels of noise the console does.
   The Z80's clock is MAME's (the notes don't give it).

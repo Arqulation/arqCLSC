@@ -3315,6 +3315,19 @@ bool retro_load_game(const struct retro_game_info* game) {
 			return false;
 		}
 		chfPower(&chf, pal);
+		// Where achievements find the RAM, at RetroAchievements' addresses: the scratchpad at 100000, a
+		// cartridge's 2K at 2800 on its bus, a 2102's 1K bits (a bit a byte) at 200000
+		static struct retro_memory_descriptor chfRegions[2];
+		unsigned regions = 0;
+		chfRegions[regions++] = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, chf.m.cpu.r, 0, 0x100000, 0, 0,
+			sizeof(chf.m.cpu.r), NULL };
+		if (chf.cart == CHF_CART_2102_24 || chf.cart == CHF_CART_2102_20) {
+			chfRegions[regions++] = (struct retro_memory_descriptor) { 0, chf.m.bits, 0, 0x200000, 0, 0, sizeof(chf.m.bits), NULL };
+		} else if (chf.cart == CHF_CART_RAM || chf.cart == CHF_CART_MULTI || chf.cart == CHF_CART_MULTI_OLD) {
+			chfRegions[regions++] = (struct retro_memory_descriptor) { 0, chf.m.ram, 0, 0x2800, 0, 0, sizeof(chf.m.ram), NULL };
+		}
+		struct retro_memory_map chfMap = { chfRegions, regions };
+		environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &chfMap);
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -3839,7 +3852,7 @@ void* retro_get_memory_data(unsigned id) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? pv.m.ram : NULL;
 	}
 	if (machine == MACHINE_CHF) {
-		// The F8's 64 bytes of scratchpad, the console's only RAM
+		// The F8's 64 bytes of scratchpad; the memory map gives achievements a cartridge's RAM too
 		return id == RETRO_MEMORY_SYSTEM_RAM ? chf.m.cpu.r : NULL;
 	}
 	if (machine == MACHINE_ASTRO) {
