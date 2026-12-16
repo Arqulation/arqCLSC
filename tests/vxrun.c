@@ -18,7 +18,9 @@
 // second) and angle (of 360). SHOTS=n keeps every nth frame's picture too, as picture.ppm.<frame>.
 // REPLAY=f saves a state after frame f, and once the run ends loads it into a second machine, runs the
 // frames after f again with the same input, and checks each one's picture and sound against the first
-// run's (exit 3 if any differs).
+// run's (exit 3 if any differs). SCALE=n draws the picture n times as large (1 to VX_SCALES), LINE=n and
+// GLOW=n set the beam's spot; with RESCALE=n the replay draws at that scale instead, its sound and machine
+// checked against the first run's (its pictures, at another size, are only counted as differing).
 #include "vectrex/vectrex.h"
 
 #include <stdio.h>
@@ -49,19 +51,19 @@ static void writePicture(const struct Vx* o, const char* path) {
 	if (!f) {
 		return;
 	}
-	int const n = VX_WIDTH * VX_HEIGHT;
-	fprintf(f, "P6\n%d %d\n255\n", o->eyes ? 2 * VX_WIDTH : VX_WIDTH, VX_HEIGHT);
-	for (int y = 0; y < VX_HEIGHT; y++) {
-		for (int x = 0; x < (o->eyes ? 2 * VX_WIDTH : VX_WIDTH); x++) {
+	int const w = o->width, h = o->height, n = w * h;
+	fprintf(f, "P6\n%d %d\n255\n", o->eyes ? 2 * w : w, h);
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < (o->eyes ? 2 * w : w); x++) {
 			uint8_t rgb[3];
 			if (o->eyes) {
 				// The left eye's picture, then the right's
-				int const eye = x >= VX_WIDTH, i = y * VX_WIDTH + x % VX_WIDTH;
+				int const eye = x >= w, i = y * w + x % w;
 				for (int c = 0; c < 3; c++) {
 					rgb[c] = o->eyes[(eye * 3 + c) * n + i];
 				}
 			} else {
-				rgb[0] = rgb[1] = rgb[2] = o->picture[y * VX_WIDTH + x];
+				rgb[0] = rgb[1] = rgb[2] = o->picture[y * w + x];
 			}
 			fwrite(rgb, 1, 3, f);
 		}
@@ -71,9 +73,9 @@ static void writePicture(const struct Vx* o, const char* path) {
 
 static uint32_t pictureCrc(const struct Vx* o) {
 	if (o->eyes) {
-		return (uint32_t) crc32(0, o->eyes, (uInt) (VX_EYE_PLANES * VX_WIDTH * VX_HEIGHT));
+		return (uint32_t) crc32(0, o->eyes, (uInt) (VX_EYE_PLANES * o->width * o->height));
 	}
-	return (uint32_t) crc32(0, o->picture, (uInt) (VX_WIDTH * VX_HEIGHT));
+	return (uint32_t) crc32(0, o->picture, (uInt) (o->width * o->height));
 }
 
 struct Input {
@@ -158,6 +160,14 @@ int main(int argc, char** argv) {
 	}
 	unsigned const port1 = getenv("PORT1") && !strcmp(getenv("PORT1"), "pen") ? VX_LIGHT_PEN : VX_CONTROLLER;
 	vxPlugFirst(&vx, port1);
+	unsigned const scale = getenv("SCALE") ? (unsigned) atoi(getenv("SCALE")) : 1;
+	unsigned const rescale = getenv("RESCALE") ? (unsigned) atoi(getenv("RESCALE")) : scale;
+	unsigned const lineWidth = getenv("LINE") ? (unsigned) atoi(getenv("LINE")) : 1;
+	unsigned const glow = getenv("GLOW") ? (unsigned) atoi(getenv("GLOW")) : 0;
+	if (!vxSetScale(&vx, scale)) {
+		return 1;
+	}
+	vxSetSpot(&vx, lineWidth, glow);
 	vx.followAlways = getenv("FOLLOW") && atoi(getenv("FOLLOW"));
 	static const char* const port2Names[] = { "controller", "light pen", "3D imager" };
 	fprintf(stderr, "cart: %zu bytes%s%s%s; outlets: %s, %s\n", gameSize,
@@ -182,6 +192,7 @@ int main(int argc, char** argv) {
 	int const frames = atoi(argv[2]);
 	long const replayAt = getenv("REPLAY") ? atol(getenv("REPLAY")) : -1;
 	uint8_t* state = NULL;
+	size_t stateSize = 0;
 	uint8_t savedButtons[2] = { 0, 0 };
 	int8_t savedStick[2][2] = { { 0, 0 }, { 0, 0 } };
 	bool savedPenDown = false;
@@ -214,7 +225,8 @@ int main(int argc, char** argv) {
 			writePicture(&vx, path);
 		}
 		if (frame == replayAt) {
-			state = malloc(vxStateSize(&vx));
+			stateSize = vxStateSize(&vx);
+			state = malloc(stateSize);
 			if (state) {
 				vxSaveState(&vx, state);
 				memcpy(savedButtons, vx.buttons, sizeof savedButtons);
@@ -242,10 +254,14 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		vxPlugFirst(&again, port1);
+		if (!vxSetScale(&again, rescale)) {
+			return 1;
+		}
+		vxSetSpot(&again, lineWidth, glow);
 		again.followAlways = vx.followAlways;
 		vxPower(&again);
 		again.m.frame = 12345;
-		if (!vxLoadState(&again, state, vxStateSize(&again))) {
+		if (!vxLoadState(&again, state, stateSize)) {
 			fprintf(stderr, "replay: state refused\n");
 			return 3;
 		}
@@ -254,18 +270,38 @@ int main(int argc, char** argv) {
 		again.penDown = savedPenDown;
 		again.penX = savedPen[0];
 		again.penY = savedPen[1];
-		int same = 0;
+		int same = 0, otherPictures = 0;
 		for (long frame = replayAt + 1; frame < frames; frame++) {
 			applyInputs(&again, frame);
 			vxRunFrame(&again);
 			uint32_t const crc = pictureCrc(&again);
-			if (crc != pictureCrcs[frame] || soundCrc(&again) != soundCrcs[frame]) {
+			if (rescale != scale && soundCrc(&again) == soundCrcs[frame]) {
+				otherPictures += crc != pictureCrcs[frame];
+			} else if (crc != pictureCrcs[frame] || soundCrc(&again) != soundCrcs[frame]) {
 				fprintf(stderr, "replay: frame %ld differs (picture %08lx, not %08lx)\n", frame, (unsigned long) crc,
 					(unsigned long) pictureCrcs[frame]);
 				status = 3;
 				break;
 			}
 			same++;
+		}
+		if (!status && rescale != scale) {
+			// The machines must have come out the same: their states at one scale
+			vxSetScale(&vx, 1);
+			vxSetScale(&again, 1);
+			size_t const size = vxStateSize(&vx);
+			uint8_t* const a = malloc(size);
+			uint8_t* const b = malloc(vxStateSize(&again));
+			if (a && b && size == vxStateSize(&again)) {
+				vxSaveState(&vx, a);
+				vxSaveState(&again, b);
+				size_t const machine = 8 + sizeof(struct VxMachine);
+				fprintf(stderr, "rescaled replay at %ux: sound same, %d pictures differ, machine %s\n", rescale,
+					otherPictures, memcmp(a, b, machine) ? "DIFFERS" : "same");
+				if (memcmp(a, b, machine)) status = 3;
+			}
+			free(a);
+			free(b);
 		}
 		if (!status) {
 			fprintf(stderr, "replay: %d frames the same\n", same);

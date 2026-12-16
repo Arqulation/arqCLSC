@@ -30,6 +30,8 @@ static const uint32_t narrowRedRoms[] = { 0xB2313487 };
 // The one with 2K of RAM at $2000
 static const uint32_t ram2000Roms[] = { 0x9F62E167 };
 static const char stateMagic[8] = { 'A', 'R', 'Q', 'V', 'E', 'C', 'X', '2' };
+// A state whose picture is at a larger scale: this, its last byte the scale's digit
+static const char scaledMagic[8] = { 'A', 'R', 'Q', 'V', 'X', 'S', '2', '1' };
 
 // Port B's lines: the multiplexer off (/SWITCH), its channel (bits 2-1: Y, zero reference, brightness,
 // sound), the PSG's BC1 and BDIR, the comparator's output (an input), the cartridge's bank line, RAMP
@@ -159,8 +161,8 @@ static uint8_t brightness(int32_t energy) {
 }
 
 static inline void plot(struct Vx* o, int32_t x, int32_t y, uint8_t b) {
-	if ((uint32_t) x < VX_WIDTH && (uint32_t) y < VX_HEIGHT) {
-		uint8_t* const p = &o->picture[y * VX_WIDTH + x];
+	if ((uint32_t) x < (uint32_t) o->width && (uint32_t) y < (uint32_t) o->height) {
+		uint8_t* const p = &o->picture[y * o->width + x];
 		if (*p < b) *p = b;
 	}
 }
@@ -168,43 +170,119 @@ static inline void plot(struct Vx* o, int32_t x, int32_t y, uint8_t b) {
 // With the imager: the light through the disc's colour (ink: the eye times 3 plus the colour's place on
 // the disc) into that eye's picture
 static inline void plotInk(struct Vx* o, int32_t x, int32_t y, uint8_t b, unsigned ink) {
-	if ((uint32_t) x < VX_WIDTH && (uint32_t) y < VX_HEIGHT) {
+	if ((uint32_t) x < (uint32_t) o->width && (uint32_t) y < (uint32_t) o->height) {
 		unsigned const eye = ink / 3;
 		const uint8_t* const filter = filters[discs[o->disc].filter[ink % 3]];
-		uint8_t* const p = &o->eyes[eye * 3 * VX_WIDTH * VX_HEIGHT + y * VX_WIDTH + x];
+		size_t const plane = o->plane;
+		uint8_t* const p = &o->eyes[eye * 3 * plane + (size_t) y * (size_t) o->width + (size_t) x];
 		for (unsigned c = 0; c < 3; c++) {
 			uint8_t const v = (uint8_t) (b * filter[c] / 255);
-			if (p[c * VX_WIDTH * VX_HEIGHT] < v) p[c * VX_WIDTH * VX_HEIGHT] = v;
+			if (p[c * plane] < v) p[c * plane] = v;
 		}
 	}
 }
 
-// Where an integrator's output falls, in 1/16 pixels across and down
-static inline int32_t screenX(int32_t x) {
-	return CENTRE_X + ((x * BEAM_SCALE) >> 16);
+static inline void plotAny(struct Vx* o, int32_t x, int32_t y, uint8_t b, unsigned ink) {
+	if (o->eyes) plotInk(o, x, y, b, ink);
+	else plot(o, x, y, b);
 }
 
-static inline int32_t screenY(int32_t y) {
-	return CENTRE_Y - ((y * BEAM_SCALE) >> 16);
+// Where an integrator's output falls, in 1/16 pixels of the picture across and down (at 1x, 2640/65536
+// of a 1/16 pixel a step; at a larger scale that many times as far from the centre)
+static inline int32_t screenX(const struct Vx* o, int32_t x) {
+	return o->centreX + ((x * o->beamScale) >> 16);
+}
+
+static inline int32_t screenY(const struct Vx* o, int32_t y) {
+	return o->centreY - ((y * o->beamScale) >> 16);
+}
+
+// The beam's spot across a line, wider than a pixel or glowing: from its first pixel (an offset from the
+// line's own), how bright each is
+struct Spot {
+	int32_t from, count;
+	uint8_t level[2 * VX_GLOW_WIDEST + 2 * VX_LINE_WIDEST + 2];
+};
+
+// The spot for a line of brightness b: its width and glow (each made wider by the line's length over its
+// longer side, so a slanting line is as wide as a level one), the glow fading out from half the
+// brightness
+static void spotFor(const struct Vx* o, struct Spot* spot, uint8_t b, int32_t adx, int32_t ady) {
+	int32_t const major = adx > ady ? adx : ady;
+	int32_t width = o->lineWidth, glow = o->glow;
+	if (major && adx && ady) {
+		// The line's length over its longer side, in 1/256 (1 to 1.41)
+		uint32_t const n = (uint32_t) (((uint64_t) adx * (uint64_t) adx + (uint64_t) ady * (uint64_t) ady) * 65536 /
+			((uint64_t) major * (uint64_t) major));
+		uint32_t r = 256;
+		while ((r + 1) * (r + 1) <= n) r++;
+		width = (int32_t) ((width * r + 128) >> 8);
+		glow = (int32_t) ((glow * r + 128) >> 8);
+		if (width > VX_LINE_WIDEST + 1) width = VX_LINE_WIDEST + 1;
+		if (glow > VX_GLOW_WIDEST + 1) glow = VX_GLOW_WIDEST + 1;
+	}
+	spot->from = -(width - 1) / 2 - glow;
+	spot->count = width + 2 * glow;
+	for (int32_t i = 0; i < spot->count; i++) {
+		int32_t const d = i < glow ? glow - i : i >= glow + width ? i - glow - width + 1 : 0;
+		spot->level[i] = (uint8_t) (d ? b * (glow + 1 - d) / (2 * (glow + 1)) : b);
+	}
+}
+
+// A wide or glowing line: at each of its points the spot across it, along X for a line more up and down
+// than across, else along Y; a spot alone a square of it
+static __attribute__((noinline)) void drawWide(struct Vx* o, int32_t ax, int32_t ay, int32_t dx, int32_t dy, int32_t steps, uint8_t b,
+	unsigned ink) {
+	int32_t const adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+	struct Spot spot;
+	spotFor(o, &spot, b, adx, ady);
+	if (!steps) {
+		int32_t const x = ax >> 4, y = ay >> 4;
+		for (int32_t j = 0; j < spot.count; j++) {
+			for (int32_t i = 0; i < spot.count; i++) {
+				uint8_t const level = spot.level[i] < spot.level[j] ? spot.level[i] : spot.level[j];
+				if (level) plotAny(o, x + spot.from + i, y + spot.from + j, level, ink);
+			}
+		}
+		return;
+	}
+	bool const acrossX = ady > adx;
+	int32_t px = ax * 4096, py = ay * 4096;
+	int32_t const sx = dx * 4096 / steps, sy = dy * 4096 / steps;
+	for (int32_t n = 0; n <= steps; n++) {
+		int32_t const x = px >> 16, y = py >> 16;
+		for (int32_t i = 0; i < spot.count; i++) {
+			if (!spot.level[i]) continue;
+			if (acrossX) plotAny(o, x + spot.from + i, y, spot.level[i], ink);
+			else plotAny(o, x, y + spot.from + i, spot.level[i], ink);
+		}
+		px += sx;
+		py += sy;
+	}
 }
 
 // The beam swept from one place to another in dt quarter cycles: the energy each pixel gets is the
-// brightness times the time the beam spends on it
+// brightness times the time the beam spends on it, a pixel being one of the picture at 1x (so a line is
+// as bright at every scale)
 static void drawLine(struct Vx* o, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t dt,
 	unsigned ink) {
-	int32_t const ax = screenX(x0), ay = screenY(y0), bx = screenX(x1), by = screenY(y1);
+	int32_t const ax = screenX(o, x0), ay = screenY(o, y0), bx = screenX(o, x1), by = screenY(o, y1);
 	int32_t const dx = bx - ax, dy = by - ay;
 	int32_t const adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
 	int32_t const length = adx > ady ? adx : ady;
-	uint8_t const b = brightness(o->m.shZ * dt * 7 / (length > 16 ? length : 16));
+	int32_t const unit = 16 * o->scale;
+	uint8_t const b = brightness(o->m.shZ * dt * 7 * o->scale / (length > unit ? length : unit));
 	if (!b) return;
 	int32_t steps = length >> 4;
-	if (!steps) {
-		if (o->eyes) plotInk(o, ax >> 4, ay >> 4, b, ink);
-		else plot(o, ax >> 4, ay >> 4, b);
+	if (steps > 4096) steps = 4096;
+	if (o->lineWidth > 1 || o->glow) {
+		drawWide(o, ax, ay, dx, dy, steps, b, ink);
 		return;
 	}
-	if (steps > 4096) steps = 4096;
+	if (!steps) {
+		plotAny(o, ax >> 4, ay >> 4, b, ink);
+		return;
+	}
 	int32_t px = ax * 4096, py = ay * 4096;
 	int32_t const sx = dx * 4096 / steps, sy = dy * 4096 / steps;
 	if (o->eyes) {
@@ -226,8 +304,9 @@ static void drawLine(struct Vx* o, int32_t x0, int32_t y0, int32_t x1, int32_t y
 static void drawDot(struct Vx* o) {
 	struct VxMachine* const m = &o->m;
 	uint8_t const b = brightness(m->shZ * m->dwell * 7 / 16);
-	if (o->eyes) plotInk(o, screenX(m->beamX) >> 4, screenY(m->beamY) >> 4, b, o->ink);
-	else plot(o, screenX(m->beamX) >> 4, screenY(m->beamY) >> 4, b);
+	int32_t const x = screenX(o, m->beamX), y = screenY(o, m->beamY);
+	if (o->lineWidth > 1 || o->glow) drawWide(o, x, y, 0, 0, 0, b, o->ink);
+	else plotAny(o, x >> 4, y >> 4, b, o->ink);
 }
 
 // Where the light pen is held, in the integrators' steps
@@ -387,8 +466,9 @@ static void fadePlane(uint8_t* p, int n) {
 }
 
 static void fade(struct Vx* o) {
-	if (o->eyes) fadePlane(o->eyes, VX_EYE_PLANES * VX_WIDTH * VX_HEIGHT);
-	else fadePlane(o->picture, VX_WIDTH * VX_HEIGHT);
+	int const plane = o->width * o->height;
+	if (o->eyes) fadePlane(o->eyes, VX_EYE_PLANES * plane);
+	else fadePlane(o->picture, plane);
 }
 
 // --- The sound
@@ -894,7 +974,7 @@ bool vxPlug(struct Vx* o, unsigned port2, unsigned disc) {
 	o->port2 = (uint8_t) (port2 <= VX_IMAGER ? port2 : VX_CONTROLLER);
 	o->disc = (uint8_t) (disc <= VX_DISC_NARROW_RED ? disc : VX_DISC_EVEN);
 	if (o->port2 == VX_IMAGER) {
-		o->eyes = calloc(VX_EYE_PLANES, VX_WIDTH * VX_HEIGHT);
+		o->eyes = calloc(VX_EYE_PLANES, (size_t) o->width * o->height);
 		if (!o->eyes) {
 			o->port2 = VX_CONTROLLER;
 			return false;
@@ -910,7 +990,80 @@ void vxPlugFirst(struct Vx* o, unsigned port1) {
 	o->pens = o->port1 == VX_LIGHT_PEN || o->port2 == VX_LIGHT_PEN;
 }
 
+// The picture's size and the beam's place on it at a scale
+static void setSize(struct Vx* o, unsigned scale) {
+	o->scale = (uint8_t) scale;
+	o->width = VX_WIDTH * (int32_t) scale;
+	o->height = VX_HEIGHT * (int32_t) scale;
+	o->plane = (size_t) o->width * (size_t) o->height;
+	o->centreX = CENTRE_X * (int32_t) scale;
+	o->centreY = CENTRE_Y * (int32_t) scale;
+	o->beamScale = BEAM_SCALE * (int32_t) scale;
+}
+
+// A plane of the picture at one scale redrawn at another: each pixel the brightest of those it covers
+// (one, from a smaller scale)
+static void rescale(const uint8_t* from, unsigned fromScale, uint8_t* to, unsigned toScale) {
+	int32_t const width = VX_WIDTH * (int32_t) toScale, height = VX_HEIGHT * (int32_t) toScale;
+	int32_t const fromWidth = VX_WIDTH * (int32_t) fromScale;
+	for (int32_t y = 0; y < height; y++) {
+		int32_t const y0 = y * (int32_t) fromScale / (int32_t) toScale;
+		int32_t y1 = (y + 1) * (int32_t) fromScale / (int32_t) toScale;
+		if (y1 <= y0) y1 = y0 + 1;
+		for (int32_t x = 0; x < width; x++) {
+			int32_t const x0 = x * (int32_t) fromScale / (int32_t) toScale;
+			int32_t x1 = (x + 1) * (int32_t) fromScale / (int32_t) toScale;
+			if (x1 <= x0) x1 = x0 + 1;
+			uint8_t most = 0;
+			for (int32_t j = y0; j < y1; j++) {
+				for (int32_t i = x0; i < x1; i++) {
+					uint8_t const v = from[j * fromWidth + i];
+					if (v > most) most = v;
+				}
+			}
+			to[y * width + x] = most;
+		}
+	}
+}
+
+bool vxSetScale(struct Vx* o, unsigned scale) {
+	scale = scale < 1 ? 1 : scale > VX_SCALES ? VX_SCALES : scale;
+	if (!o->picture) {
+		o->picture = o->picture1;
+		setSize(o, 1);
+	}
+	if (scale == o->scale) return true;
+	size_t const plane = (size_t) VX_WIDTH * VX_HEIGHT * scale * scale;
+	uint8_t* const picture = scale == 1 ? o->picture1 : malloc(plane);
+	uint8_t* const eyes = o->eyes ? malloc(VX_EYE_PLANES * plane) : NULL;
+	if (!picture || (o->eyes && !eyes)) {
+		if (picture != o->picture1) free(picture);
+		free(eyes);
+		return false;
+	}
+	rescale(o->picture, o->scale, picture, scale);
+	size_t const oldPlane = (size_t) o->width * o->height;
+	for (unsigned i = 0; eyes && i < VX_EYE_PLANES; i++) {
+		rescale(o->eyes + i * oldPlane, o->scale, eyes + i * plane, scale);
+	}
+	if (o->picture != o->picture1) free(o->picture);
+	free(o->eyes);
+	o->picture = picture;
+	o->eyes = eyes;
+	setSize(o, scale);
+	return true;
+}
+
+void vxSetSpot(struct Vx* o, unsigned lineWidth, unsigned glow) {
+	o->lineWidth = (uint8_t) (lineWidth < 1 ? 1 : lineWidth > VX_LINE_WIDEST ? VX_LINE_WIDEST : lineWidth);
+	o->glow = (uint8_t) (glow > VX_GLOW_WIDEST ? VX_GLOW_WIDEST : glow);
+}
+
 void vxUnload(struct Vx* o) {
+	if (o->picture != o->picture1) free(o->picture);
+	o->picture = o->picture1;
+	setSize(o, 1);
+	if (!o->lineWidth) o->lineWidth = 1;
 	free(o->rom);
 	o->rom = NULL;
 	o->romSize = 0;
@@ -950,7 +1103,7 @@ void vxPower(struct Vx* o) {
 	m->discAngle = (uint64_t) 1 << 62;
 	o->linePending = o->penSaw = false;
 	o->ink = 0;
-	if (o->eyes) memset(o->eyes, 0, (size_t) VX_EYE_PLANES * VX_WIDTH * VX_HEIGHT);
+	if (o->eyes) memset(o->eyes, 0, (size_t) VX_EYE_PLANES * o->width * o->height);
 	// The RAM starts clear but for the executive's random seed, which mustn't be 0
 	m->ram[0x7E] = 0x5B;
 	m->ram[0x7F] = 0xA7;
@@ -962,15 +1115,20 @@ void vxPower(struct Vx* o) {
 	m->zero = !vxViaOutCa2(&m->via);
 	m->blank = (uint8_t) vxViaOutCb2(&m->via);
 	m->dacX = asSigned(m->porta);
-	memset(o->picture, 0, sizeof o->picture);
+	memset(o->picture, 0, (size_t) o->width * o->height);
 	vxReset(o);
 	if (o->port2 != VX_CONTROLLER) vxViaInCa1(o, &m->via, 1);
 }
 
-// A state: the machine, the picture (the imager's two eyes' in its place while it's plugged in), and a
-// cartridge's RAM
+// A state: the machine, the picture (the imager's two eyes' in its place while it's plugged in) at the
+// scale it's drawn at, and a cartridge's RAM. At 1x it's as it was before there were scales; at a larger
+// one its magic ends in the scale's digit. One saved at any scale loads at any other, the picture redrawn.
+static size_t pictureSizeAt(const struct Vx* o, unsigned scale) {
+	return (o->eyes ? (size_t) VX_EYE_PLANES : 1u) * VX_WIDTH * VX_HEIGHT * scale * scale;
+}
+
 static size_t pictureSize(const struct Vx* o) {
-	return o->eyes ? (size_t) VX_EYE_PLANES * VX_WIDTH * VX_HEIGHT : (size_t) VX_WIDTH * VX_HEIGHT;
+	return pictureSizeAt(o, o->scale);
 }
 
 size_t vxStateSize(const struct Vx* o) {
@@ -979,6 +1137,10 @@ size_t vxStateSize(const struct Vx* o) {
 
 void vxSaveState(const struct Vx* o, uint8_t* out) {
 	memcpy(out, stateMagic, sizeof stateMagic);
+	if (o->scale > 1) {
+		memcpy(out, scaledMagic, sizeof scaledMagic);
+		out[sizeof scaledMagic - 1] = (uint8_t) ('0' + o->scale);
+	}
 	memcpy(out + sizeof stateMagic, &o->m, sizeof o->m);
 	memcpy(out + sizeof stateMagic + sizeof o->m, o->eyes ? o->eyes : o->picture, pictureSize(o));
 	if (o->ramTo) {
@@ -992,13 +1154,30 @@ static int32_t clampRange(int32_t v, int32_t low, int32_t high) {
 }
 
 bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
-	if (size < vxStateSize(o) || memcmp(in, stateMagic, sizeof stateMagic)) return false;
+	if (size < sizeof stateMagic) return false;
+	unsigned saved = 1;
+	if (memcmp(in, stateMagic, sizeof stateMagic)) {
+		saved = (unsigned) (in[sizeof scaledMagic - 1] - '0');
+		if (memcmp(in, scaledMagic, sizeof scaledMagic - 1) || saved < 2 || saved > VX_SCALES) return false;
+	}
+	size_t const pictureBytes = pictureSizeAt(o, saved);
+	if (size < sizeof stateMagic + sizeof(struct VxMachine) + pictureBytes + (size_t) (o->ramTo - o->ramFrom)) {
+		return false;
+	}
 	struct VxMachine* const m = &o->m;
 	memcpy(m, in + sizeof stateMagic, sizeof *m);
-	memcpy(o->eyes ? o->eyes : o->picture, in + sizeof stateMagic + sizeof *m, pictureSize(o));
+	const uint8_t* const picture = in + sizeof stateMagic + sizeof *m;
+	if (saved == o->scale) {
+		memcpy(o->eyes ? o->eyes : o->picture, picture, pictureSize(o));
+	} else {
+		// Saved at another scale: redrawn at this one
+		size_t const from = pictureBytes / (o->eyes ? VX_EYE_PLANES : 1u), to = pictureSize(o) / (o->eyes ? VX_EYE_PLANES : 1u);
+		for (unsigned i = 0; i < (o->eyes ? (unsigned) VX_EYE_PLANES : 1u); i++) {
+			rescale(picture + i * from, saved, (o->eyes ? o->eyes : o->picture) + i * to, o->scale);
+		}
+	}
 	if (o->ramTo) {
-		memcpy(o->rom + o->ramFrom, in + sizeof stateMagic + sizeof *m + pictureSize(o),
-			(size_t) (o->ramTo - o->ramFrom));
+		memcpy(o->rom + o->ramFrom, picture + pictureBytes, (size_t) (o->ramTo - o->ramFrom));
 	}
 	o->linePending = o->penSaw = false;
 	vx = o;
@@ -1072,7 +1251,7 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 // 11. The picture: lines and spots drawn into 360 by 480 grey levels, each pixel the brighter of what it
 //     held and what the beam gives it: the brightness (Z) times the time the beam spends on the pixel,
 //     saturating and through a square root (brightness()); each frame the picture fades by a quarter, a
-//     phosphor's glow.
+//     phosphor's glow. At a larger scale see note 19.
 // 12. The DAC's sound and the PSG's three channels are mixed at fixed levels (the PSG's at half the
 //     Intellivision's scale, a DAC step at 64) through a DC blocker.
 // 13. A cartridge whose header has "SRAM" at byte 6 (where the year goes) is RAM over $0000-$7FFF, loaded
@@ -1131,3 +1310,14 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 //     command is there; Copy Scratchpad copies at once (the data sheet allows 10 ms). Its 32 bytes are the
 //     save file and keep through power; it starts erased ($FF), as the data sheet doesn't say. Only a
 //     cartridge of 32K or less has one, as PB6 banks a bigger one.
+// 19. The picture at 2x to 4x (vxSetScale): the beam's lines are drawn at that size from the integrators'
+//     own positions, as MAME's vector renderer keeps a frame's lines in the screen's own coordinates and
+//     draws them at the output's size, not enlarged from a smaller picture. A line's energy a pixel is
+//     reckoned in pixels of the 1x picture, so it's as bright at each scale, one pixel wide (a scale's
+//     pixel) unless the spot is made wider (vxSetSpot): its width is across the line, as MAME's beam
+//     width is, measured along the screen's nearer axis and widened by the line's slant, and its glow a
+//     few pixels more each side fading from half the brightness, drawn with the line (MAME's glow is a
+//     filter over the finished picture in its shaders; nothing of it is taken). The light pen is placed
+//     on the 1x picture's pixels at every scale, so a game sees the same pen at each; a state keeps the
+//     picture at its scale (its magic says which), and one at another is redrawn on loading, each pixel
+//     the brightest of those it covers.

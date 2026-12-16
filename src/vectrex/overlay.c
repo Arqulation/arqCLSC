@@ -182,34 +182,33 @@ static inline uint32_t coverEnd(const uint32_t* from, uint32_t i) {
 	return from[i + 1] > from[i] ? from[i + 1] : from[i] + 1;
 }
 
-uint8_t* vxOverlayFromPng(const uint8_t* data, size_t size) {
-	struct Png png;
-	memset(&png, 0, sizeof png);
-	size_t packedSize = 0;
-	uint8_t* const packed = data ? readChunks(&png, data, size, &packedSize) : NULL;
-	if (!packed) return NULL;
-	size_t const bits = (size_t) png.channels * png.depth, stride = ((size_t) png.width * bits + 7) / 8;
+// The PNG area-averaged into width by height: each pixel the average of the PNG's pixels it covers, the
+// nearest one in a direction the PNG has fewer of. Read a row at a time, each of the overlay's rows made
+// as its last PNG row comes, so only a row of sums is kept.
+static uint8_t* average(struct Png* png, const uint8_t* packed, size_t packedSize, uint32_t width, uint32_t height) {
+	size_t const bits = (size_t) png->channels * png->depth, stride = ((size_t) png->width * bits + 7) / 8;
 	size_t const step = bits >= 8 ? bits / 8 : 1;
 	// Each of the overlay's columns and rows covers those of the PNG from its first to before its last
 	// (at least one)
-	uint32_t columnFrom[VX_WIDTH + 1], rowFrom[VX_HEIGHT + 1];
-	for (uint32_t i = 0; i <= VX_WIDTH; i++) {
-		columnFrom[i] = (uint32_t) ((uint64_t) i * png.width / VX_WIDTH);
-	}
-	for (uint32_t i = 0; i <= VX_HEIGHT; i++) {
-		rowFrom[i] = (uint32_t) ((uint64_t) i * png.height / VX_HEIGHT);
-	}
+	uint32_t* const columnFrom = malloc((width + 1) * sizeof(uint32_t));
+	uint32_t* const rowFrom = malloc((height + 1) * sizeof(uint32_t));
 	uint8_t* const rows = calloc(2, stride + 1);
-	uint8_t* const line = malloc((size_t) png.width * 3);
-	uint32_t* const sums = calloc((size_t) VX_WIDTH * VX_HEIGHT * 3, sizeof(uint32_t));
-	uint8_t* out = malloc((size_t) VX_WIDTH * VX_HEIGHT * 3);
+	uint8_t* const line = malloc((size_t) png->width * 3);
+	uint32_t* const sum = calloc((size_t) width * 3, sizeof(uint32_t));
+	uint8_t* out = malloc((size_t) width * height * 3);
 	z_stream z;
 	memset(&z, 0, sizeof z);
-	bool ok = rows && line && sums && out && inflateInit(&z) == Z_OK;
-	z.next_in = packed;
+	bool ok = columnFrom && rowFrom && rows && line && sum && out && inflateInit(&z) == Z_OK;
+	for (uint32_t i = 0; ok && i <= width; i++) {
+		columnFrom[i] = (uint32_t) ((uint64_t) i * png->width / width);
+	}
+	for (uint32_t i = 0; ok && i <= height; i++) {
+		rowFrom[i] = (uint32_t) ((uint64_t) i * png->height / height);
+	}
+	z.next_in = (Bytef*) packed;
 	z.avail_in = (uInt) packedSize;
-	uint32_t firstRow = 0;
-	for (uint32_t y = 0; ok && y < png.height; y++) {
+	uint32_t oy = 0;
+	for (uint32_t y = 0; ok && y < png->height; y++) {
 		uint8_t* const row = rows + (y & 1) * (stride + 1);
 		const uint8_t* const prior = rows + (~y & 1) * (stride + 1);
 		z.next_out = row;
@@ -220,46 +219,110 @@ uint8_t* vxOverlayFromPng(const uint8_t* data, size_t size) {
 		}
 		ok = ok && unfilter(row, prior, stride, step);
 		if (!ok) break;
-		// The row as what it lets through, then added to the overlay's pixels it falls in
-		for (uint32_t x = 0; x < png.width; x++) {
+		// The row as what it lets through, then added to the overlay's row it falls in, which is made
+		// once this is its last (each of several rows over one PNG row in turn)
+		for (uint32_t x = 0; x < png->width; x++) {
 			uint8_t pixel[4];
-			rgba(&png, row + 1, x, pixel);
+			rgba(png, row + 1, x, pixel);
 			for (int c = 0; c < 3; c++) {
 				line[x * 3 + c] = (uint8_t) ((pixel[c] * pixel[3] + 255 * (255 - pixel[3])) / 255);
 			}
 		}
-		while (firstRow < VX_HEIGHT && coverEnd(rowFrom, firstRow) <= y) {
-			firstRow++;
-		}
-		for (uint32_t oy = firstRow; oy < VX_HEIGHT && rowFrom[oy] <= y; oy++) {
-			uint32_t* const sum = sums + (size_t) oy * VX_WIDTH * 3;
-			for (uint32_t ox = 0; ox < VX_WIDTH; ox++) {
+		for (; oy < height && rowFrom[oy] <= y; oy++) {
+			for (uint32_t ox = 0; ox < width; ox++) {
 				for (uint32_t x = columnFrom[ox]; x < coverEnd(columnFrom, ox); x++) {
 					for (int c = 0; c < 3; c++) {
 						sum[ox * 3 + c] += line[x * 3 + c];
 					}
 				}
 			}
-		}
-	}
-	for (uint32_t oy = 0; ok && oy < VX_HEIGHT; oy++) {
-		uint32_t const high = coverEnd(rowFrom, oy) - rowFrom[oy];
-		for (uint32_t ox = 0; ox < VX_WIDTH; ox++) {
-			uint32_t const wide = coverEnd(columnFrom, ox) - columnFrom[ox];
-			for (int c = 0; c < 3; c++) {
-				size_t const i = ((size_t) oy * VX_WIDTH + ox) * 3 + c;
-				out[i] = (uint8_t) (sums[i] / (wide * high));
+			if (coverEnd(rowFrom, oy) > y + 1) break;
+			uint32_t const high = coverEnd(rowFrom, oy) - rowFrom[oy];
+			for (uint32_t ox = 0; ox < width; ox++) {
+				uint32_t const wide = coverEnd(columnFrom, ox) - columnFrom[ox];
+				for (int c = 0; c < 3; c++) {
+					out[((size_t) oy * width + ox) * 3 + c] = (uint8_t) (sum[ox * 3 + c] / (wide * high));
+				}
 			}
+			memset(sum, 0, (size_t) width * 3 * sizeof(uint32_t));
 		}
 	}
+	ok = ok && oy == height;
 	inflateEnd(&z);
-	free(packed);
+	free(columnFrom);
+	free(rowFrom);
 	free(rows);
 	free(line);
-	free(sums);
+	free(sum);
 	if (!ok) {
 		free(out);
 		out = NULL;
+	}
+	return out;
+}
+
+// Where an overlay pixel's centre falls among a smaller picture's n pixels across, of the overlay's size:
+// the pixel before it and how far on to the next (in 1/256)
+static inline void between(uint32_t i, uint32_t n, uint32_t size, uint32_t* at, uint32_t* part) {
+	int64_t const place = ((int64_t) (2 * i + 1) * n * 256) / (2 * (int64_t) size) - 128;
+	if (place <= 0) {
+		*at = 0;
+		*part = 0;
+	} else if (place >= (int64_t) (n - 1) * 256) {
+		*at = n - 1;
+		*part = 0;
+	} else {
+		*at = (uint32_t) (place >> 8);
+		*part = (uint32_t) (place & 255);
+	}
+}
+
+// A picture enlarged to width by height, each pixel between the four nearest (bilinear)
+static uint8_t* enlarge(const uint8_t* in, uint32_t inWidth, uint32_t inHeight, uint32_t width, uint32_t height) {
+	uint8_t* const out = malloc((size_t) width * height * 3);
+	uint32_t* const across = malloc((size_t) width * 2 * sizeof(uint32_t));
+	if (!out || !across) {
+		free(out);
+		free(across);
+		return NULL;
+	}
+	for (uint32_t x = 0; x < width; x++) {
+		between(x, inWidth, width, &across[2 * x], &across[2 * x + 1]);
+	}
+	for (uint32_t y = 0; y < height; y++) {
+		uint32_t y0, fy;
+		between(y, inHeight, height, &y0, &fy);
+		uint32_t const y1 = y0 + 1 < inHeight ? y0 + 1 : y0;
+		const uint8_t* const top = in + (size_t) y0 * inWidth * 3;
+		const uint8_t* const bottom = in + (size_t) y1 * inWidth * 3;
+		uint8_t* const o = out + (size_t) y * width * 3;
+		for (uint32_t x = 0; x < width; x++) {
+			uint32_t const x0 = across[2 * x], fx = across[2 * x + 1], x1 = x0 + 1 < inWidth ? x0 + 1 : x0;
+			for (int c = 0; c < 3; c++) {
+				uint32_t const upper = top[x0 * 3 + c] * (256 - fx) + top[x1 * 3 + c] * fx;
+				uint32_t const lower = bottom[x0 * 3 + c] * (256 - fx) + bottom[x1 * 3 + c] * fx;
+				o[x * 3 + c] = (uint8_t) ((upper * (256 - fy) + lower * fy + 32768) >> 16);
+			}
+		}
+	}
+	free(across);
+	return out;
+}
+
+uint8_t* vxOverlayFromPng(const uint8_t* data, size_t size, unsigned width, unsigned height, bool smooth) {
+	struct Png png;
+	memset(&png, 0, sizeof png);
+	size_t packedSize = 0;
+	uint8_t* const packed = data && width && height ? readChunks(&png, data, size, &packedSize) : NULL;
+	if (!packed) return NULL;
+	uint32_t const inWidth = smooth && png.width < width ? png.width : width;
+	uint32_t const inHeight = smooth && png.height < height ? png.height : height;
+	uint8_t* out = average(&png, packed, packedSize, inWidth, inHeight);
+	free(packed);
+	if (out && (inWidth != width || inHeight != height)) {
+		uint8_t* const larger = enlarge(out, inWidth, inHeight, width, height);
+		free(out);
+		out = larger;
 	}
 	return out;
 }

@@ -27,8 +27,11 @@ enum { VX_CRYSTAL = 6000000, VX_CPU = 4, VX_HZ = VX_CRYSTAL / VX_CPU, VX_FRAME =
 // The beam's time is counted in quarter cycles (crystal clocks), and its analog signals follow the VIA's
 // outputs 51 of them (8.5 us) late
 enum { VX_TICKS = 4, VX_ANALOG_DELAY = 51 };
-// The picture: the screen upright (it's taller than wide, 3 by 4), a grey level per pixel
-enum { VX_WIDTH = 360, VX_HEIGHT = 480 };
+// The picture: the screen upright (it's taller than wide, 3 by 4), a grey level per pixel; drawn at up to
+// VX_SCALES times that across and down, the lines from the beam's own positions
+enum { VX_WIDTH = 360, VX_HEIGHT = 480, VX_SCALES = 4 };
+// The beam's spot: up to VX_LINE_WIDEST pixels across, with a glow up to VX_GLOW_WIDEST pixels past it
+enum { VX_LINE_WIDEST = 4, VX_GLOW_WIDEST = 3 };
 // The PSG steps every 8 cycles; a sample is 4 steps (46,875 a second)
 enum { VX_PSG_STEP = 8, VX_SOUND_TICK = 32, VX_SOUND_MAX = VX_FRAME / VX_SOUND_TICK + 2 };
 // A controller's buttons, as given to the machine; held is 1
@@ -110,9 +113,15 @@ struct Vx {
 	// positive, 0 centred)
 	uint8_t buttons[2];
 	int8_t stick[2][2];
-	// The picture (grey levels, the phosphor's glow fading a quarter each frame) and the frame's sound
-	// (stereo pairs)
-	uint8_t picture[VX_WIDTH * VX_HEIGHT];
+	// The picture (grey levels, the phosphor's glow fading a quarter each frame): width by height, scale
+	// times VX_WIDTH by VX_HEIGHT, in picture1 at 1x and allocated larger; the beam's spot, lineWidth
+	// pixels across with glow more each side (1 and 0 the plain one); and the frame's sound (stereo pairs)
+	uint8_t* picture;
+	uint8_t picture1[VX_WIDTH * VX_HEIGHT];
+	int32_t width, height, centreX, centreY, beamScale;
+	// width times height, for the imager's planes
+	size_t plane;
+	uint8_t scale, lineWidth, glow;
 	int16_t samples[VX_SOUND_MAX * 2];
 	int soundFrames;
 	// The cycle the VIA's current run started at (not saved: set before each instruction)
@@ -124,7 +133,8 @@ struct Vx {
 	uint8_t port1, port2, disc;
 	bool eepromCart, ramCart, pens;
 	uint16_t ramFrom, ramTo;
-	// The light pen as the player holds it: against the screen or not, and where (the picture's pixels)
+	// The light pen as the player holds it: against the screen or not, and where (pixels of the picture at
+	// 1x, whatever its scale, so the game sees the same at each)
 	bool penDown;
 	int16_t penX, penY;
 	// The imager's picture in place of the grey one (VX_EYE_PLANES planes the picture's size), allocated
@@ -160,6 +170,13 @@ bool vxPlug(struct Vx*, unsigned port2, unsigned disc);
 // one in the second outlet gives its place to a controller)
 void vxPlugFirst(struct Vx*, unsigned port1);
 void vxUnload(struct Vx*);
+// Draws the picture at a scale, 1 to VX_SCALES (1 as loaded), what's on it now carried over; false if the
+// larger picture can't be allocated (it stays as it was). Only the picture changes: the game, the machine
+// in its states and the light pen's place are the same at every scale.
+bool vxSetScale(struct Vx*, unsigned scale);
+// The beam's spot: its width in the picture's pixels (1 to VX_LINE_WIDEST) and its glow (0 to
+// VX_GLOW_WIDEST pixels each side, fading out)
+void vxSetSpot(struct Vx*, unsigned lineWidth, unsigned glow);
 void vxPower(struct Vx*);
 void vxReset(struct Vx*);
 void vxRunFrame(struct Vx*);

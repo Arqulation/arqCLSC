@@ -96,6 +96,11 @@ static bool vxOverlayOn = true;
 static enum { VX_VIEW_LEFT, VX_VIEW_RIGHT, VX_VIEW_ANAGLYPH, VX_VIEW_SIDE } vxView;
 static bool vxPenGun, vxCrosshair = true;
 static int vxAimX = -1, vxAimY = -1;
+// The Vectrex's picture as shown when it's drawn larger than 1x (allocated for its scale: at 1x it's
+// video), the game's path (for its overlay, made again at another scale), and the scale chosen
+static uint16_t* vxFrame;
+static char* vxGamePath;
+static unsigned vxScale = 1;
 // The Astrocade's light pen: whether one is in its socket and on what (the pointer or the light gun), whether
 // its cross is drawn, and where it points (-1 off the picture)
 static bool astroPen, astroPenGun, astroCrosshair = true;
@@ -208,6 +213,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"The board's write protect switch: On makes its RAM read only, as for a program kept in it; the BASICs "
 		"that run from it need it Off.",
 		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_clsc_vx_resolution", "Resolution", NULL,
+		"How many times 360 by 480 the Vectrex's picture is drawn at, its lines drawn there from the beam's "
+		"own path, sharper on a big screen; the game runs as it does at 1x. 4x takes the most memory and time.",
+		NULL, "video", { { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { NULL, NULL } }, "1x" },
 	{ "arq_clsc_vc_brightness", "Background Brightness", NULL,
 		"Full: the screen and the background's bars as bright as the objects, as the Fountain and some other "
 		"clones show them. Half: at half brightness, as WinArcadia's guide has the Interton VC 4000 itself show "
@@ -222,6 +231,16 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Tints the picture with the game's overlay, a PNG named as the game is, beside it or in the system "
 		"folder's vectrex folder; Off shows it without.",
 		NULL, "video", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_clsc_vx_line_width", "Line Width", NULL,
+		"How many of the picture's pixels across the beam draws its lines and spots, for lines as bold as at "
+		"1x at a higher resolution. Each pixel more costs about as much drawing again as the lines take.",
+		NULL, "video", { { "1", "1 Pixel" }, { "2", "2 Pixels" }, { "3", "3 Pixels" }, { "4", "4 Pixels" }, { NULL, NULL } },
+		"1" },
+	{ "arq_clsc_vx_glow", "Line Glow", NULL,
+		"A soft glow each side of the beam's lines and spots, fading from half their brightness over that many "
+		"pixels, as a phosphor's light spreads. Each pixel of it costs about twice the drawing a pixel of width does.",
+		NULL, "video", { { "0", "Off" }, { "1", "1 Pixel" }, { "2", "2 Pixels" }, { "3", "3 Pixels" }, { NULL, NULL } },
+		"0" },
 	{ "arq_clsc_intv_swap", "Swap Controllers", NULL,
 		"Off: controller 1 is the left hand controller, as most games want. On: it's the right one, for the "
 		"games played from there.",
@@ -275,7 +294,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 
 static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The console's model and region." },
-	{ "video", "Video", "The VC 4000's background, and the Vectrex's 3D imager pictures and overlays." },
+	{ "video", "Video", "The VC 4000's background, and the Vectrex's resolution, lines, 3D imager pictures and overlays." },
 	{ "input", "Input", "Which controller plays first, the keypad, and the Vectrex's controller ports." },
 	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's and the Astrocade's light pens." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
@@ -449,9 +468,10 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 	}
 	if (machine == MACHINE_VX) {
 		// The screen stands upright, 3 wide by 4 high (the imager's two side by side, 6 by 4)
+		// at its scale, up to the largest
 		unsigned const wide = vx.eyes && vxView == VX_VIEW_SIDE ? 2 : 1;
-		info->geometry = (struct retro_game_geometry) { wide * VX_WIDTH, VX_HEIGHT, (vx.eyes ? 2 : 1) * VX_WIDTH,
-			VX_HEIGHT, wide * 3.0f / 4.0f };
+		info->geometry = (struct retro_game_geometry) { wide * (unsigned) vx.width, (unsigned) vx.height,
+			(vx.eyes ? 2 : 1) * VX_WIDTH * VX_SCALES, VX_HEIGHT * VX_SCALES, wide * 3.0f / 4.0f };
 		info->timing.fps = vxFps();
 		info->timing.sample_rate = vxSoundHz();
 		return;
@@ -886,6 +906,37 @@ static void giveDescriptors(void) {
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
 }
 
+// A Vectrex option's number (its value's first digit), fallback when it has none
+static unsigned vxOptionNumber(const char* key, unsigned fallback) {
+	struct retro_variable var = { key, NULL };
+	if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && var.value[0] >= '0' &&
+		var.value[0] <= '9') {
+		return (unsigned) (var.value[0] - '0');
+	}
+	return fallback;
+}
+
+static uint8_t* vxOverlayFor(const char* path);
+
+// The Vectrex's picture drawn at the scale chosen (or the largest there's memory for), its frame and its
+// overlay made for that size
+static void vxUseScale(void) {
+	unsigned scale = vxScale;
+	while (scale > 1 && !vxSetScale(&vx, scale)) {
+		scale--;
+	}
+	if (scale == 1) {
+		vxSetScale(&vx, 1);
+	}
+	free(vxFrame);
+	vxFrame = NULL;
+	while (vx.scale > 1 && !(vxFrame = malloc((vx.eyes ? 2u : 1u) * (size_t) vx.width * vx.height * sizeof(uint16_t)))) {
+		vxSetScale(&vx, vx.scale - 1u);
+	}
+	free(vxOverlay);
+	vxOverlay = vxOverlayFor(vxGamePath);
+}
+
 static void readOptions(void) {
 	swapControllers = optionIs(environ_cb, "arq_clsc_intv_swap", "enabled");
 	swapJoysticks = optionIs(environ_cb, "arq_clsc_o2_swap", "enabled");
@@ -909,6 +960,17 @@ static void readOptions(void) {
 	vxOverlayOn = !optionIs(environ_cb, "arq_clsc_vx_overlay", "disabled");
 	vxPenGun = optionIs(environ_cb, "arq_clsc_vx_pen", "lightgun");
 	vxCrosshair = !optionIs(environ_cb, "arq_clsc_vx_crosshair", "disabled");
+	vxSetSpot(&vx, vxOptionNumber("arq_clsc_vx_line_width", 1), vxOptionNumber("arq_clsc_vx_glow", 0));
+	unsigned const scale = vxOptionNumber("arq_clsc_vx_resolution", 1);
+	if (scale != vxScale) {
+		vxScale = scale;
+		if (loaded && machine == MACHINE_VX) {
+			vxUseScale();
+			struct retro_system_av_info info;
+			retro_get_system_av_info(&info);
+			environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &info.geometry);
+		}
+	}
 	// Off unless chosen, as when the frontend gives no value
 	astroPenGun = optionIs(environ_cb, "arq_clsc_astro_pen", "lightgun");
 	bool const pen = astroPenGun || optionIs(environ_cb, "arq_clsc_astro_pen", "pointer");
@@ -1921,10 +1983,21 @@ static uint16_t crossOver(uint16_t under, bool down) {
 	return light > 93 ? (down ? 0x0000 : 0x4208) : (down ? 0xFFFF : 0x8410);
 }
 
-// A small cross where a light pen points on the picture in `video` (`width` by `height`), standing out from
-// what it's over, and stronger while it's against the screen (a mouse's pointer, unlike the pen in a
-// player's hand, can't be seen)
-static void drawCrosshair(int width, int height, int aimX, int aimY, bool down) {
+// A pixel of the cross, scale by scale of the picture in `out` (its rows `stride` long)
+static void crossPixel(uint16_t* out, int stride, int x, int y, int scale, bool down) {
+	for (int j = 0; j < scale; j++) {
+		for (int i = 0; i < scale; i++) {
+			uint16_t* const p = &out[(y * scale + j) * stride + x * scale + i];
+			*p = crossOver(*p, down);
+		}
+	}
+}
+
+// A small cross where a light pen points on a picture (`width` by `height`, drawn `scale` times that in
+// `out`, whose rows are `stride` long), standing out from what it's over, and stronger while it's against
+// the screen (a mouse's pointer, unlike the pen in a player's hand, can't be seen)
+static void drawCrosshairIn(uint16_t* out, int stride, int width, int height, int scale, int aimX, int aimY,
+	bool down) {
 	if (aimX < 0) {
 		return;
 	}
@@ -1934,54 +2007,62 @@ static void drawCrosshair(int width, int height, int aimX, int aimY, bool down) 
 		}
 		int const x = aimX + d, y = aimY + d;
 		if (x >= 0 && x < width) {
-			uint16_t* const p = &video[aimY * width + x];
-			*p = crossOver(*p, down);
+			crossPixel(out, stride, x, aimY, scale, down);
 		}
 		if (y >= 0 && y < height) {
-			uint16_t* const p = &video[y * width + aimX];
-			*p = crossOver(*p, down);
+			crossPixel(out, stride, aimX, y, scale, down);
 		}
 	}
 }
 
-// The Vectrex's light pen
+static void drawCrosshair(int width, int height, int aimX, int aimY, bool down) {
+	drawCrosshairIn(video, width, width, height, 1, aimX, aimY, down);
+}
+
+// The Vectrex's light pen, in pixels of the 1x picture at any scale (with the imager's two pictures side
+// by side, of whichever one it points at)
 static void readPen(void) {
 	bool down;
-	aimPen(vxPenGun, VX_WIDTH, VX_HEIGHT, &vxAimX, &vxAimY, &down);
+	aimPen(vxPenGun, (vx.eyes && vxView == VX_VIEW_SIDE ? 2 : 1) * VX_WIDTH, VX_HEIGHT, &vxAimX, &vxAimY, &down);
 	vx.penDown = down;
 	if (vxAimX >= 0) {
-		vx.penX = (int16_t) vxAimX;
+		vx.penX = (int16_t) (vxAimX % VX_WIDTH);
 		vx.penY = (int16_t) vxAimY;
 	}
 }
 
-// The Vectrex's picture to show: the grey one (through the overlay when there is one), or the imager's
-static void vxVideo(void) {
-	unsigned const n = VX_WIDTH * VX_HEIGHT;
+// The Vectrex's picture to show, at its scale, into out: the grey one (through the overlay when there is
+// one), or the imager's
+static void vxVideo(uint16_t* restrict out) {
+	size_t const width = (size_t) vx.width, height = (size_t) vx.height, n = width * height;
+	// Through locals the compiler knows don't overlap the frame, and with size_t indices it knows don't
+	// wrap, so the loops vectorise as they did when the size was a constant
+	const uint8_t* restrict const picture = vx.picture;
+	const uint8_t* restrict const overlay = vxOverlay;
 	if (vx.eyes) {
-		const uint8_t* const left = vx.eyes;
-		const uint8_t* const right = vx.eyes + 3 * n;
+		const uint8_t* restrict const left = vx.eyes;
+		const uint8_t* restrict const right = vx.eyes + 3 * n;
 		if (vxView == VX_VIEW_ANAGLYPH) {
 			// The left eye's light in red, the right's in green and blue
-			for (unsigned i = 0; i < n; i++) {
+			for (size_t i = 0; i < n; i++) {
 				uint8_t const l = MOST(MOST(left[i], left[n + i]), left[2 * n + i]);
 				uint8_t const r = MOST(MOST(right[i], right[n + i]), right[2 * n + i]);
-				video[i] = (uint16_t) ((l >> 3) << 11 | (r >> 2) << 5 | r >> 3);
+				out[i] = (uint16_t) ((l >> 3) << 11 | (r >> 2) << 5 | r >> 3);
 			}
 			return;
 		}
-		unsigned const wide = vxView == VX_VIEW_SIDE ? 2 : 1;
+		size_t const wide = vxView == VX_VIEW_SIDE ? 2 : 1;
 		for (unsigned eye = 0; eye < 2; eye++) {
 			if (wide == 1 && eye != (vxView == VX_VIEW_RIGHT)) {
 				continue;
 			}
-			const uint8_t* const p = eye ? right : left;
-			unsigned const offset = wide == 2 ? eye * VX_WIDTH : 0;
-			for (unsigned y = 0; y < VX_HEIGHT; y++) {
-				uint16_t* const out = video + y * wide * VX_WIDTH + offset;
-				for (unsigned x = 0; x < VX_WIDTH; x++) {
-					unsigned const i = y * VX_WIDTH + x;
-					out[x] = (uint16_t) ((p[i] >> 3) << 11 | (p[n + i] >> 2) << 5 | p[2 * n + i] >> 3);
+			const uint8_t* restrict const p = eye ? right : left;
+			size_t const offset = wide == 2 ? eye * width : 0;
+			for (size_t y = 0; y < height; y++) {
+				uint16_t* const row = out + y * wide * width + offset;
+				for (size_t x = 0; x < width; x++) {
+					size_t const i = y * width + x;
+					row[x] = (uint16_t) ((p[i] >> 3) << 11 | (p[n + i] >> 2) << 5 | p[2 * n + i] >> 3);
 				}
 			}
 		}
@@ -1989,22 +2070,25 @@ static void vxVideo(void) {
 	}
 	if (vxOverlay && vxOverlayOn) {
 		// The beam's light through the overlay's colour
-		for (unsigned i = 0; i < n; i++) {
-			unsigned const g = vx.picture[i];
-			const uint8_t* const t = vxOverlay + 3 * i;
+		for (size_t i = 0; i < n; i++) {
+			unsigned const g = picture[i];
+			const uint8_t* const t = overlay + 3 * i;
 			unsigned const r = g * t[0] / 255, gr = g * t[1] / 255, b = g * t[2] / 255;
-			video[i] = (uint16_t) ((r >> 3) << 11 | (gr >> 2) << 5 | b >> 3);
+			out[i] = (uint16_t) ((r >> 3) << 11 | (gr >> 2) << 5 | b >> 3);
 		}
 		return;
 	}
-	for (unsigned i = 0; i < n; i++) {
-		video[i] = vxGrey[vx.picture[i]];
+	for (size_t i = 0; i < n; i++) {
+		out[i] = vxGrey[picture[i]];
 	}
 }
 
-static void vxDrawCrosshair(void) {
+// The light pen's cross, where it points on the picture at 1x (as the game sees it), drawn at the
+// picture's scale
+static void vxDrawCrosshair(uint16_t* out) {
 	if ((vx.port2 == VX_LIGHT_PEN || vx.port1 == VX_LIGHT_PEN) && vxCrosshair) {
-		drawCrosshair(VX_WIDTH, VX_HEIGHT, vxAimX, vxAimY, vx.penDown);
+		int const wide = vx.eyes && vxView == VX_VIEW_SIDE ? 2 : 1;
+		drawCrosshairIn(out, wide * vx.width, wide * VX_WIDTH, VX_HEIGHT, vx.scale, vxAimX, vxAimY, vx.penDown);
 	}
 }
 
@@ -2054,15 +2138,17 @@ static void runVx(void) {
 	}
 	int enabled = RETRO_AV_ENABLE_VIDEO;
 	bool dupe = false;
-	unsigned const width = vx.eyes && vxView == VX_VIEW_SIDE ? 2 * VX_WIDTH : VX_WIDTH;
+	unsigned const width = (vx.eyes && vxView == VX_VIEW_SIDE ? 2 : 1) * (unsigned) vx.width;
+	unsigned const height = (unsigned) vx.height;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && !(enabled & RETRO_AV_ENABLE_VIDEO) &&
 		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe) {
-		video_cb(NULL, width, VX_HEIGHT, width * sizeof(uint16_t));
+		video_cb(NULL, width, height, width * sizeof(uint16_t));
 		return;
 	}
-	vxVideo();
-	vxDrawCrosshair();
-	video_cb(video, width, VX_HEIGHT, width * sizeof(uint16_t));
+	uint16_t* const out = vx.scale > 1 ? vxFrame : video;
+	vxVideo(out);
+	vxDrawCrosshair(out);
+	video_cb(out, width, height, width * sizeof(uint16_t));
 }
 
 // The Studio II's colours (and its clones'), as the frontend's
@@ -3510,7 +3596,7 @@ static uint8_t* vxOverlayFor(const char* path) {
 		if (!data) {
 			continue;
 		}
-		uint8_t* const overlay = vxOverlayFromPng(data, size);
+		uint8_t* const overlay = vxOverlayFromPng(data, size, (unsigned) vx.width, (unsigned) vx.height, vx.scale > 1);
 		free(data);
 		if (!overlay) {
 			struct retro_message message = { "arqCLSC: the Vectrex overlay couldn't be read (it must be a PNG, not interlaced)",
@@ -3928,8 +4014,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		vxPlug(&vx, port2, disc);
 		vxPlugFirst(&vx, optionIs(environ_cb, "arq_clsc_vx_port1", "pen") ? VX_LIGHT_PEN : VX_CONTROLLER);
-		free(vxOverlay);
-		vxOverlay = vxOverlayFor(game->path);
+		free(vxGamePath);
+		vxGamePath = game->path ? strdup(game->path) : NULL;
+		vxScale = vxOptionNumber("arq_clsc_vx_resolution", 1);
+		vxUseScale();
 		vxAimX = vxAimY = -1;
 		vxPower(&vx);
 		loaded = true;
@@ -4193,6 +4281,10 @@ void retro_unload_game(void) {
 		vxUnload(&vx);
 		free(vxOverlay);
 		vxOverlay = NULL;
+		free(vxFrame);
+		vxFrame = NULL;
+		free(vxGamePath);
+		vxGamePath = NULL;
 	} else if (loaded && machine == MACHINE_SCV) {
 		scvUnload(&scv);
 	} else if (loaded && machine == MACHINE_INTV) {

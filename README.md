@@ -279,6 +279,9 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   - The analog side: the DAC, its multiplexer and sample-and-holds, and the integrators sweeping the
     beam, with the 8.5 µs the analog signals lag the VIA by; the beam's brightness by how long it stays
     lit, and the phosphor's glow fading. The DAC's sound with the AY's.
+  - The picture at 360 by 480, or two, three or four times that (Resolution), its lines drawn at that
+    size from the beam's own path rather than enlarged, so they stay sharp on a big screen; the game runs
+    the same at each. The beam's lines can be drawn wider and with a glow (Line Width, Line Glow).
   - Cartridges of up to 32K, and up to 64K switched by the VIA's PB6 (no such cartridge has been
     dumped, so this is untested); two controllers with their analog sticks.
   - The 3D Imager, plugged into the second controller port for the four games made for it (known by
@@ -515,9 +518,12 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | | Region (Super Cassette Vision) | Auto, NTSC, PAL (Auto: the European console for a game whose name says Europe or France and not Japan; applies on restart) |
 | | Expansion Port (Astrocade) | Auto, None, Blue RAM 4K, Blue RAM 16K, Blue RAM 32K, VIPER System 1 (16K), Lil' WHITE RAM (32K), R&L 64K RAM (44K) (Auto: the 32K Blue RAM for the Blue RAM's BASICs, the VIPER for its BASIC, the R&L board for the two games that need RAM at FFFF, else none; applies on restart) |
 | | RAM Protect (Astrocade) | Off, On (the board's write protect switch; shown with a board) |
-| Video | Background Brightness (VC 4000) | Full, Half (the screen and the bars as bright as the objects, or at half brightness as on the Interton itself) |
+| Video | Resolution (Vectrex) | 1x, 2x, 3x, 4x (360 by 480 times that, the lines drawn at that size; the game runs the same at each) |
+| | Background Brightness (VC 4000) | Full, Half (the screen and the bars as bright as the objects, or at half brightness as on the Interton itself) |
 | | 3D Imager View (Vectrex) | Left Eye, Right Eye, Red-Cyan Anaglyph, Side by Side (one eye's picture in the disc's colours; both in depth through red-cyan glasses, without the colours; both in colour side by side, for a stereo viewer) |
 | | Overlay (Vectrex) | On, Off |
+| | Line Width (Vectrex) | 1 Pixel, 2 Pixels, 3 Pixels, 4 Pixels (the beam's lines and spots that many of the picture's pixels across; each pixel more costs about as much drawing again as the lines take) |
+| | Line Glow (Vectrex) | Off, 1 Pixel, 2 Pixels, 3 Pixels (a glow each side of the lines, fading out from half their brightness; each pixel of it costs about twice what a pixel of width does) |
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
 | | Swap Joysticks (Odyssey²) | Off, On |
@@ -532,6 +538,14 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 3D Imager View starts as Left Eye: it shows the games' colours on any screen without glasses. The
 anaglyph gives the depth instead, as red-cyan glasses can't also show the games' colours. Overlay is on,
 as a game shows one only when its PNG is there.
+
+The Vectrex's Resolution starts at 1x, the picture as it has always been. At 2x, 3x or 4x the beam's
+lines are drawn at that size, one of its pixels wide, each as bright as at 1x; Line Width brings them
+back to the 1x lines' thickness (2 pixels at 2x and so on) or bolder, and Line Glow adds a soft edge.
+The overlay is made again from its PNG at that size (averaged where the PNG is larger, smoothly
+enlarged where it's smaller), and the light pen and its crosshair stay where they were: the pen is
+placed to a pixel of the 1x picture, so the game sees it as it would at 1x. 4x takes about 8 MB more
+memory than 1x (17 MB with an overlay, 30 MB with the 3D Imager).
 
 ### Vectrex overlays
 
@@ -646,8 +660,8 @@ top of `tests/s2run.c`).
 `BIOS=<executive ROM> vxrun <game|-> <frames> [picture.ppm] [sound.raw]` runs the Vectrex the same way
 (`-` for the executive's own game; `INPUT=` lines for the buttons, the sticks and the light pen,
 `ACCESSORY=` for what's in the second port, `EEPROM=` a cartridge EEPROM's file, `DUMP=` a line a frame
-of the CPU's, the VIA's, the beam's and the 3D Imager's state, `SHOTS=n`, `REPLAY=f`, `FOLLOW=1`; see
-the top of `tests/vxrun.c`).
+of the CPU's, the VIA's, the beam's and the 3D Imager's state, `SHOTS=n`, `REPLAY=f`, `FOLLOW=1`, `SCALE=n`,
+`LINE=n`, `GLOW=n` and `RESCALE=n` to replay a state at another scale; see the top of `tests/vxrun.c`).
 
 `cvrun <set> <frames> [picture.ppm] [sound.raw]` runs a Cassette Vision cartridge (the program and
 the patterns joined; `INPUT=` lines for the buttons, the slide and the knobs, `DUMP=`, `SHOTS=n`,
@@ -778,7 +792,12 @@ says which files the table knows.
   is white on black until one is given. The screen has no frame of its own, so a frame here is
   a fixed 30,000 cycles, the time the executive ROM paces its refresh to. One prototype's dump calls into
   the middle of an instruction and hangs after about 22 seconds of its attract mode; the other dump of
-  the same game plays.
+  the same game plays. A state keeps the picture at its Resolution, so it is larger above 1x (up to 16
+  times the picture's 172 KB at 4x, six times that with the 3D Imager); one saved at any Resolution
+  loads at any other, the phosphor's glow redrawn coarser or finer for the few frames it lasts. Changing
+  Resolution while a game runs changes the state's size, which RetroArch's rewind doesn't follow until
+  the game is started again. At 1x an overlay PNG smaller than the picture is still enlarged by repeating
+  its pixels, as before, so 1x pictures stay as they were.
 - Cassette Vision: Epoch published nothing, and the chip's designer's notes don't cover every
   instruction or cartridge. Two subtractions the games use are taken as MAME reads them; that comparing
   a sprite's first word ignores its PRIO bit is inferred from the games; three cartridges' wiring isn't
