@@ -359,7 +359,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	// RetroArch unpacks archives itself, so achievements identify the game inside; a frontend that
 	// hands over a whole archive still has it opened here
 	info->library_name = "arqCLSC";
-	info->valid_extensions = "int|bin|rom|chf|st2|vec|gam|u1|u2|0|1|s01";
+	info->valid_extensions = "int|bin|rom|luigi|chf|st2|vec|gam|u1|u2|0|1|s01";
 	info->need_fullpath = false;
 	info->block_extract = false;
 }
@@ -2512,7 +2512,7 @@ static bool unpack(const struct retro_game_info* game, const uint8_t** data, siz
 	unpackedCfg = NULL;
 	unpackedCfgSize = 0;
 	if (game->path && path_is_compressed_file(game->path)) {
-		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom|chf|st2|vec|gam");
+		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom|luigi|chf|st2|vec|gam");
 		if (!games || !games->size) {
 			unpacked = cvJoin(game->path, size);
 			if (!unpacked) {
@@ -2914,7 +2914,7 @@ static void setUpTapes(const char* game) {
 // Intellivision's 10-bit words, whose high bytes (0 to 3) are most of an Intellivision dump's even bytes
 // (over half in every one there is) but a third at most of an Odyssey² game's
 static bool looksLikeO2(const uint8_t* data, size_t size) {
-	if (!size || size % 0x400 || size > 0x4000 || unpackedCfg || data[0] == 0xA8) {
+	if (!size || size % 0x400 || size > 0x4000 || unpackedCfg || data[0] == 0xA8 || !memcmp(data, "LTO", 3)) {
 		return false;
 	}
 	size_t low = 0;
@@ -3824,6 +3824,11 @@ bool retro_load_game(const struct retro_game_info* game) {
 		ok = ok && ((unpackedCfg && intvLayoutFromCfg(data, size, unpackedCfg, unpackedCfgSize, &layout, &rom, &romSize)) ||
 			intvLayoutFor(data, size, &layout, &rom, &romSize));
 	}
+	// A LUIGI file that can't be read says why (one scrambled for a single LTO Flash plays only on it)
+	char fault[200] = "";
+	if (!ok && data && !kcCart && intvLuigiFault(data, size)) {
+		snprintf(fault, sizeof(fault), "arqCLSC: this LUIGI file can't be loaded: %s", intvLuigiFault(data, size));
+	}
 	// The console, and its EXEC: Auto takes the Keyboard Component or the TutorVision for a game that
 	// needs it, else the console whose EXEC exec.bin is (by its size, as jzIntv tells them)
 	int console = INTV_CONSOLE_INTV;
@@ -3927,7 +3932,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (!ok) {
 		// (A cartridge for the Keyboard Component without its ROMs has had its message)
 		if (!kcCart || kcGiven) {
-			struct retro_message message = { "arqCLSC: this Intellivision game couldn't be loaded", 360 };
+			struct retro_message message = { fault[0] ? fault : "arqCLSC: this Intellivision game couldn't be loaded", 480 };
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 		}
 		return false;

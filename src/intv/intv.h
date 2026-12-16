@@ -125,6 +125,14 @@ struct IntvLayout {
 	// board does (INTV_LTO_*), its 256-word pages of the map each showing any page of its 512K words, as
 	// the program sets them
 	bool ltoMapper;
+	// A LUIGI file (the LTO Flash's own): the cartridge's words then fill the LTO Flash's memory from its
+	// start, with no segments, and the map's pages, their attributes (INTV_LTO_*) and the page table
+	// start as the file gives them, as the mapper's registers would hold them (its registers answering
+	// as ltoMapper says)
+	bool luigi;
+	uint16_t ltoMap[256];
+	uint8_t ltoAttributes[256];
+	uint8_t ltoPageMap[16][16], ltoPageAttributes[16][16];
 	// A game that needs the TutorVision, or the Keyboard Component (as jzIntv's tags and variables say)
 	bool tutor, kcNeeded;
 };
@@ -328,9 +336,13 @@ void intvSave(const struct Intv*, void* data);
 bool intvLoadState(struct Intv*, const void* data, size_t size);
 
 // A cartridge's layout from its file: a .rom (Intellicart format) holds its own, and any tags after it
-// say whether it needs the JLP board; for a raw dump (.int or .bin), the layout known for it by CRC,
-// else the common one (8K words at $5000, then $D000, $F000)
+// say whether it needs the JLP board; a LUIGI file (the LTO Flash's) holds its memory and map whole; for
+// a raw dump (.int or .bin), the layout known for it by CRC, else the common one (8K words at $5000,
+// then $D000, $F000)
 bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, uint8_t** rom, size_t* romSize);
+// Why a LUIGI file (the LTO Flash's own, which intvLayoutFor reads) can't be loaded, as a phrase: NULL if
+// it can, or isn't one
+const char* intvLuigiFault(const uint8_t* data, size_t size);
 // A raw dump's layout from the .cfg file beside it (cfg, cfgSize bytes of text): the Intellicart's, as
 // its manual has the file ([mapping], [preload], [memattr], [bankswitch]), with jzIntv's PAGE for
 // switched ROM and [vars] for what the game needs. False if it maps nothing of the dump.

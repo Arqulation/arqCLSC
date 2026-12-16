@@ -22,7 +22,7 @@ Cassette Vision (with its European version); more consoles of its time are to fo
 
 ## What it runs
 
-- Intellivision games (`.int`, `.bin` or `.rom`), with the BIOS in the system folder:
+- Intellivision games (`.int`, `.bin`, `.rom` or `.luigi`), with the BIOS in the system folder:
   `exec.bin` and `grom.bin` loose, MAME's `intv.zip`, or No-Intro's `[BIOS] Intellivision Executive
   ROM (World).bin` and `[BIOS] Intellivision Graphic ROM (World).bin` (loose or zipped).
   - The CP1610 CPU, written from General Instrument's CP-1600 manual, with its cycle counts.
@@ -59,6 +59,13 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   - The LTO Flash's own mapper, for a `.rom` whose tag or a `.cfg` whose `lto_mapper` asks for it: its
     512K words, each 256 words of the map showing any of them as the program sets it through $1000-$14FF,
     with ROM switched the ECS's way and the Intellicart's banks through the same map.
+  - The LTO Flash's own LUIGI files (`.luigi`, which much new homebrew ships in): its memory, map and
+    page table as the file gives them, the mapper's registers when it asks for them, and the ECS, the
+    Intellivoice, the JLP board, the TutorVision or the Keyboard Component when its flags say the game
+    needs them (its names and credits aren't shown). A file scrambled for one LTO Flash (locked to that
+    cartridge's serial number, as some are sold) can't be read without that cartridge and is refused
+    with a message saying so: it plays only on that cartridge. A
+    damaged file (a CRC that doesn't match, cut short, out of range) is refused too.
   - The add-ons the games use:
     - The Entertainment Computer System, for the games that need it, with its ROM in the system
       folder (`ecs.bin`, the pieces in MAME's `intv_ecs.zip`, `intvecs.zip` or `intv.zip`, or
@@ -655,8 +662,9 @@ says which files the table knows.
 - A raw dump whose layout MAME doesn't list and can't be told from its jumps, with no `.cfg` beside
   it, starts in the wrong place.
 - The LTO Flash's mapper is jzIntv's model of it, checked only by a test program of this core's own,
-  not against the cartridge; its native LUIGI files aren't read (the `.rom` or `.bin` and `.cfg` they're
-  made from are), and jzIntv's extended CPU instructions for it aren't there (see `src/intv/intv.c`).
+  not against the cartridge, and jzIntv's extended CPU instructions for it aren't there (see
+  `src/intv/intv.c`). LUIGI files follow jzIntv's reader (there's no document for them) and were checked
+  only with files jzIntv's converters made; scrambled ones aren't read.
 - The TutorVision follows jzIntv's notes alone (MAME doesn't have it), and wasn't checked with its ROMs,
   which weren't on hand. The PAL console's colours are jzIntv's, not measured from a console.
 - Of jzIntv's other features, its Emu-Link calls to the emulator, its random memory at power on, its
@@ -873,7 +881,8 @@ the text's drawing); and **jzIntv's
 documentation and source** (GPL-2.0-or-later: Joe Zbiciak and others), for the STIC's and the hand
 controllers' details, the ECS (its cassette and printer port), switched ROM, the PAL console's timing
 and colours (with Oscar Toledo G.), the `.cfg` and `.rom` files' later additions, the JLP board, the
-LTO Flash's mapper, the Intellivision II's RAM, the TutorVision and the STIC's aliases.
+LTO Flash's mapper and its LUIGI files, the Intellivision II's RAM, the TutorVision and the STIC's
+aliases.
 
 ## License
 

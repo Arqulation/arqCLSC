@@ -1,6 +1,6 @@
 display_name = "Mattel - Intellivision / Magnavox - Odyssey2 / Entex - Adventure Vision / Emerson - Arcadia 2001 / Interton - VC 4000 / Casio - PV-1000 / Fairchild - Channel F / Bally - Astrocade / RCA - Studio II / GCE - Vectrex / Epoch - Super Cassette Vision (arqCLSC)"
 authors = "Magnominus"
-supported_extensions = "int|bin|rom|chf|st2|vec|gam|u1|u2|0|1"
+supported_extensions = "int|bin|rom|luigi|chf|st2|vec|gam|u1|u2|0|1"
 corename = "arqCLSC"
 manufacturer = "Mattel / Magnavox / Entex / Emerson / Interton / Casio / Fairchild / Bally / RCA / GCE / Epoch"
 categories = "Emulator"

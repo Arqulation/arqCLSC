@@ -787,7 +787,9 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 		if (a >= 0x360 && a < 0x400 && v->low) {
 			return v->low[a - 0x360];
 		}
-		if (v->lto || (v->icart && (v->layout.icartPage[a >> 8] & INTV_ICART_READ))) {
+		// (the LTO Flash where it answers, as the Intellicart: below $0500 it never does)
+		if (v->lto ? a >= 0x500 && (v->lto->attributes[0][a >> 8] & INTV_LTO_READ)
+			: v->icart && (v->layout.icartPage[a >> 8] & INTV_ICART_READ)) {
 			return cartRead(v, a);
 		}
 		return 0;
@@ -1438,10 +1440,241 @@ static void guessLayout(const uint8_t* data, size_t words, struct IntvLayout* la
 	}
 }
 
+// --- LUIGI files ---
+//
+// The LTO Flash's own files (note 6 lays them out): a header with what the game needs, then blocks, each
+// with its CRCs. The memory map block gives the map, its attributes and the page table; data hunks fill
+// the LTO Flash's memory. A file scrambled for one cartridge can't be read without it, and is refused;
+// so is anything that doesn't add up, before it reaches the console.
+
+enum { LUIGI_SCRAMBLE = 0x00, LUIGI_MAP = 0x01, LUIGI_HUNK = 0x02, LUIGI_METADATA = 0x03, LUIGI_END = 0xFF };
+
+// The header's CRC and each block's: 8 bits from 0, each bit shifted out at the bottom setting $98 into
+// what's left
+static uint8_t luigiCrc8(const uint8_t* p, size_t n) {
+	unsigned crc = 0;
+	for (size_t i = 0; i < n; i++) {
+		crc ^= p[i];
+		for (int b = 0; b < 8; b++) {
+			crc = crc & 1 ? crc >> 1 ^ 0x98 : crc >> 1;
+		}
+	}
+	return (uint8_t) crc;
+}
+
+// A payload's: the same over 32 bits with $82F63B78 (Castagnoli's polynomial, bit-reversed), from 0 and
+// not inverted at the end
+static uint32_t luigiCrc32(const uint8_t* p, size_t n) {
+	uint32_t crc = 0;
+	for (size_t i = 0; i < n; i++) {
+		crc ^= p[i];
+		for (int b = 0; b < 8; b++) {
+			crc = crc & 1 ? crc >> 1 ^ 0x82F63B78u : crc >> 1;
+		}
+	}
+	return crc;
+}
+
+// The memory map block (1280 bytes): for each 256-word page of the map the page of memory it shows (2
+// bytes, low first; below $800), then each one's attributes (a byte, INTV_LTO_*), then the page table, 4K
+// c's page p at (c * 16 + p) * 2 (2 bytes, low first: the 4K of memory in bits 15-4, below $800, of
+// which the mapper keeps bits 10-4; its attributes in bits 3-0)
+static const char* luigiMap(const uint8_t* p, size_t n, struct IntvLayout* layout) {
+	if (n != 1280) {
+		return "its memory map is the wrong size";
+	}
+	for (unsigned page = 0; page < 256; page++) {
+		unsigned const map = p[page * 2] | p[page * 2 + 1] << 8;
+		if (map >= 0x800 || (p[512 + page] & 0xF0)) {
+			return "its memory map goes past the LTO Flash's memory or has unknown attributes";
+		}
+		layout->ltoMap[page] = (uint16_t) map;
+		layout->ltoAttributes[page] = p[512 + page];
+	}
+	for (unsigned i = 0; i < 256; i++) {
+		unsigned const entry = p[768 + i * 2] | p[768 + i * 2 + 1] << 8;
+		if (entry >> 4 >= 0x800) {
+			return "its page table goes past the LTO Flash's memory";
+		}
+		layout->ltoPageMap[i >> 4][i & 15] = (uint8_t) (entry >> 4 & 0x7F);
+		layout->ltoPageAttributes[i >> 4][i & 15] = (uint8_t) (entry & 15);
+	}
+	return NULL;
+}
+
+// A data hunk: where in the LTO Flash's memory its words start (3 bytes, low first), then runs of words,
+// each led by a byte with its kind and count: $01-$3F that many words, each but the last a byte; $40-$BF
+// that less $3F, each but the last 10 bits: its low 8 a byte, and before each four of them a byte of their
+// top two bits (the first's in bits 7-6); $C0-$FD that less $BF, each 2 bytes, low first. The last word
+// of the first two kinds is 2 bytes too. The words go into words (big-endian, as a cartridge's are
+// passed), top raised past the last.
+static const char* luigiHunk(const uint8_t* p, size_t n, uint8_t* words, uint32_t* top) {
+	if (n < 3) {
+		return "a data hunk is cut short";
+	}
+	uint32_t at = p[0] | p[1] << 8 | (uint32_t) p[2] << 16;
+	size_t i = 3;
+	while (i < n) {
+		unsigned const kind = p[i++];
+		unsigned count;
+		size_t bytes;
+		if (kind >= 0x01 && kind <= 0x3F) {
+			count = kind;
+			bytes = count + 1;
+		} else if (kind >= 0x40 && kind <= 0xBF) {
+			count = kind - 0x3F;
+			bytes = (count + 2) / 4 + count + 1;
+		} else if (kind >= 0xC0 && kind <= 0xFD) {
+			count = kind - 0xBF;
+			bytes = count * 2;
+		} else {
+			return "a data hunk has a run of an unknown kind";
+		}
+		if (bytes > n - i) {
+			return "a data hunk is cut short";
+		}
+		if (at + count > INTV_LTO_WORDS) {
+			return "a data hunk goes past the LTO Flash's memory";
+		}
+		const uint8_t* q = p + i;
+		unsigned tops = 0;
+		for (unsigned k = 0; k < count; k++) {
+			unsigned word;
+			if (kind >= 0xC0 || k == count - 1) {
+				word = q[0] | q[1] << 8;
+				q += 2;
+			} else if (kind < 0x40) {
+				word = *q++;
+			} else {
+				if (k % 4 == 0) {
+					tops = *q++;
+				}
+				word = (tops >> (6 - k % 4 * 2) & 3) << 8 | *q++;
+			}
+			words[at * 2] = (uint8_t) (word >> 8);
+			words[at * 2 + 1] = (uint8_t) word;
+			at++;
+		}
+		i += bytes;
+	}
+	if (at > *top) {
+		*top = at;
+	}
+	return NULL;
+}
+
+static bool isLuigi(const uint8_t* data, size_t size) {
+	return size >= 4 && !memcmp(data, "LTO", 3);
+}
+
+// A LUIGI file's layout and memory, or why it can't be had
+static const char* luigiRead(const uint8_t* data, size_t size, struct IntvLayout* layout, uint8_t** rom, size_t* romSize) {
+	memset(layout, 0, sizeof(*layout));
+	*rom = NULL;
+	*romSize = 0;
+	if (data[3] > 1) {
+		return "it's a later version of the format";
+	}
+	size_t const header = data[3] ? 32 : 16;
+	if (size < header) {
+		return "it's cut short";
+	}
+	if (luigiCrc8(data, header - 1) != data[header - 1]) {
+		return "its header's CRC doesn't match";
+	}
+	// The feature flags, from bit 0 of byte 4 (64 in version 0, 128 in 1): the Intellivoice's needs in
+	// flags 0-1, the ECS's in 2-3, the Keyboard Component's in 6-7 (3: the game needs it), the
+	// TutorVision's in 10-11 where 8-9 say they're given; the JLP board's mode in 16-17 and its flash's
+	// sectors in 22-31; the LTO Flash's mapper in 32
+	const uint8_t* const flags = data + 4;
+	layout->voice = (flags[0] & 3) == 3;
+	layout->ecs = (flags[0] >> 2 & 3) == 3;
+	layout->kcNeeded = (flags[0] >> 6 & 3) == 3;
+	layout->tutor = (flags[1] & 3) && (flags[1] >> 2 & 3) == 3;
+	layout->jlp = flags[2] & 3;
+	layout->jlpFlash = (uint16_t) (flags[2] >> 6 | flags[3] << 2);
+	if ((layout->jlp == INTV_JLP_OFF_FLASH || layout->jlp == INTV_JLP_ON_FLASH) && !layout->jlpFlash) {
+		layout->jlp = INTV_JLP_ON;
+	}
+	layout->ltoMapper = flags[4] & 1;
+	layout->luigi = true;
+	uint8_t* const words = calloc(INTV_LTO_WORDS, 2);
+	if (!words) {
+		return "there's no memory for it";
+	}
+	// The blocks: each its type, its payload's length (2 bytes, low first) and the CRC of those three
+	// bytes; then with a payload, its CRC (4 bytes, low first) and the payload. A type of $FF alone ends
+	// them, as does the file's end.
+	const char* fault = NULL;
+	bool mapped = false;
+	uint32_t top = 0;
+	size_t at = header;
+	while (!fault && at < size && data[at] != LUIGI_END) {
+		if (size - at < 4) {
+			fault = "it's cut short";
+			break;
+		}
+		if (luigiCrc8(data + at, 3) != data[at + 3]) {
+			fault = "a block's CRC doesn't match";
+			break;
+		}
+		unsigned const type = data[at];
+		size_t const length = data[at + 1] | data[at + 2] << 8;
+		at += 4;
+		if (type == LUIGI_SCRAMBLE) {
+			fault = "it's scrambled for one LTO Flash, and plays only on that cartridge";
+			break;
+		}
+		if (length && size - at < length + 4) {
+			fault = "it's cut short";
+			break;
+		}
+		const uint8_t* const payload = data + at + 4;
+		uint32_t const crc = length ? (uint32_t) data[at] | data[at + 1] << 8 | data[at + 2] << 16 | (uint32_t) data[at + 3] << 24 : 0;
+		if (length && luigiCrc32(payload, length) != crc) {
+			fault = "a block's CRC doesn't match";
+		} else if (type == LUIGI_MAP) {
+			fault = luigiMap(payload, length, layout);
+			mapped = true;
+		} else if (type == LUIGI_HUNK) {
+			fault = luigiHunk(payload, length, words, &top);
+		} else if (type != LUIGI_METADATA) {
+			// (The metadata's names and credits aren't needed: what the game needs is in the header)
+			fault = "it has a block of an unknown type";
+		}
+		at += length ? length + 4 : 0;
+	}
+	if (!fault && !mapped) {
+		fault = "it has no memory map";
+	}
+	if (fault) {
+		free(words);
+		return fault;
+	}
+	*rom = words;
+	*romSize = (size_t) top * 2;
+	return NULL;
+}
+
+const char* intvLuigiFault(const uint8_t* data, size_t size) {
+	if (!isLuigi(data, size)) {
+		return NULL;
+	}
+	struct IntvLayout layout;
+	uint8_t* rom;
+	size_t romSize;
+	const char* const fault = luigiRead(data, size, &layout, &rom, &romSize);
+	free(rom);
+	return fault;
+}
+
 bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, uint8_t** rom, size_t* romSize) {
 	memset(layout, 0, sizeof(*layout));
 	*rom = NULL;
 	*romSize = 0;
+	if (isLuigi(data, size)) {
+		return !luigiRead(data, size, layout, rom, romSize);
+	}
 	// A .rom: $A8 (the Intellicart's; $41 for the Cuttle Cart 3), the segment count and its complement;
 	// then each segment's first and last 256-word pages, its words (big-endian) and a CRC-16; then the
 	// enable tables and their CRC-16
@@ -1688,6 +1921,10 @@ static void cfgMark(struct IntvLayout* layout, unsigned long first, unsigned lon
 
 bool intvLayoutFromCfg(const uint8_t* data, size_t size, const char* cfg, size_t cfgSize, struct IntvLayout* layout, uint8_t** rom,
 	size_t* romSize) {
+	// A LUIGI file holds its own layout, whatever's beside it
+	if (isLuigi(data, size)) {
+		return intvLayoutFor(data, size, layout, rom, romSize);
+	}
 	memset(layout, 0, sizeof(*layout));
 	*rom = NULL;
 	*romSize = 0;
@@ -1917,6 +2154,22 @@ static void ltoLayout(struct Intv* v) {
 	v->cartSlow = 0xFFFFFFFFu;
 }
 
+// A LUIGI file's memory and map, as it gives them, both copies of the map the same
+static void luigiLayout(struct Intv* v, const uint8_t* rom, size_t size) {
+	struct IntvLto* const lto = v->lto;
+	for (size_t i = 0; i < size / 2 && i < INTV_LTO_WORDS; i++) {
+		lto->ram[i] = (uint16_t) (rom[i * 2] << 8 | rom[i * 2 + 1]);
+	}
+	for (int copy = 0; copy < 2; copy++) {
+		memcpy(lto->map[copy], v->layout.ltoMap, sizeof(lto->map[copy]));
+		memcpy(lto->attributes[copy], v->layout.ltoAttributes, sizeof(lto->attributes[copy]));
+	}
+	memcpy(lto->pageMap, v->layout.ltoPageMap, sizeof(lto->pageMap));
+	memcpy(lto->pageAttributes, v->layout.ltoPageAttributes, sizeof(lto->pageAttributes));
+	// Every 2K goes the slow way, the map changing as the program likes
+	v->cartSlow = 0xFFFFFFFFu;
+}
+
 bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout,
 	const uint8_t* ecs, const uint8_t* voice) {
 	memset(&v->m, 0, sizeof(v->m));
@@ -2013,10 +2266,13 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 	v->cartSlow = 0;
 	free(v->lto);
 	v->lto = NULL;
-	if (!v->layout.intellicart) {
+	if (!v->layout.intellicart && !v->layout.luigi) {
 		v->layout.ltoMapper = false;
 	}
-	if (v->layout.ltoMapper) {
+	if (v->layout.luigi) {
+		v->layout.segments = 0;
+	}
+	if (v->layout.ltoMapper || v->layout.luigi) {
 		// The LTO Flash's memory and map (laid out below), in place of the Intellicart's
 		v->lto = calloc(1, sizeof(*v->lto));
 		if (!v->lto) {
@@ -2127,7 +2383,9 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 			v->m.icartBank[i] = (uint8_t) (i << 3);
 		}
 	}
-	if (v->lto) {
+	if (v->layout.luigi) {
+		luigiLayout(v, rom, size);
+	} else if (v->lto) {
 		ltoLayout(v);
 	}
 	// The TutorVision's EXEC at $2000, over any cartridge's there
@@ -2305,3 +2563,37 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 //    Nothing here was checked against an LTO Flash.
 // 5. The PAL console's colours are jzIntv's (src/gfx/palette.c, made with Oscar Toledo G.'s help); MAME
 //    has no PAL console.
+// 6. LUIGI files, the LTO Flash's own, have no document: what's here is read from jzIntv 20200712's
+//    reader and the converters that write them (src/locutus/luigi.cpp, locutus.cpp, locutus_types.cpp,
+//    crc_calc.hpp; src/util/bin2luigi.cpp, rom2luigi.cpp), no code taken. A file opens with "LTO" and its
+//    version (0 or 1); version 0's header is 16 bytes, version 1's 32. Bytes 4 on are feature flags, a
+//    bit each from bit 0 of byte 4 (64 in version 0, 128 in 1); version 1 then has a 64-bit serial
+//    (bytes 20-27, low first; 0 when it's not for one cartridge) and three zero bytes. The header's last
+//    byte is a CRC of the rest of it. The flags: 0-1 the Intellivoice, 2-3 the ECS, 4-5 the
+//    Intellivision II, 6-7 the Keyboard Component, each as jzIntv's compatibility levels have it (0
+//    incompatible, 1 tolerates, 2 enhanced by, 3 needs); 8-9 non-zero when 10-11 give the TutorVision's
+//    the same way; 16-17 the JLP board's mode (0 none, 1 on, 2 off with flash, 3 on with flash), 22-31
+//    its flash's sectors; 32 the LTO Flash's mapper; 63 set when the flags were given, not defaulted.
+//    Blocks follow: a type byte, the payload's length (2 bytes, low first) and a CRC of those three;
+//    then, unless the length is 0, the payload's CRC (4 bytes, low first) and the payload. A type of $FF
+//    is one byte alone, and ends the file (anything after it is ignored), as does its end. Type $01 is
+//    the memory map, 1280 bytes: the 256 pages of the map's (256 words each) page of memory, 2 bytes
+//    each, low first, below $800; their attributes, a byte each (bit 0 read, 1 write, 2 eight bits wide,
+//    3 switching; the top 4 bits clear), which the map and its reset copy both start with; then the page
+//    table for ECS-style switching, 4K c's page p at entry c * 16 + p, 2 bytes, low first, its 4K of
+//    memory in bits 15-4 (below $800; the board keeps 7 bits) and its attributes in bits 3-0. Type $02
+//    is a data hunk: where its words go in the 512K words of memory (3 bytes, low first, below $80000),
+//    then runs, each led by a byte: $01-$3F for that many words, all but the last a byte each (8 bits);
+//    $40-$BF for that less $3F, all but the last 10 bits each, every four of them led by a byte of their
+//    top two bits (the first's in bits 7-6), then their low bytes (10 bits); $C0-$FD for that less $BF,
+//    2 bytes each, low first (16 bits). The last word of an 8- or 10-bit run is always 2 bytes, low
+//    first; $00, $FE and $FF don't lead runs. Memory no hunk fills is 0. Type $03 is the metadata,
+//    tagged strings (a tag byte, a length byte, the bytes): name, short name, authors, publisher, dates,
+//    licence, description and so on, none of which this core needs. Type $00 is the scrambler's key: the
+//    payload after it is scrambled for the LTO Flash with that serial, and jzIntv stops reading there
+//    too; it's refused here. The header's CRC and each block's are 8 bits, from 0, shifted right, $98
+//    put in for each bit shifted out set; the payload's are 32 bits the same way with $82F63B78
+//    (Castagnoli's CRC-32C polynomial, reflected) from 0, not inverted at the end; files jzIntv's
+//    converters wrote check out by these. Anything out of range or cut short refuses the file here
+//    (jzIntv lets a hunk end a word past the memory), as does a file with no memory map. With the LTO
+//    Flash in, reads below $1000 where it doesn't answer give what the console gives without it.

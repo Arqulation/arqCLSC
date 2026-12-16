@@ -16,8 +16,8 @@ set(APP_MIME application/zip)
 # The console's screen: the window is a multiple of it before a game says its own.
 set(APP_WINDOW 176 224)
 # The game list's files (archives too), and what's looked for inside an archive.
-set(APP_EXTENSIONS int bin rom chf st2 vec gam zip 7z)
-set(APP_ARCHIVED int bin rom chf st2 vec gam u1 u2 0 1)
+set(APP_EXTENSIONS int bin rom luigi chf st2 vec gam zip 7z)
+set(APP_ARCHIVED int bin rom luigi chf st2 vec gam u1 u2 0 1)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case).
 set(APP_SYSTEMS intellivision odyssey2 advision arcadia vc4000 pv1000 channelf astrocade studio2 visicom vectrex scv)
