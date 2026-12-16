@@ -245,7 +245,7 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     interface, the Blue RAM's (its INS8154's port B), and the 300-baud box in hand controller port 3
     and the light pen's socket for the first BASIC and the VIPER's (`:PRINT; LIST` saves the listing,
     as the box's instructions have it, and `:INPUT` loads it; the box sends 300 baud, 2400 Hz for a 1
-    and 1200 Hz for a 0). Tapes are WAV files: the game's own, `<game> (tape).wav` in the save folder,
+    and 1200 Hz for a 0, and reads a tape either way up). Tapes are WAV files: the game's own, `<game> (tape).wav` in the save folder,
     is in the recorder (blank until something's saved on it); others can be added and put in through
     the frontend's disk control (the app's Tapes). None of the interfaces works the recorder's motor, so
     it runs while the BASIC uses the interface and half a second after. A recording is written back
@@ -765,13 +765,15 @@ says which files the table knows.
 - Astrocade: no cartridge is known to use the light pen, so it was checked only with the BIOS's own
   feedback; how far from the beam a real pen sees it isn't known, so it latches the pixel it points at.
   The commercial machine of the designers' handbook is the high-resolution arcade board (Midway's games
-  on these chips, MAME's arcade driver), not a console, so it isn't here. The 300-baud box records as
-  its schematic (in the 1979 Bally BASIC Hackers Guide) and the BASIC's save routine show; it loads as
-  MAME's does (a bit at a time through port 3 and the light pen's line, counting the tone's rising
-  edges), not through the box's own decoder (shift registers and XORs that count edges both ways),
-  so the recorder writes the box's square waves upside down, the way that reads them (a recording's
-  polarity is the recorder's own); a tape played back the other way up may not load. The box's
-  oscillator is taken as exactly its 38.4 kHz. No tape of any of the BASICs was at hand, so the
+  on these chips, MAME's arcade driver), not a console, so it isn't here. The 300-baud box records and
+  loads as its schematic (in the 1979 Bally BASIC Hackers Guide) and the BASICs' routines show: its
+  decoder's shift registers and XORs count the tone's edges both ways, so a tape loads either way up.
+  The box's oscillator is taken as exactly its 38.4 kHz, and a tape's samples are joined by straight
+  lines as they play; the decoder needs each edge within about 50 us of where it belongs, so a square
+  wave resampled to a low rate without smoothing may not load (as on the real box). The squarer's
+  threshold is the other interfaces' (a recording's level in volts isn't known). When the tone changes
+  just as the decoder's counter would reach the middle of a bit, the counter's reset is taken to win
+  the race. No tape of any of the BASICs was at hand, so the
   interfaces were checked by saving a program and loading it back (the box also with a tape made for
   the test). The boards' range switch (moving 6000-7FFF to the
   cartridge's 2000) and the VIPER's keyboard aren't there (nor in MAME: the VIPER's BASIC runs from the

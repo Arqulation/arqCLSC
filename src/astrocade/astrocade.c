@@ -221,15 +221,28 @@ static uint64_t boxCycle(int64_t n) {
 	return (uint64_t) ((n * BOX_CYCLES + BOX_STEPS - 1) / BOX_STEPS);
 }
 
-// The level recorded at sample i of the tape (while the recorder runs): the tone the box sends then. The
-// recorder writes it upside down: a recording's polarity is the recorder's own, the box's decoder counts
-// the tone's edges both ways, and the core's (MAME's model) counts rising ones, which read the box's
-// square waves only this way up.
+// The level recorded at sample i of the tape (while the recorder runs): the tone the box sends then, high
+// while the counter's output it picks is (its NANDs don't invert it, nor its divider to the MIC socket),
+// taken over the sample's time (so a tone's edges fall between samples where they fall, and a recording
+// at a low rate reads back, as the decoder's edges must come within a step of its 19.2 kHz)
 static int8_t boxLevel(const struct Astro* o, uint32_t i) {
 	const struct AstroExtra* const x = &o->x;
-	int64_t const place = (int64_t) ((double) i * CYCLES_PER_SECOND / o->tape.rate);
-	int64_t const n = boxCount((int64_t) x->tapeSince - (int64_t) x->tapeAt + place);
-	return (n >> (x->held ? 4 : 3) & 1) ? -RECORDED : RECORDED;
+	int64_t const start = (int64_t) x->tapeSince - (int64_t) x->tapeAt;
+	int64_t const from = start + (int64_t) ((double) i * CYCLES_PER_SECOND / o->tape.rate);
+	int64_t const to = start + (int64_t) ((double) (i + 1) * CYCLES_PER_SECOND / o->tape.rate);
+	if (to <= from) return (boxCount(from) >> (x->held ? 4 : 3) & 1) ? RECORDED : -RECORDED;
+	int const shift = x->held ? 4 : 3;
+	int64_t sum = 0;
+	for (int64_t at = from; at < to;) {
+		int64_t const n = boxCount(at);
+		int64_t const step = ((n >> shift) + 1) * ((int64_t) 1 << shift) * BOX_CYCLES;
+		int64_t const next = step >= 0 ? (step + BOX_STEPS - 1) / BOX_STEPS : -(-step / BOX_STEPS);
+		int64_t const end = next < to ? next : to;
+		sum += (n >> shift & 1) ? end - at : at - end;
+		at = end;
+	}
+	int64_t const level = sum * RECORDED * 2 + (sum < 0 ? -(to - from) : to - from);
+	return (int8_t) (level / ((to - from) * 2));
 }
 
 // The recording written up to sample `to` at the interface's output (the tape grows as it's recorded past
@@ -285,11 +298,102 @@ static void recordTo(struct Astro* o, uint64_t to) {
 	t->changed = true;
 }
 
-// The box followed up to cycle `now`: its 300 Hz clock's first rise since (the second flip-flop taking
-// the first, which reads of port 3 alone change), and what it sends recorded to there
+// --- The 300-baud box's input
+//
+// The tape comes in through a 0.1 uF capacitor and 10K (a 1 ms time constant into the squarer's input,
+// held at half the supply by its first inverter's 100K feedback), and is squared by two of the 4572's
+// inverters with 1M of positive feedback. The 4015's two 4-bit shift registers, chained, take the square
+// wave in on each rise of the counter's 19.2 kHz output. Two of the 4070's XORs see an edge between the
+// second and third stages and between the sixth and seventh, and the 4572's NOR of them falls as either
+// does: once each half cycle of 2400 Hz (4 stages long, so both see it at once), twice each half cycle
+// of 1200 Hz (8 stages). So the NOR falls at 4800 Hz for both tones, whichever way up they are. As it
+// falls, it clocks a 4024 and (through one of the 4572's inverters) the 4013's first flip-flop, which
+// takes a third XOR of the first and eighth stages: 0 for 2400 Hz, 1 for 1200 Hz. The 4013's second
+// flip-flop takes the first on the 19.2 kHz's next rise, and its inverse is the port's bit 0 (a 1 for
+// 2400 Hz); while the two differ (the tone has just changed), the last XOR holds the 4024 reset. The
+// 4024's fourth output, through the 4572's NAND (its inputs tied) and a 4503 buffer, is the light pen's
+// line: it falls 8 counts (1/600 s, the middle of a bit) after the tone changes, then each 1/300 s, and
+// the light pen's interrupt is asked for as it falls. Its third output lights the LED, through a one-shot.
+static void lightPen(struct Astro* o, int32_t line, int x);
+
+// The coupling's 1 ms, as its rate (per second). The squarer's hysteresis is the other interfaces'
+// thresholds (note 31): its 1M against the 10K puts it about 25 mV either side, but a tape's level in
+// volts is the recorder's.
+enum { BOX_COUPLING = 1000 };
+
+// An edge between the shift register's second and third stages, or its sixth and seventh (the NOR low)
+static int boxEdge(uint8_t stages) {
+	return ((stages >> 1 ^ stages >> 2) | (stages >> 5 ^ stages >> 6)) & 1;
+}
+
+// The box's decoder from cycle `from` to `now`: each rise of the 19.2 kHz (the counter's odd counts)
+// shifts in the squarer's output, with the tape heard to there. The tape plays its samples joined by
+// straight lines (as a player's filter smooths them), so a tone's edges fall where the samples say even
+// at a low rate (held as steps, at 11025 Hz they'd move up to 1.7 of the shift register's steps).
+static void boxHear(struct Astro* o, uint64_t from, uint64_t now) {
+	struct AstroExtra* const x = &o->x;
+	const struct AstroTape* const t = &o->tape;
+	int32_t const step = (int32_t) (65536LL * BOX_COUPLING / (t->rate ? t->rate : BLANK_RATE));
+	int64_t const to = boxCount((int64_t) now);
+	for (int64_t n = (boxCount((int64_t) from) + 1) | 1; n <= to; n += 2) {
+		uint64_t const at = boxCycle(n);
+		// The tape plays from the recorder's start until it stops; nothing comes off one being recorded on
+		bool const playing = x->motor && !x->recording && t->rate && at >= x->tapeSince
+			&& at <= x->tapeUsed + ASTRO_TAPE_HOLD;
+		uint8_t level = x->in;
+		if (playing) {
+			// The samples to the one at or before here, and the line from it to the next
+			double const place = (double) tapePlace(x, at) * t->rate / CYCLES_PER_SECOND;
+			uint64_t const at0 = place < (double) t->length ? (uint64_t) place : t->length;
+			for (; x->decodedTo <= at0 && x->decodedTo < t->length; x->decodedTo++) {
+				int32_t const v = t->samples[x->decodedTo] * 65536 - x->charge;
+				x->charge += (int32_t) ((int64_t) v * step >> 16);
+				if (v > TAPE_LEVEL * 65536) {
+					x->in = 1;
+				} else if (v < -TAPE_LEVEL * 65536) {
+					x->in = 0;
+				}
+			}
+			level = x->in;
+			if (at0 + 1 < t->length && x->decodedTo == at0 + 1) {
+				int32_t const part = (int32_t) ((place - (double) at0) * 65536);
+				int32_t const v0 = t->samples[at0] * 65536 - x->charge, v1 = t->samples[at0 + 1] * 65536 - x->charge;
+				int32_t const v = v0 + (int32_t) ((int64_t) (v1 - v0) * part >> 16);
+				level = v > TAPE_LEVEL * 65536 ? 1 : v < -TAPE_LEVEL * 65536 ? 0 : x->in;
+			}
+		} else if (x->stages == (x->in ? 0xFF : 0)) {
+			// Nothing to hear, and the stages all hold the squarer's output: nothing changes until the
+			// tape plays again
+			if (!x->motor || x->recording || !t->rate || at >= x->tapeSince) break;
+			n = ((boxCount((int64_t) x->tapeSince - 1) + 1) | 1) - 2;
+			continue;
+		}
+		uint8_t const before = x->stages;
+		// The second flip-flop takes the first, as the stages shift
+		x->flops = (uint8_t) ((x->flops & 1) * 3);
+		x->stages = (uint8_t) (before << 1 | level);
+		if (boxEdge(before) || !boxEdge(x->stages)) continue;
+		uint8_t const first = (x->stages ^ x->stages >> 7) & 1;
+		x->flops = (uint8_t) ((x->flops & 2) | first);
+		if (first != x->flops >> 1) {
+			// The reset (an inverter, the flip-flop and an XOR) beats the count's ripple to the fourth
+			// output (four of the 4024's stages)
+			x->count = 0;
+		} else if (((x->count = (uint8_t) ((x->count + 1) & 0x7F)) & 15) == 8) {
+			uint64_t const frameAt = (uint64_t) o->m.frame * ASTRO_FRAME;
+			uint64_t const line = at > frameAt ? (at - frameAt) / ASTRO_LINE : 0;
+			lightPen(o, line < ASTRO_LINES ? (int32_t) line : ASTRO_LINES - 1, 0);
+		}
+	}
+}
+
+// The box followed up to cycle `now`: what its decoder hears, its 300 Hz clock's first rise since (the
+// second flip-flop taking the first, which reads of port 3 alone change), and what it sends recorded to
+// there
 static void boxFollow(struct Astro* o, uint64_t now) {
 	struct AstroExtra* const x = &o->x;
 	if (now <= x->boxAt) return;
+	boxHear(o, x->boxAt, now);
 	uint64_t const riseAt = boxCycle((boxCount((int64_t) x->boxAt) + 64) / 128 * 128 + 64);
 	if (riseAt <= now) {
 		if (x->recording) recordTo(o, tapeSample(&o->tape, tapePlace(x, riseAt)));
@@ -317,9 +421,9 @@ static void tapeUse(struct Astro* o, uint64_t now) {
 	if (!x->motor) {
 		x->motor = 1;
 		x->tapeSince = now;
-		x->decodedTo = (uint32_t) tapeSample(&o->tape, x->tapeAt);
-		x->period = 0;
-		x->cycles = 0;
+		// The box's decoder hears on from the sample here (or the one after, where it stopped)
+		uint32_t const at = (uint32_t) tapeSample(&o->tape, x->tapeAt);
+		if (x->decodedTo != at + 1) x->decodedTo = at;
 	}
 	x->tapeUsed = now;
 }
@@ -377,7 +481,7 @@ static void boxRecord(struct Astro* o, uint64_t now) {
 }
 
 // A read of hand controller port 3 with the box in it: its select line rises, toggling the first flip-flop
-// while the 300 Hz is high; the box gives that in bit 1, and the last bit it took off the tape in bit 0.
+// while the 300 Hz is high; the box gives that in bit 1, and its decoder's bit (note 33) in bit 0.
 // The recorder runs and records once the BASIC is sending bytes (and isn't listening for the tape, with
 // the light pen's interrupt enabled): a toggle to 1 in one window of the 300 Hz (a start bit) kept to
 // its end, then toggles in the next two (the BASIC's start and :RETURN toggle to 0, at most one window
@@ -406,7 +510,7 @@ static uint8_t boxRead(struct Astro* o) {
 			boxRecord(o, now);
 		}
 	}
-	return (uint8_t) (x->sync << 1 | x->bit);
+	return (uint8_t) (x->sync << 1 | (~x->flops >> 1 & 1));
 }
 
 // A RIFF WAVE file's fmt chunk (PCM, or the extensible form of it; 8 or 16 bits) and its data chunk:
@@ -1025,43 +1129,28 @@ static void lightPen(struct Astro* o, int32_t line, int x) {
 	if (m->intControl & (INT_PEN | INT_PEN_ANY)) m->irq |= IRQ_PEN;
 }
 
-// The 300-baud box, at the end of a line: while the light pen's interrupt is enabled (the BASIC
-// listening) the recorder runs, and the box counts the tape's cycles, 8 of 2400 Hz a 1 and 4 of 1200 Hz
-// a 0 (a cycle shorter than 1/1800 s the higher tone), putting each bit as it ends in port 3's bit 0 and
-// pulsing the light pen's line
-static void box300(struct Astro* o, int32_t line) {
+// The 300-baud box, at the end of a line: the recorder runs while the light pen's interrupt is enabled
+// (the BASIC listening)
+static void box300(struct Astro* o) {
 	struct AstroMachine* const m = &o->m;
-	struct AstroExtra* const x = &o->x;
 	if (!(m->intControl & (INT_PEN | INT_PEN_ANY))) return;
 	uint64_t const now = cycleNow(m);
+	boxFollow(o, now);
 	tapeUse(o, now);
-	const struct AstroTape* const t = &o->tape;
-	uint64_t to = tapeSample(t, tapePlace(x, now));
-	if (to > t->length) to = t->length;
-	// Nothing comes off a tape being recorded on
-	if (x->recording && to > x->decodedTo) x->decodedTo = (uint32_t) to;
-	bool strobe = false;
-	for (uint32_t s = x->decodedTo; s < to; s++) {
-		int const v = t->samples[s];
-		uint8_t const level = v > TAPE_LEVEL ? 1 : v < -TAPE_LEVEL ? 0 : x->in;
-		if (x->period < 0xFFFF) x->period++;
-		if (level && !x->in) {
-			uint8_t const tone = (uint32_t) x->period * 1800u < t->rate;
-			if (tone != x->tone) {
-				x->tone = tone;
-				x->cycles = 0;
-			}
-			if (++x->cycles >= (tone ? 8 : 4)) {
-				x->cycles = 0;
-				x->bit = tone;
-				strobe = true;
-			}
-			x->period = 0;
-		}
-		x->in = level;
+}
+
+// The Z80 up to cycle `to` with the box in: while the BASIC listens, stopping at each rise of the box's
+// 19.2 kHz, for the light pen's interrupt as the box asks for it
+static void boxRun(struct Astro* o, int32_t to) {
+	struct AstroMachine* const m = &o->m;
+	while (m->intControl & (INT_PEN | INT_PEN_ANY)) {
+		uint64_t const frameAt = (uint64_t) m->frame * ASTRO_FRAME;
+		uint64_t const at = boxCycle((boxCount((int64_t) o->x.boxAt) + 1) | 1);
+		if (at >= frameAt + (uint64_t) to) break;
+		if (at > frameAt) run(o, (int32_t) (at - frameAt));
+		boxFollow(o, cycleNow(m));
 	}
-	if (to > x->decodedTo) x->decodedTo = (uint32_t) to;
-	if (strobe) lightPen(o, line, 0);
+	run(o, to);
 }
 
 void astroRunFrame(struct Astro* o) {
@@ -1080,11 +1169,15 @@ void astroRunFrame(struct Astro* o) {
 			run(o, start + FIELD + penX / 2);
 			lightPen(o, line, penX);
 		}
-		run(o, start + ASTRO_LINE);
+		if (o->jack == ASTRO_JACK_300) {
+			boxRun(o, start + ASTRO_LINE);
+		} else {
+			run(o, start + ASTRO_LINE);
+		}
 		// The screen interrupt, as the scan finishes the interrupt line
 		if (line == m->intLine && (m->intControl & INT_SCREEN)) m->irq |= IRQ_SCREEN;
 		runSound(o, start + ASTRO_LINE);
-		if (o->jack == ASTRO_JACK_300) box300(o, line);
+		if (o->jack == ASTRO_JACK_300) box300(o);
 	}
 	// The recorder stops once its interface hasn't been used for a while
 	if (o->x.motor && cycleNow(m) > o->x.tapeUsed + ASTRO_TAPE_HOLD) tapeStop(o);
@@ -1215,8 +1308,9 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 		x->motor &= 1;
 		x->out &= 1;
 		x->in &= 1;
-		x->bit &= 1;
-		x->tone &= 1;
+		x->flops &= 3;
+		x->count &= 0x7F;
+		if (x->charge > 127 * 65536 || x->charge < -128 * 65536) x->charge = 0;
 		x->sync &= 1;
 		x->held &= 1;
 		x->boxBefore &= 1;
@@ -1340,15 +1434,15 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 // 30. The tape interfaces: the 2000-baud BASIC's in its cartridge (MAME's map: a read of 3800-3BFF puts
 //     the output high, of 3C00-3FFF low, and gives the tape's level inverted in bit 0); the Blue RAM's
 //     (note 29); and the first BASIC's 300-baud box, in hand controller port 3 and the light pen's socket
-//     (Bally Alley's notes). Loading through the box is MAME's model of it: it counts the tape's cycles,
-//     8 of 2400 Hz a 1 and 4 of 1200 Hz a 0, and gives each bit in port 3's bit 0 with a pulse on the
-//     light pen's line, whose interrupt the BASIC reads it in. The BASIC's own decoding sets the framing:
-//     four 1s, then a 0 start bit and 8 bits from the lowest.
+//     (Bally Alley's notes). The box's decoder (note 33) gives each bit it hears in port 3's bit 0, and
+//     its light pen line falls in the middle of each bit; the BASIC reads the bit in the light pen's
+//     interrupt. The BASIC's own decoding sets the framing: four 1s, then a 0 start bit and 8 bits from
+//     the lowest.
 // 31. No interface works the recorder's motor, so the recorder runs while its interface is used (for
 //     the box, while the light pen's interrupt is enabled or the BASIC saves) and half a second after; it
 //     records from the interface's first change of its output (loading leaves the output alone; for the
 //     box, note 32). A tape reads high past 16 of its 127 and low below -16, keeping its last level
-//     between.
+//     between (for the box, after its input's coupling, note 33).
 // 32. The box's recording is its schematic's (the 1979 "Bally BASIC Hackers Guide", appendix A, which
 //     gives its circuit, parts list and board) and the BASIC's save routine (the same in the VIPER's).
 //     An RC oscillator set to 38.4 kHz (19.2 kHz at the 4024's first output) clocks a 4024: its 2400 Hz,
@@ -1367,6 +1461,35 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 //     listing as text (:PRINT; LIST), and the :RETURN typed after it, which ends the loading. Choices:
 //     the box's counter starts at power with the console's, its flip-flops at 0 (2400 Hz); the recorder
 //     records (as its user would press record) once the BASIC sends bytes, not while it's listening for
-//     the tape (boxRead), as if started 2 s before the first byte (the box sends 2400 Hz while idle); it
-//     writes the tones upside down (note at boxLevel). The box's bit 1 being the flip-flop, the BASIC's
-//     start and :RETURN, which toggle it to 0, may wait up to 1/300 s for it. MAME's box can't save.
+//     the tape (boxRead), as if started 2 s before the first byte (the box sends 2400 Hz while idle); each
+//     sample takes the tone's level over its time (note at boxLevel). The box's bit 1 being the
+//     flip-flop, the BASIC's start and :RETURN, which toggle it to 0, may wait up to 1/300 s for it.
+//     MAME's box can't save.
+// 33. The box's decoder is its schematic's too (the guide's appendix A; the parts list gives the values).
+//     The tape comes through a 0.1 uF capacitor and 10K into a squarer (two of the 4572's inverters, the
+//     first held at its midpoint by 100K, the pair with 1M of positive feedback). The 4015's two shift
+//     registers, chained into eight stages, take the square wave on each rise of the counter's 19.2 kHz.
+//     Three of the 4070's XORs look at the stages: the second against the third and the sixth against
+//     the seventh (an edge passing, either way), and the first against the eighth (the level 7 steps
+//     apart). The 4572's NOR of the first two falls whenever an edge reaches either place: an edge of
+//     2400 Hz (4 steps a half cycle) reaches the sixth as the next reaches the second, so the NOR falls
+//     once a half cycle; one of 1200 Hz (8 steps) reaches them 4 steps apart, so twice a half cycle. It
+//     falls at 4800 Hz for both tones. As it falls it clocks the 4024 (the decoder's counter), and through
+//     an inverter the 4013's first flip-flop, which takes the third XOR: 0 within a 2400 Hz tone, 1 within
+//     1200 Hz. The 4013's second flip-flop takes the first on the 19.2 kHz's next rise; its inverse is the
+//     port's bit 0 through a 4503 buffer (1 for 2400 Hz, a 1 bit). The fourth XOR, of the two flip-flops,
+//     holds the counter reset while they differ, so the counter starts again at each change of tone. The
+//     counter's fourth output (8 of 4800 Hz, 1/600 s), inverted by the 4572's NAND (its inputs tied) and
+//     buffered, is the light pen's line: it falls in the middle of the bit after a change of tone, and
+//     each 1/300 s after while the tone stays (a run of the same bits). Its third output only lights the
+//     LED (through a one-shot). The light pen's interrupt is asked for as the line falls (the handbook:
+//     the scan address is saved when LIGHT PEN# goes low), with the pixel taken as 0 (where the beam is
+//     isn't modelled; the BASIC doesn't read it); while the BASIC listens the Z80 stops at each rise of
+//     the 19.2 kHz so the interrupt comes when the box asks for it. Choices: the decoder starts at power
+//     with its stages, flip-flops and counter at 0; the squarer's thresholds are the other interfaces'
+//     (the 1M against the 10K puts its hysteresis about 25 mV either side, but a tape's level in volts
+//     isn't known); a tape's samples are joined by straight lines as it plays; the squarer's own delay
+//     is left out; when a tone change and the count's step to 8 come on the same fall of the NOR, the
+//     reset (an inverter, a flip-flop and an XOR) is taken to beat the count's ripple through four of
+//     the 4024's stages, so no interrupt is asked for. MAME
+//     models the box by counting the tone's rising edges at 48 kHz, so it reads a tape only one way up.

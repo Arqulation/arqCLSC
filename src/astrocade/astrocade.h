@@ -124,18 +124,21 @@ struct AstroMachine {
 struct AstroExtra {
 	// The tape: where it was (in the Z80's cycles since it went in) at the cycle given, the cycle of the
 	// interface's last use (the recorder runs while it's used, and stops ASTRO_TAPE_HOLD after), and
-	// the sample up to which a recording has been written, or the 300-baud box has decoded
+	// the sample up to which a recording has been written, or the 300-baud box has listened to
 	uint64_t tapeAt, tapeSince, tapeUsed;
-	// The 300-baud box: the cycle up to which its output has been followed (its latch, and what it
-	// records), and the window of its 300 Hz clock in which a byte may have begun (see boxRead)
+	// The 300-baud box: the cycle up to which it has been followed (its latches, what it records and
+	// what it hears), and the window of its 300 Hz clock in which a byte may have begun (see boxRead)
 	uint64_t boxAt, boxStart;
 	uint32_t recordedTo, decodedTo;
-	// The 300-baud box: samples since the tape's level last rose, and the tone it's counting cycles of
-	uint16_t period;
-	uint8_t tone, cycles;
+	// The 300-baud box's decoder: the charge on its input's coupling capacitor (in 1/65536 of a
+	// sample), its 4015's eight stages (bit 0 the first), its 4024's count, and its 4013's flip-flops
+	// (bit 0 the first, bit 1 the second, whose inverse is the port's bit 0)
+	int32_t charge;
+	uint8_t stages, count;
 	// The recorder: running, recording (from the interface's first change of its output until it
-	// stops), the interface's output and the level last read off the tape; the 300-baud box's last bit
-	uint8_t motor, recording, out, in, bit;
+	// stops), the interface's output and the level last read off the tape (for the box, its squarer's
+	// output); the box's decoder's flip-flops
+	uint8_t motor, recording, out, in, flops;
 	// The 300-baud box's two flip-flops for its output: the one the Z80's reads of port 3 toggle while its
 	// 300 Hz clock is high (bit 1 of the port), and the one that takes it as the clock rises (the bit
 	// being sent: 1 a 1200 Hz tone, 0 2400 Hz)
@@ -148,7 +151,7 @@ struct AstroExtra {
 	// The Blue RAM's INS8154: its ports' output latches and directions (1 an output), its mode, its RAM
 	uint8_t pioOut[2], pioDir[2], pioMode;
 	uint8_t pioRam[0x80];
-	uint8_t pad[5];
+	uint8_t pad[3];
 };
 
 struct Astro {
