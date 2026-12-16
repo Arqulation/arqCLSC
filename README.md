@@ -32,8 +32,19 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   - The AY-3-8914's three channels, noise and envelope (Arqulators' shared `snd/ay8910`), with the two
     hand controllers on its ports.
   - The American and Japanese console (NTSC), or with Region set to PAL the European one: 50 frames a
-    second, its longer vertical blank and the timings around it, and its sound clocked from its 4 MHz
-    crystal, so music plays a little higher.
+    second, its longer vertical blank and the timings around it, its sound clocked from its 4 MHz
+    crystal, so music plays a little higher, and its own colours.
+  - The other consoles, by the Console option: the Intellivision II (its EXEC, with its words at $0400,
+    from MAME's `intv2.zip` or `ro-3-9506-010.ic6` loose), Sears's Super Video Arcade (its EXEC, from
+    MAME's `intvsrs.zip`, `searsexc.bin` or No-Intro's `[BIOS] Sears Super Video Arcade (USA,
+    Europe).bin`), and INTV's TutorVision of 1989: its EXEC and WBEXEC (16 KiB, as jzIntv takes them) as
+    `wbexec.bin` (or `exec.bin`), and its GROM as `wbgrom.bin` if given (else `grom.bin`); its RAM to
+    $04FF, 256 cards of GRAM and its STIC1A, as jzIntv has them. Auto takes the TutorVision for a game
+    whose tags or `.cfg` say it needs it, and the Intellivision II or the TutorVision when `exec.bin` is
+    theirs (by its size, as jzIntv does).
+  - The STIC's registers answering in their aliases at $4000, $8000 and $C000, and GRAM in its (the top
+    2K of each 16K but the first, without the ECS) and through $3800-$3FFF, as jzIntv has them. GRAM of
+    128 or 256 cards (the GRAM option), as jzIntv lets homebrew have.
   - Cartridges as a raw dump (`.int` or `.bin`), placed in memory as MAME's software list or its hash
     file for loose dumps has the cartridge, or as the `.rom` of the same game in No-Intro's set has it,
     found by its CRC, or else where its jumps land; or as an Intellicart `.rom`, which says where its own
@@ -43,7 +54,11 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     read, write or take only 8 bits, and its bank switching, where a 2K window shows any of its RAM.
   - A `.cfg` beside a raw dump (the same name; or inside its archive), as the Intellicart's tools and
     jzIntv write them, lays the dump out in place of the table: `[mapping]` (with ECS-style `PAGE`s),
-    `[memattr]`, `[bankswitch]`, `[preload]` and `[vars]` (the ECS, the Intellivoice and the JLP board).
+    `[memattr]`, `[bankswitch]`, `[preload]` and `[vars]` (the ECS, the Intellivoice, the JLP board,
+    the LTO Flash's mapper, the TutorVision and the Keyboard Component).
+  - The LTO Flash's own mapper, for a `.rom` whose tag or a `.cfg` whose `lto_mapper` asks for it: its
+    512K words, each 256 words of the map showing any of them as the program sets it through $1000-$14FF,
+    with ROM switched the ECS's way and the Intellicart's banks through the same map.
   - The add-ons the games use:
     - The Entertainment Computer System, for the games that need it, with its ROM in the system
       folder (`ecs.bin`, the pieces in MAME's `intv_ecs.zip`, `intvecs.zip` or `intv.zip`, or
@@ -257,7 +272,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     own test picture, balloons drifting over a changing background.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core. An archive of MAME's that
-  holds a cartridge's chips one to a file (`.u1`, `.u2`, or `.0`, `.1`) is put together as one.
+  holds a cartridge's chips one to a file (`.u1`, `.u2`, or `.0`, `.1`, or an Intellivision set's named
+  for where each loads, `.50`, `.d0`) is put together as one.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
   Intellivision's and an Odyssey²'s.
 
@@ -417,8 +433,9 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 
 | Category | Option | Values (default first) |
 | --- | --- | --- |
-| System | Console (Intellivision) | Auto, Keyboard Component (Auto: the Keyboard Component for a cartridge made for its 6502; applies on restart) |
-| | Region (Intellivision) | NTSC, PAL (the European console; the Keyboard Component is always NTSC; applies on restart) |
+| System | Console (Intellivision) | Auto, Intellivision, Intellivision II, Sears Super Video Arcade, TutorVision, Keyboard Component (Auto: the Keyboard Component for a cartridge made for its 6502, the TutorVision for a game made for it, else the console `exec.bin` is for; applies on restart) |
+| | Region (Intellivision) | NTSC, PAL (the European console; the TutorVision and the Keyboard Component are always NTSC; applies on restart) |
+| | GRAM (Intellivision) | 64 Cards, 128 Cards, 256 Cards (more graphics RAM, as jzIntv allows; the TutorVision always has 256; applies on restart) |
 | | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac C52 (France), Videopac+, Jopac (France), Odyssey³ (Prototype) (Auto: the Videopac+ for the games made for it, the Jopac for Brandt's and the Odyssey³ for its prototypes; applies on restart) |
 | | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+, C52 and Jopac are always PAL, the Odyssey³ NTSC; applies on restart) |
 | | Region (Arcadia 2001) | Auto, NTSC, PAL (Auto: a European machine for a game whose name says it's European only; applies on restart) |
@@ -501,15 +518,17 @@ goes in `~/.config/arq_clsc/system`, and states and screenshots in `~/.local/sha
 ## Diagnostics
 
 `clscrun <exec.bin> <grom.bin> <game> <frames> [picture.ppm] [sound.raw]` runs a game headless and
-prints a CRC of each frame's picture, and the cartridge's layout; it writes the last frame and all
-the sound (16-bit stereo) when asked. `INPUT=<file>` presses buttons by a file of lines "frame pad
-disc keys" (see the top of `tests/clscrun.c`); `ECS=` and `VOICE=` name the add-ons' ROMs, `CFG=` a
-`.cfg` to lay the game out by, `TAPE=` and `PRINTER=` files for the ECS's cassette and printer, and
-`PAL=1` runs the European console. `KC=<folder>` puts the console in the Keyboard Component, with its
-ROMs in that folder as `intvkbd.zip` names them; pad 5 is then its keyboard, and `KCTEXT=` writes its
-text out at the end. `STATE=n` saves a state before frame n and replays the frames after it. `coretest
-<core> <game>` drives any libretro core and checks that a save state taken and loaded again replays
-the same picture and sound; its variables are listed at the top of `tests/coretest.c`.
+prints a CRC of each frame's picture, and the cartridge's layout; it writes the last frame and all the
+sound (16-bit stereo) when asked. `INPUT=<file>` presses buttons by a file of lines "frame pad disc
+keys" (see the top of `tests/clscrun.c`); `ECS=` and `VOICE=` name the add-ons' ROMs, `CFG=` a `.cfg`
+to lay the game out by, `TAPE=` and `PRINTER=` files for the ECS's cassette and printer, and `PAL=1`
+runs the European console; an `exec.bin` of 8.5 KiB runs the Intellivision II, of 16 KiB the
+TutorVision, and `GRAM=128` or `256` gives that much GRAM. `KC=<folder>` puts the console in the
+Keyboard Component, with its ROMs in that folder as `intvkbd.zip` names them; pad 5 is then its
+keyboard, and `KCTEXT=` writes its text out at the end. `STATE=n` saves a state before frame n and
+replays the frames after it. `coretest <core> <game>` drives any libretro core and checks that a save
+state taken and loaded again replays the same picture and sound; its variables are listed at the top of
+`tests/coretest.c`.
 
 `o2run <bios> <charset> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Odyssey²:
 `INPUT=<file>` holds lines "frame joy n bits" or "frame key n 1|0", `PAL=1` runs the Videopac,
@@ -587,8 +606,13 @@ says which files the table knows.
   `src/intv/kc.c`).
 - A raw dump whose layout MAME doesn't list and can't be told from its jumps, with no `.cfg` beside
   it, starts in the wrong place.
-- The LTO Flash's own mapper (the `.rom` tag and `.cfg` variable for it) isn't there.
-- The PAL console's colours are the NTSC one's.
+- The LTO Flash's mapper is jzIntv's model of it, checked only by a test program of this core's own,
+  not against the cartridge; its native LUIGI files aren't read (the `.rom` or `.bin` and `.cfg` they're
+  made from are), and jzIntv's extended CPU instructions for it aren't there (see `src/intv/intv.c`).
+- The TutorVision follows jzIntv's notes alone (MAME doesn't have it), and wasn't checked with its ROMs,
+  which weren't on hand. The PAL console's colours are the NTSC one's.
+- Of jzIntv's other features, its Emu-Link calls to the emulator, its random memory at power on, its
+  cheats, its own palette files and its PC adapters for real hand controllers aren't there.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
@@ -781,9 +805,10 @@ cartridge boards, the ECS's keyboards and the Intellivoice's mix) and its softwa
 (CC0), from which `tools/intvsets.py` makes the table of cartridge layouts, and **MAME 0.289's
 Keyboard Component** (`intvkbd`, the same authors; its 6502's map and I/O, its keyboard's matrix and
 the text's drawing); and **jzIntv's
-documentation** (Joe Zbiciak and others), for the STIC's and the hand controllers' details, the ECS
-(its cassette and printer port), switched ROM, the PAL console's timing, the `.cfg` and `.rom` files'
-later additions, and the JLP board.
+documentation and source** (GPL-2.0-or-later: Joe Zbiciak and others), for the STIC's and the hand
+controllers' details, the ECS (its cassette and printer port), switched ROM, the PAL console's timing
+and colours (with Oscar Toledo G.), the `.cfg` and `.rom` files' later additions, the JLP board, the
+LTO Flash's mapper, the Intellivision II's RAM, the TutorVision and the STIC's aliases.
 
 ## License
 

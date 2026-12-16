@@ -15,7 +15,9 @@
 // jlp=mode:sectors (as tools/intvlayouts.txt has them). CFG names a .cfg to lay a raw dump out by, as
 // the Intellicart's .cfg files do. PAL=1 runs the PAL console. TAPE names the ECS's cassette, read first
 // if it's there and written at the end; PRINTER a file to get what the ECS's (or the Keyboard
-// Component's) printer prints. SHOTS=n keeps every nth frame's picture too, as picture.ppm.<frame>.
+// Component's) printer prints. An EXEC of 8.5 KiB is the Intellivision II's, of 16 KiB the
+// TutorVision's (with its WBEXEC); GRAM=128 or 256 gives GRAM that many cards. SHOTS=n keeps every
+// nth frame's picture too, as picture.ppm.<frame>.
 // STATE=n saves a state before frame n, and after the last frame loads it and runs those frames again,
 // saying whether every picture and its sound came out the same.
 //
@@ -135,7 +137,7 @@ static void writePicture(const struct Intv* intv, const char* name) {
 	if (f) {
 		fprintf(f, "P6\n%d %d\n255\n", width, INTV_HEIGHT);
 		for (int i = 0; i < width * INTV_HEIGHT; i++) {
-			uint32_t const c = intvColor(picture[i]);
+			uint32_t const c = intv->pal ? intvPalColor(picture[i]) : intvColor(picture[i]);
 			uint8_t const rgb[3] = { (uint8_t) (c >> 16), (uint8_t) (c >> 8), (uint8_t) c };
 			fwrite(rgb, 1, 3, f);
 		}
@@ -205,9 +207,20 @@ int main(int argc, char** argv) {
 	uint8_t* exec = readFile(argv[1], &execSize);
 	uint8_t* grom = readFile(argv[2], &gromSize);
 	uint8_t* game = readFile(argv[3], &gameSize);
-	if (!exec || execSize != INTV_EXEC_SIZE || !grom || gromSize != INTV_GROM_SIZE || !game) {
-		fprintf(stderr, "clscrun: can't read the EXEC (8 KiB), GROM (2 KiB) or game\n");
+	if (!exec || (execSize != INTV_EXEC_SIZE && execSize != INTV_EXEC2_SIZE && execSize != INTV_TUTOR_EXEC_SIZE) || !grom ||
+		gromSize != INTV_GROM_SIZE || !game) {
+		fprintf(stderr, "clscrun: can't read the EXEC (8 KiB; the Intellivision II's 8.5, the TutorVision's 16), GROM (2 KiB) or game\n");
 		return 1;
+	}
+	// The Intellivision II's EXEC either way round (MAME's little-endian)
+	unsigned high = 0;
+	for (size_t i = 0; execSize == INTV_EXEC2_SIZE && i < execSize; i += 2) {
+		high |= exec[i + 1] & 0xFCu;
+	}
+	for (size_t i = 0; execSize == INTV_EXEC2_SIZE && !high && i < execSize; i += 2) {
+		uint8_t const b = exec[i];
+		exec[i] = exec[i + 1];
+		exec[i + 1] = b;
 	}
 	struct IntvLayout layout;
 	uint8_t* rom;
@@ -322,6 +335,8 @@ int main(int argc, char** argv) {
 	}
 	static struct Intv intv;
 	intv.pal = getenv("PAL") && getenv("PAL")[0] && strcmp(getenv("PAL"), "0");
+	intv.console = execSize == INTV_EXEC2_SIZE ? INTV_CONSOLE_INTV2 : execSize == INTV_TUTOR_EXEC_SIZE ? INTV_CONSOLE_TUTOR : INTV_CONSOLE_INTV;
+	intv.gramCards = (uint16_t) (getenv("GRAM") ? atoi(getenv("GRAM")) : 64);
 	bool const loaded = intvLoad(&intv, exec, grom, rom, romSize, &layout, kcRoms ? NULL : ecs, voice) &&
 		(!kcRoms || intvLoadKc(&intv, kcRoms, kcCart ? game : NULL, kcCart ? gameSize : 0));
 	free(kcRoms);

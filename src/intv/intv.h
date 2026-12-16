@@ -121,6 +121,12 @@ struct IntvLayout {
 	bool intellicart;
 	uint8_t icartPage[256];
 	uint32_t icartBanked;
+	// The LTO Flash's own mapper (a .rom's tag or a .cfg's lto_mapper): the cartridge then answers as that
+	// board does (INTV_LTO_*), its 256-word pages of the map each showing any page of its 512K words, as
+	// the program sets them
+	bool ltoMapper;
+	// A game that needs the TutorVision, or the Keyboard Component (as jzIntv's tags and variables say)
+	bool tutor, kcNeeded;
 };
 // A page's attributes: read, written, and 8 bits wide (jzIntv's; the Intellicart takes 16 bits)
 enum { INTV_ICART_READ = 1, INTV_ICART_WRITE = 2, INTV_ICART_NARROW = 4 };
@@ -139,6 +145,26 @@ enum {
 // The ECS's music keyboard, scanned the same way: its 49 keys from the lowest up (C2 to C6) on rows 0 to
 // 5 a bit each from bit 0, but for the top one, row 6's bit 7
 enum { INTV_SYNTH_KEYS = 49, INTV_SYNTH_TOP = 55 };
+
+// The console: the Intellivision (or Sears's Super Video Arcade, the same with its own EXEC), the
+// Intellivision II (its EXEC with 256 words more at $0400), or INTV's TutorVision (its EXEC with 4K
+// words more at $2000, more RAM and 256 cards of GRAM, and the STIC1A). Their EXECs' sizes, big-endian:
+// the Intellivision II's words for $0400 first, the TutorVision's for $2000 last.
+enum { INTV_CONSOLE_INTV, INTV_CONSOLE_INTV2, INTV_CONSOLE_TUTOR };
+enum { INTV_EXEC2_SIZE = 0x2200, INTV_TUTOR_EXEC_SIZE = 0x4000 };
+
+// The LTO Flash's mapper: its memory (512K words), and for each 256-word page of the map the page of
+// its memory it shows and its attributes (INTV_LTO_*), as the program has them now and as a reset puts
+// them back; and for each page of ROM switched the ECS's way (4K words at $x000, 16 pages each) the
+// 4K of its memory it shows and their attributes. Saved whole.
+enum { INTV_LTO_WORDS = 0x80000 };
+enum { INTV_LTO_READ = 1, INTV_LTO_WRITE = 2, INTV_LTO_NARROW = 4, INTV_LTO_SWITCH = 8 };
+struct IntvLto {
+	uint16_t map[2][256];
+	uint8_t attributes[2][256];
+	uint8_t pageMap[16][16], pageAttributes[16][16];
+	uint16_t ram[INTV_LTO_WORDS];
+};
 
 // What's saved: everything but the ROMs
 struct IntvMachine {
@@ -251,16 +277,36 @@ struct Intv {
 	struct IntvKc* kc;
 	uint8_t kcKeys[INTV_KC_LINES];
 	uint8_t* kcPicture;
+	// The console (INTV_CONSOLE_*) and its GRAM's cards (64; 128 or 256 as jzIntv lets them be, or 256 on
+	// the TutorVision): set before intvLoad
+	uint8_t console;
+	uint16_t gramCards;
+	// The GRAM the STIC draws from: the machine's own 64 cards, or more (saved after the machine), and
+	// which bits of an address reach it
+	uint8_t* gram;
+	uint8_t* gramMore;
+	uint16_t gramAddressMask;
+	// $0360-$04FF where the console has something there (NULL where not): the TutorVision's RAM (saved
+	// after the machine), or the Intellivision II's (what its RA-3-9600A reads there, then its EXEC's
+	// words at $0400)
+	uint16_t* low;
+	bool lowRam;
+	// Whether the STIC's registers and GRAM answer in their aliases (not on the TutorVision, nor in the
+	// Keyboard Component; GRAM's not with the ECS)
+	bool sticAliases, gramAliases;
+	// The LTO Flash's mapper, NULL without it
+	struct IntvLto* lto;
 };
 
-// The 16 colours as 0xRRGGBB
+// The 16 colours as 0xRRGGBB, the NTSC console's and the PAL one's
 uint32_t intvColor(int index);
+uint32_t intvPalColor(int index);
 
-// exec is the EXEC ROM (8 KiB), grom the GROM (2 KiB); rom the cartridge's words (big-endian) laid out
-// as layout says. ecs is the ECS's ROM (24 KiB: its 4K words for $2000 page 1, $7000 page 0, $E000 page
-// 1), plugged in when the layout asks for it, or NULL. voice is the Intellivoice's SP0256-012's ROM (2
-// KiB), or NULL: with it the Intellivoice is plugged in for every game, without it only for those that
-// need it.
+// exec is the EXEC ROM (8 KiB; INTV_EXEC2_SIZE or INTV_TUTOR_EXEC_SIZE bytes for those consoles), grom
+// the GROM (2 KiB); rom the cartridge's words (big-endian) laid out as layout says. ecs is the ECS's ROM
+// (24 KiB: its 4K words for $2000 page 1, $7000 page 0, $E000 page 1), plugged in when the layout asks
+// for it, or NULL. voice is the Intellivoice's SP0256-012's ROM (2 KiB), or NULL: with it the
+// Intellivoice is plugged in for every game, without it only for those that need it.
 bool intvLoad(struct Intv*, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout,
 	const uint8_t* ecs, const uint8_t* voice);
 enum { INTV_ECS_SIZE = 0x6000, INTV_VOICE_SIZE = 0x800, INTV_TAPE_SIZE = 0x8000 };

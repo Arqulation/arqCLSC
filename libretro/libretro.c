@@ -120,15 +120,25 @@ static bool swapControllers, keypadStick = true, swapJoysticks;
 // order are Arqulators' (docs/OPTIONS.md), the same in every arq emulator.
 static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_clsc_intv_console", "Console", NULL,
-		"Auto: the Keyboard Component for a cartridge made for its 6502 (its BASIC), else the Intellivision "
-		"alone. Keyboard Component: the console in it, with every game in its slot; it needs MAME's "
-		"intvkbd.zip in the system folder. Applies on Restart.",
-		NULL, "system", { { "Auto", NULL }, { "Keyboard Component", NULL }, { NULL, NULL } }, "Auto" },
+		"Auto: the Keyboard Component for a cartridge made for its 6502 (its BASIC), the TutorVision for a "
+		"game made for it, else the Intellivision (the Intellivision II or the TutorVision if exec.bin is "
+		"theirs). Intellivision II: its EXEC, from MAME's intv2.zip. Sears: the Super Video Arcade's EXEC, "
+		"from intvsrs.zip. TutorVision: INTV's, with its EXEC as wbexec.bin. Keyboard Component: the console "
+		"in it, with every game in its slot; it needs MAME's intvkbd.zip. All in the system folder. Applies "
+		"on Restart.",
+		NULL, "system",
+		{ { "Auto", NULL }, { "Intellivision", NULL }, { "Intellivision II", NULL }, { "Sears", "Sears Super Video Arcade" },
+			{ "TutorVision", NULL }, { "Keyboard Component", NULL }, { NULL, NULL } },
+		"Auto" },
 	{ "arq_clsc_intv_region", "Region", NULL,
 		"NTSC: the American and Japanese consoles, 60 frames a second. PAL: the European ones, 50 a second, "
-		"games a little slower and their music a little higher (the Keyboard Component is always NTSC). "
+		"games a little slower and their music a little higher (the TutorVision and the Keyboard Component are always NTSC). "
 		"Applies on Restart.",
 		NULL, "system", { { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "NTSC" },
+	{ "arq_clsc_intv_gram", "GRAM", NULL,
+		"64 Cards: the console's graphics RAM. 128 or 256 Cards: more of it, as jzIntv lets homebrew have "
+		"(the TutorVision always has 256). Applies on Restart.",
+		NULL, "system", { { "64", "64 Cards" }, { "128", "128 Cards" }, { "256", "256 Cards" }, { NULL, NULL } }, "64" },
 	{ "arq_clsc_o2_console", "Console", NULL,
 		"Auto: the Videopac+ (G7400) for the games made for it (the Jopac for Brandt's, the Odyssey³ for its "
 		"prototypes), else the Odyssey² or Videopac. The others play every game on that console (the French "
@@ -2297,9 +2307,13 @@ static char* unpackedCfg;
 static size_t unpackedCfgSize;
 
 // MAME's sets split some cartridges over their chips' dumps, named for the sockets (.u1, .u2) or numbered
-// (.0, .1): a name ending in a dot, perhaps a u, and digits
+// (.0, .1): a name ending in a dot, perhaps a u, and digits; or, for the Intellivision's, for the
+// address each loads at (.50, .d0: two hex digits), which in their names' order are in its list's
 static bool isPart(const char* name) {
 	const char* const dot = strrchr(name, '.');
+	if (dot && strlen(dot) == 3 && isxdigit((unsigned char) dot[1]) && isxdigit((unsigned char) dot[2])) {
+		return true;
+	}
 	const char* p = dot ? dot + 1 : NULL;
 	if (p && (*p == 'u' || *p == 'U')) {
 		p++;
@@ -2313,10 +2327,6 @@ static bool isPart(const char* name) {
 		}
 	}
 	return true;
-}
-
-static int byName(const void* a, const void* b) {
-	return strcmp(*(const char* const*) a, *(const char* const*) b);
 }
 
 // A Cassette Vision set as MAME's list has it: an archive of just the program (3840 bytes) and the
@@ -2343,6 +2353,22 @@ static uint8_t* cvJoin(const char* archive, size_t* size) {
 	return joined;
 }
 
+// Parts in their names' order, but those named for addresses by the address first (an Intellivision
+// set's switched pages, "(page 0).f0", come after its ".d0", as its list has them)
+static int byPart(const void* a, const void* b) {
+	const char* const x = *(const char* const*) a;
+	const char* const y = *(const char* const*) b;
+	const char* const dx = strrchr(x, '.');
+	const char* const dy = strrchr(y, '.');
+	if (dx && dy && strlen(dx) == 3 && strlen(dy) == 3) {
+		int const order = strcasecmp(dx, dy);
+		if (order) {
+			return order;
+		}
+	}
+	return strcmp(x, y);
+}
+
 // An archive holding only such parts, as one image: the parts joined in their names' order, as the
 // Studio II's and the Super Cassette Vision's machines take them. NULL for any other archive.
 static uint8_t* joinParts(const char* archive, size_t* size) {
@@ -2357,7 +2383,7 @@ static uint8_t* joinParts(const char* archive, size_t* size) {
 	uint8_t* joined = NULL;
 	size_t total = 0;
 	if (ok) {
-		qsort(names, count, sizeof(*names), byName);
+		qsort(names, count, sizeof(*names), byPart);
 	}
 	for (size_t i = 0; ok && i < count; i++) {
 		size_t partSize = 0;
@@ -2480,6 +2506,39 @@ static uint8_t* biosIn(const char* mameZip, const char* loose, const char* inZip
 
 static uint8_t* bios(const char* loose, const char* inZip, const char* noIntro, size_t wanted) {
 	return biosIn("intv.zip", loose, inZip, noIntro, wanted);
+}
+
+// The Intellivision II's EXEC (its words for $0400, then its 4K) as intvLoad takes it, big-endian: a
+// dump in either byte order (MAME's is little-endian), told by the words' top 6 bits, all 0
+static void swapExec2(uint8_t* exec) {
+	unsigned high = 0;
+	for (size_t i = 0; i < INTV_EXEC2_SIZE; i += 2) {
+		high |= exec[i + 1] & 0xFCu;
+	}
+	for (size_t i = 0; high == 0 && i < INTV_EXEC2_SIZE; i += 2) {
+		uint8_t const b = exec[i];
+		exec[i] = exec[i + 1];
+		exec[i + 1] = b;
+	}
+}
+
+static uint8_t* intv2Exec(void) {
+	uint8_t* const exec = biosIn("intv2.zip", "ro-3-9506-010.ic6", "ro-3-9506-010.ic6", "exec2.bin", INTV_EXEC2_SIZE);
+	if (exec) {
+		swapExec2(exec);
+	}
+	return exec;
+}
+
+// exec.bin when it's wanted bytes long (the Intellivision II's or the TutorVision's, as jzIntv takes it)
+static uint8_t* execOfSize(size_t wanted) {
+	return biosIn("intv.zip", "exec.bin", NULL, "exec.bin", wanted);
+}
+
+// The TutorVision's EXEC with its WBEXEC after it, as jzIntv takes it
+static uint8_t* tutorExec(void) {
+	uint8_t* const exec = biosIn("tutorvision.zip", "wbexec.bin", "wbexec.bin", "wbexec.bin", INTV_TUTOR_EXEC_SIZE);
+	return exec ? exec : execOfSize(INTV_TUTOR_EXEC_SIZE);
 }
 
 // The Keyboard Component's ROMs from MAME's intvkbd.zip, in one block as intvLoadKc takes them (the
@@ -3605,40 +3664,82 @@ bool retro_load_game(const struct retro_game_info* game) {
 		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
 		return true;
 	}
-	uint8_t* exec = bios("exec.bin", "exec.bin", "[BIOS] Intellivision Executive ROM (World).bin", INTV_EXEC_SIZE);
-	uint8_t* grom = bios("grom.bin", "ro-3-9503-003.u21", "[BIOS] Intellivision Graphic ROM (World).bin", INTV_GROM_SIZE);
-	if (!exec || !grom) {
-		free(exec);
-		free(grom);
-		free(unpacked);
-		unpacked = NULL;
-		free(unpackedCfg);
-		unpackedCfg = NULL;
-		struct retro_message message = { "arqCLSC: the Intellivision needs its EXEC and GROM in the system folder: exec.bin and "
-			"grom.bin, intv.zip, or No-Intro's [BIOS] Intellivision Executive ROM and Graphic ROM", 480 };
-		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
-		return false;
-	}
 	struct IntvLayout layout;
 	uint8_t* rom = NULL;
 	size_t romSize = 0;
 	uint8_t* ecs = NULL;
+	if (kcCart) {
+		memset(&layout, 0, sizeof(layout));
+	} else {
+		ok = ok && ((unpackedCfg && intvLayoutFromCfg(data, size, unpackedCfg, unpackedCfgSize, &layout, &rom, &romSize)) ||
+			intvLayoutFor(data, size, &layout, &rom, &romSize));
+	}
+	// The console, and its EXEC: Auto takes the Keyboard Component or the TutorVision for a game that
+	// needs it, else the console whose EXEC exec.bin is (by its size, as jzIntv tells them)
+	int console = INTV_CONSOLE_INTV;
+	uint8_t* exec = NULL;
+	bool const kcOption = optionIs(environ_cb, "arq_clsc_intv_console", "Keyboard Component");
+	bool const tutorOption = optionIs(environ_cb, "arq_clsc_intv_console", "TutorVision");
+	bool const intv2Option = optionIs(environ_cb, "arq_clsc_intv_console", "Intellivision II");
+	bool const searsOption = optionIs(environ_cb, "arq_clsc_intv_console", "Sears");
+	bool const automatic = !kcOption && !tutorOption && !intv2Option && !searsOption &&
+		!optionIs(environ_cb, "arq_clsc_intv_console", "Intellivision");
+	bool const kcChosen = kcCart || kcOption || (automatic && layout.kcNeeded);
+	if (!kcChosen && (tutorOption || (automatic && layout.tutor))) {
+		// (Auto, without its EXEC, plays the game on the Intellivision)
+		exec = tutorExec();
+		console = exec || tutorOption ? INTV_CONSOLE_TUTOR : INTV_CONSOLE_INTV;
+	} else if (!kcChosen && intv2Option) {
+		console = INTV_CONSOLE_INTV2;
+		exec = intv2Exec();
+	} else if (!kcChosen && searsOption) {
+		exec = biosIn("intvsrs.zip", "searsexc.bin", "searsexc.bin", "[BIOS] Sears Super Video Arcade (USA, Europe).bin", INTV_EXEC_SIZE);
+	} else if (!kcChosen && automatic && (exec = execOfSize(INTV_TUTOR_EXEC_SIZE)) != NULL) {
+		console = INTV_CONSOLE_TUTOR;
+	} else if (!kcChosen && automatic && (exec = execOfSize(INTV_EXEC2_SIZE)) != NULL) {
+		console = INTV_CONSOLE_INTV2;
+		swapExec2(exec);
+	}
+	if (!exec && console == INTV_CONSOLE_INTV) {
+		exec = bios("exec.bin", "exec.bin", "[BIOS] Intellivision Executive ROM (World).bin", INTV_EXEC_SIZE);
+	}
+	// The TutorVision's own GROM if it's there, else the Intellivision's (which its games draw with too)
+	uint8_t* grom = console == INTV_CONSOLE_TUTOR ? biosIn("tutorvision.zip", "wbgrom.bin", "wbgrom.bin", "wbgrom.bin", INTV_GROM_SIZE) : NULL;
+	if (!grom) {
+		grom = bios("grom.bin", "ro-3-9503-003.u21", "[BIOS] Intellivision Graphic ROM (World).bin", INTV_GROM_SIZE);
+	}
+	if (!exec || !grom) {
+		free(exec);
+		free(grom);
+		free(rom);
+		free(unpacked);
+		unpacked = NULL;
+		free(unpackedCfg);
+		unpackedCfg = NULL;
+		struct retro_message message = { console == INTV_CONSOLE_TUTOR
+				? "arqCLSC: the TutorVision needs its EXEC (16 KiB, with its WBEXEC) in the system folder as wbexec.bin, "
+				"and grom.bin or wbgrom.bin"
+			: console == INTV_CONSOLE_INTV2
+				? "arqCLSC: the Intellivision II needs its EXEC in the system folder: MAME's intv2.zip or "
+				"ro-3-9506-010.ic6 loose, and grom.bin"
+			: searsOption
+				? "arqCLSC: the Super Video Arcade needs its EXEC in the system folder: MAME's intvsrs.zip, "
+				"searsexc.bin, or No-Intro's [BIOS] Sears Super Video Arcade; and grom.bin"
+				: "arqCLSC: the Intellivision needs its EXEC and GROM in the system folder: exec.bin and "
+				"grom.bin, intv.zip, or No-Intro's [BIOS] Intellivision Executive ROM and Graphic ROM", 480 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		return false;
+	}
 	// The Keyboard Component for a cartridge of its 6502's (nothing in the console's slot then), or for
 	// every game when it's chosen; the Intellivision alone without its ROMs, unless the game needs it
 	uint8_t* kc = NULL;
-	if (ok && (kcCart || optionIs(environ_cb, "arq_clsc_intv_console", "Keyboard Component"))) {
+	if (ok && kcChosen) {
 		kc = kcRoms();
 		if (!kc) {
 			struct retro_message message = { "arqCLSC: the Keyboard Component needs MAME's intvkbd.zip in the system folder", 480 };
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 			ok = !kcCart;
 		}
-	}
-	if (kcCart) {
-		memset(&layout, 0, sizeof(layout));
-	} else {
-		ok = ok && ((unpackedCfg && intvLayoutFromCfg(data, size, unpackedCfg, unpackedCfgSize, &layout, &rom, &romSize)) ||
-			intvLayoutFor(data, size, &layout, &rom, &romSize));
 	}
 	if (ok && layout.ecs && !kc) {
 		ecs = ecsRom();
@@ -3655,8 +3756,11 @@ bool retro_load_game(const struct retro_game_info* game) {
 			"folder as ivoice.bin, in intv.zip, or as No-Intro's [BIOS] Intellivoice", 480 };
 		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 	}
-	// The region's read here, as the console's timing can't change while it runs
-	intv.pal = optionIs(environ_cb, "arq_clsc_intv_region", "PAL");
+	// The region's read here, as the console's timing can't change while it runs (the TutorVision only
+	// NTSC); and how much GRAM it has
+	intv.console = (uint8_t) (kc ? INTV_CONSOLE_INTV : console);
+	intv.pal = intv.console != INTV_CONSOLE_TUTOR && optionIs(environ_cb, "arq_clsc_intv_region", "PAL");
+	intv.gramCards = optionIs(environ_cb, "arq_clsc_intv_gram", "256") ? 256 : optionIs(environ_cb, "arq_clsc_intv_gram", "128") ? 128 : 64;
 	ok = ok && intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs, voice) &&
 		(!kc || intvLoadKc(&intv, kc, kcCart ? data : NULL, kcCart ? size : 0));
 	bool const kcGiven = kc != NULL;
@@ -3678,7 +3782,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		return false;
 	}
-	giveColors(intvColor);
+	giveColors(intv.pal ? intvPalColor : intvColor);
 	loaded = true;
 	choosePrinterPath(game->path);
 	readOptions();

@@ -54,6 +54,10 @@ static const struct Timing ntscTiming = { 262 * 57, 3790, 3891, 42, 3933, 16 * 5
 // The display starting at 7680 rather than 3990: bus copy ends 3.5 lines before it, the frame's request
 // 1.74 and the first fetch 1; the requests' lengths 0.74 and 1.93 lines
 static const struct Timing palTiming = { 312 * 64, 7455, 7569, 47, 7616, 16 * 64, 124, 2 * 64 };
+// The TutorVision's STIC1A (from jzIntv's notes, which call them guesses): no short request (it has no
+// RA-3-9600 to put into its isolated mode), and the first fetch 6 cycles later (149 cycles into the
+// display rather than 143)
+static const struct Timing tutorTiming = { 262 * 57, 3790, 3891, 0, 3933 + 6, 16 * 57, 110, 2 * 57 };
 
 // The palette MAME 0.285 gives the STIC's 16 colours
 static const uint32_t palette[16] = {
@@ -62,6 +66,11 @@ static const uint32_t palette[16] = {
 };
 
 uint32_t intvColor(int index) {
+	return palette[index & 15];
+}
+
+// The PAL console's: the NTSC one's, as no measured or documented PAL palette has been found
+uint32_t intvPalColor(int index) {
 	return palette[index & 15];
 }
 
@@ -266,6 +275,12 @@ static __attribute__((noinline, cold)) void voiceWrite(struct Intv* v, uint16_t 
 // Whether the CPU can reach the STIC's registers and graphics memory: in bus copy, or while the display is off
 static inline bool sticOpen(const struct IntvMachine* m) {
 	return m->busCopy || !m->displayOn;
+}
+
+// Whether it can reach graphics memory: the same, but on the TutorVision for 20 cycles more after bus
+// copy (jzIntv's notes)
+static inline bool gramOpen(const struct Intv* v) {
+	return sticOpen(&v->m) || (v->console == INTV_CONSOLE_TUTOR && v->m.cycle < ntscTiming.busCopyEnd + 20);
 }
 
 // A STIC register's read: the unused bits read as 1
@@ -588,11 +603,104 @@ static inline uint16_t icartAddress(const struct Intv* v, uint16_t a) {
 	return a;
 }
 
+// --- The LTO Flash's mapper ---
+//
+// As jzIntv's notes have the LTO Flash's own board (src/locutus/locutus.cpp: no Left Turn Only document
+// is on hand; jzIntv itself only reads the tag, for the .rom's metadata, and models the board for its
+// own LUIGI files). Its memory is 512K words; each 256-word page of the map shows the page of it its map
+// entry gives, with its attributes (read, write, 8 bits wide, switching). It never answers at
+// $0000-$04FF, $1000-$1FFF or $3000-$47FF. Writes to the Intellicart's registers ($0040-$005F) set the
+// eight map entries of their 2K to the value written and the seven pages after it, if the 2K's first
+// page may switch. A write of $xA5y to $xFFF (but at $0FFF) switches page y in, if its attributes allow
+// it: the 16 pages of its 4K (only the upper 8 at $4000) then show the 4K its page table gives, with its
+// attributes less switching. With the mapper on, a write where the page doesn't take writes sets the
+// map at $1000-$10FF (page n by $10nn, as it is now) and $1100-$11FF (as a reset puts it back), the
+// attributes at $1200-$13FF the same way (the low 4 bits), and the page table at $1400-$14FF ($14cp for
+// 4K c's page p: the 4K of memory in bits 10-4, its attributes in bits 3-0). A reset puts the map and
+// attributes back as their second copies have them.
+
+static uint16_t ltoRead(const struct Intv* v, uint16_t a) {
+	if (a < 0x500 || (a >= 0x1000 && a < 0x2000) || (a >= 0x3000 && a < 0x4800)) {
+		return 0xFFFF;
+	}
+	const struct IntvLto* const lto = v->lto;
+	unsigned const page = a >> 8;
+	if (!(lto->attributes[0][page] & INTV_LTO_READ)) {
+		return 0xFFFF;
+	}
+	return lto->ram[((uint32_t) lto->map[0][page] << 8 | (a & 0xFF)) & (INTV_LTO_WORDS - 1)];
+}
+
+static void ltoSwitch(struct IntvLto* lto, unsigned region, unsigned page) {
+	uint8_t const attributes = lto->pageAttributes[region][page];
+	if (!region || !(attributes & INTV_LTO_SWITCH)) {
+		return;
+	}
+	for (unsigned i = region == 4 ? 8 : 0; i < 16; i++) {
+		lto->map[0][region << 4 | i] = (uint16_t) (lto->pageMap[region][page] << 4 | i);
+		lto->attributes[0][region << 4 | i] = attributes & (uint8_t) ~INTV_LTO_SWITCH;
+	}
+}
+
+static void ltoWrite(struct Intv* v, uint16_t a, uint16_t value) {
+	struct IntvLto* const lto = v->lto;
+	if ((a & 0xFFE0) == 0x40) {
+		unsigned const first = (a & 15) << 4 | (a & 0x10) >> 1;
+		if (lto->attributes[0][first] & INTV_LTO_SWITCH) {
+			for (unsigned i = 0; i < 8; i++) {
+				lto->map[0][first + i] = (uint16_t) ((value + i) & 0xFF);
+			}
+		}
+		return;
+	}
+	unsigned const page = a >> 8;
+	uint8_t const attributes = lto->attributes[0][page];
+	if ((a & 0xFFF) == 0xFFF && (value & 0xFFF0) == ((a & 0xF000) | 0xA50)) {
+		ltoSwitch(lto, a >> 12, value & 15);
+		return;
+	}
+	if (v->layout.ltoMapper && !(attributes & INTV_LTO_WRITE) && a >= 0x1000 && a < 0x1500) {
+		unsigned const copy = a >> 8 & 1;
+		if (a < 0x1200) {
+			lto->map[copy][a & 0xFF] = value & 0x7FF;
+		} else if (a < 0x1400) {
+			lto->attributes[copy][a & 0xFF] = value & 15;
+		} else {
+			lto->pageMap[a >> 4 & 15][a & 15] = (uint8_t) (value >> 4 & 0x7F);
+			lto->pageAttributes[a >> 4 & 15][a & 15] = value & 15;
+		}
+		return;
+	}
+	if (attributes & INTV_LTO_WRITE) {
+		lto->ram[((uint32_t) lto->map[0][page] << 8 | (a & 0xFF)) & (INTV_LTO_WORDS - 1)] =
+			attributes & INTV_LTO_NARROW ? value & 0xFF : value;
+	}
+}
+
+// A read of the STIC's mode register's alias ($4021, $8021, $C021) selects colour stack mode as reading
+// the register does (what the CPU reads is whatever else is there). The 2Ks holding the aliases go the
+// slow way when they answer, so the bus's own reads don't look for them.
+static __attribute__((noinline, cold)) void aliasHit(struct Intv* v) {
+	if (sticOpen(&v->m)) {
+		v->m.colorStack = 1;
+	}
+}
+
+static inline void aliasRead(struct Intv* v, uint16_t a) {
+	if (__builtin_expect((a & 0x3FFF) == 0x21 && a >= 0x4000 && v->sticAliases, 0)) {
+		aliasHit(v);
+	}
+}
+
 // Reads and writes in the 2Ks cartSlow has: out of the bus's own code, as few games have them
 static __attribute__((noinline)) uint16_t cartRead(struct Intv* v, uint16_t a) {
+	aliasRead(v, a);
 	if (v->kc && (uint16_t) (a - 0x7000) < 0x5000) {
 		// The Keyboard Component's ROM and RAM
 		return v->rom[a];
+	}
+	if (v->lto) {
+		return ltoRead(v, a);
 	}
 	if (v->icart) {
 		return v->layout.icartPage[a >> 8] & INTV_ICART_READ ? v->icart[icartAddress(v, a)] : 0xFFFF;
@@ -607,7 +715,8 @@ static __attribute__((noinline)) uint16_t cartRead(struct Intv* v, uint16_t a) {
 // The bus reads a page the Intellicart answers straight (not switched, nor slow) from rom: kept the same
 // as its memory there
 static inline bool icartMirrored(const struct Intv* v, unsigned page) {
-	return (v->layout.icartPage[page] & INTV_ICART_READ) && !(v->cartSlow >> (page >> 3) & 1);
+	return (v->layout.icartPage[page] & INTV_ICART_READ) && !(v->cartSlow >> (page >> 3) & 1) &&
+		!(v->console == INTV_CONSOLE_TUTOR && page >> 4 == 2) && !(v->low && page == 4);
 }
 
 static __attribute__((noinline)) void cartWrite(struct Intv* v, uint16_t a, uint16_t value) {
@@ -615,6 +724,10 @@ static __attribute__((noinline)) void cartWrite(struct Intv* v, uint16_t a, uint
 		if (a >= 0x8000) {
 			kcRamWrite(v, a, value);
 		}
+		return;
+	}
+	if (v->lto) {
+		ltoWrite(v, a, value);
 		return;
 	}
 	if (v->icart) {
@@ -638,7 +751,11 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 	struct IntvMachine* m = &v->m;
 	if (a < 0x1000) {
 		if (a < 0x40) {
-			return sticOpen(m) ? sticRead(m, a) : a;
+			if (!sticOpen(m)) {
+				return a;
+			}
+			// The TutorVision's STIC1A reads one bit of $0022 low (jzIntv's notes)
+			return a == 0x22 && v->console == INTV_CONSOLE_TUTOR ? 0x3FF7 : sticRead(m, a);
 		}
 		if (a >= 0x100 && a < 0x1F0) {
 			return m->ram8[a - 0x100];
@@ -661,7 +778,10 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 		if ((a & 0xFFFE) == 0x80 && v->voice) {
 			return voiceRead(v, a);
 		}
-		if (v->icart && (v->layout.icartPage[a >> 8] & INTV_ICART_READ)) {
+		if (a >= 0x360 && a < 0x400 && v->low) {
+			return v->low[a - 0x360];
+		}
+		if (v->lto || (v->icart && (v->layout.icartPage[a >> 8] & INTV_ICART_READ))) {
 			return cartRead(v, a);
 		}
 		return 0;
@@ -675,20 +795,21 @@ static uint16_t busRead(struct Intv* v, uint16_t a) {
 			// sets INTV_GROM_HIGH to 0xFF00)
 			return (uint16_t) (INTV_GROM_HIGH | v->grom[a - 0x3000]);
 		}
-		if (a < 0x3C00) {
-			return sticOpen(m) ? m->gram[a & 0x1FF] : (a & 0x1FF);
-		}
-		return 0;
+		// GRAM, in every 512 words from $3800 (the more of it there is, the fewer times)
+		return gramOpen(v) ? v->gram[a & v->gramAddressMask] : (a & 0x1FF);
 	}
 	if (a >= 0x4000 && a < 0x4800 && v->ecs) {
+		aliasRead(v, a);
 		return m->ecsRam[a - 0x4000];
 	}
 	if (a >= 0x8000 && a < 0xA000 && m->jlpOn) {
+		aliasRead(v, a);
 		return jlpRead(m, a);
 	}
 	if (v->switched >> (a >> 12) & 1) {
 		const uint16_t* const page = v->page[a >> 12][m->page[a >> 12]];
 		if (page) {
+			aliasRead(v, a);
 			return page[a & 0xFFF];
 		}
 	}
@@ -703,6 +824,17 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 	if ((a & 0xFFF) == 0xFFF && (value & 0xFFF0) == ((a & 0xF000) | 0xA50)) {
 		// Switched ROM's page
 		m->page[a >> 12] = value & 15;
+	}
+	if (a >= 0x4000) {
+		// The STIC's aliases at $4000, $8000 and $C000, and GRAM's in the top 2K of $4000-$7FFF, $8000-$BFFF
+		// and $C000-$FFFF: written as well as whatever else is there
+		if ((a & 0x3FC0) == 0 && v->sticAliases) {
+			if (sticOpen(m)) {
+				sticWrite(m, a & 0x3F, value);
+			}
+		} else if ((a & 0x3800) == 0x3800 && v->gramAliases && gramOpen(v)) {
+			v->gram[a & v->gramAddressMask] = (uint8_t) value;
+		}
 	}
 	if (a < 0x40) {
 		if (sticOpen(m)) {
@@ -720,6 +852,12 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 		intvPsgStore(&m->psg, intvPsgRegister(a & 15), (uint8_t) value);
 	} else if (a >= 0x200 && a < 0x360) {
 		m->ram16[a - 0x200] = value;
+	} else if (a >= 0x360 && a < 0x500 && v->lowRam) {
+		// (what's at $0400-$04FF read from rom, as the cartridge's is)
+		v->low[a - 0x360] = value;
+		if (a >= 0x400) {
+			v->rom[a] = value;
+		}
 	} else if ((a & 0xFFFE) == 0x80) {
 		if (v->voice) {
 			voiceWrite(v, a, value);
@@ -730,13 +868,15 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 		}
 	} else if ((a & 0xFFE0) == 0x40) {
 		// The Intellicart's bank-switching registers: $0040 + n for the 2K at n * $1000, $0050 + n for
-		// the one after it
-		if (v->icart) {
+		// the one after it (the LTO Flash's the same, through its map)
+		if (v->lto) {
+			cartWrite(v, a, value);
+		} else if (v->icart) {
 			m->icartBank[(a & 15) << 1 | (a >> 4 & 1)] = (uint8_t) value;
 		}
-	} else if (a >= 0x3800 && a < 0x3C00) {
-		if (sticOpen(m)) {
-			m->gram[a & 0x1FF] = (uint8_t) value;
+	} else if (a >= 0x3800 && a < 0x4000) {
+		if (gramOpen(v)) {
+			v->gram[a & v->gramAddressMask] = (uint8_t) value;
 		}
 	} else if (a >= 0x4000 && a < 0x4800 && v->ecs) {
 		m->ecsRam[a - 0x4000] = (uint8_t) value;
@@ -823,9 +963,21 @@ static inline void paint8(uint8_t* p, unsigned bits, uint64_t color) {
 	}
 }
 
-// A card's row of 8 pixels from GROM or GRAM
-static inline uint8_t cardRow(const struct Intv* v, bool gram, unsigned card, unsigned row) {
-	return gram ? v->m.gram[(card & 0x3F) * 8 + row] : v->grom[(card & 0xFF) * 8 + row];
+// Where the cards' rows come from, taken into locals once a picture (the picture's stores could
+// otherwise be any byte, so its loops would load them again for every row)
+struct Cards {
+	const uint8_t* grom;
+	const uint8_t* gram;
+	unsigned gramMask;
+};
+
+static inline struct Cards cardsOf(const struct Intv* v) {
+	return (struct Cards) { v->grom, v->gram, v->gramAddressMask };
+}
+
+// A card's row of 8 pixels from GROM or GRAM (its cards' numbers taken as far as it has cards)
+static inline uint8_t cardRow(struct Cards c, bool gram, unsigned card, unsigned row) {
+	return gram ? c.gram[(card * 8 + row) & c.gramMask] : c.grom[(card & 0xFF) * 8 + row];
 }
 
 static inline uint64_t bytes8(uint8_t c) {
@@ -838,6 +990,7 @@ static void drawBackground(struct Intv* v) {
 	const struct IntvMachine* m = &v->m;
 	unsigned const hdelay = m->stic[0x30] & 7, vdelay = m->stic[0x31] & 7;
 	unsigned stackIndex = 0;
+	struct Cards const cards = cardsOf(v);
 	memset(fgBits, 0, sizeof(fgBits));
 	for (unsigned row = 0; row < 12; row++) {
 		for (unsigned column = 0; column < 20; column++) {
@@ -886,7 +1039,7 @@ static void drawBackground(struct Intv* v) {
 					memcpy(&color, pixels, 8);
 					bits = (l & 0x80 ? 0 : 0x0F) | (r & 0x80 ? 0 : 0xF0);
 				} else {
-					bits = reversed[cardRow(v, gram, card, y)];
+					bits = reversed[cardRow(cards, gram, card, y)];
 					color = bg8 ^ (flip8 & spread[bits]);
 				}
 				// Past the display's right edge they land in the border, which is put back after
@@ -905,6 +1058,7 @@ static int mobHeight[8];
 
 static void drawMobs(const struct Intv* v) {
 	const struct IntvMachine* m = &v->m;
+	struct Cards const cards = cardsOf(v);
 	for (int i = 0; i < 8; i++) {
 		uint16_t const xr = m->stic[i], yr = m->stic[8 + i], ar = m->stic[16 + i];
 		bool const xsize = xr & 0x400, yres = yr & 0x80, xflip = yr & 0x400, yflip = yr & 0x800;
@@ -913,8 +1067,9 @@ static void drawMobs(const struct Intv* v) {
 		unsigned const rows = yres ? 16 : 8;
 		bool const gram = ar & 0x800;
 		unsigned card = ar >> 3 & 0xFF;
-		if (!m->colorStack && !gram) {
-			// Foreground/background mode reaches only GROM's first 64 cards
+		if (!m->colorStack && (!gram || v->console != INTV_CONSOLE_TUTOR)) {
+			// Foreground/background mode reaches only the first 64 cards (of GRAM too where there are more,
+			// but on the TutorVision's STIC1A, as jzIntv has it)
 			card &= 0x3F;
 		}
 		if (yres) {
@@ -923,7 +1078,7 @@ static void drawMobs(const struct Intv* v) {
 		mobHeight[i] = (int) (rows * rowLines);
 		for (unsigned r = 0; r < rows; r++) {
 			unsigned const source = yflip ? rows - 1 - r : r;
-			uint8_t const bits = cardRow(v, gram, card + source / 8, source & 7);
+			uint8_t const bits = cardRow(cards, gram, card + source / 8, source & 7);
 			// Flipped, the card's bit 0 is the left
 			unsigned const row = xflip ? bits : reversed[bits];
 			uint16_t const line = xsize ? widened[row] : (uint16_t) row;
@@ -947,8 +1102,11 @@ static void drawPicture(struct Intv* v) {
 	unsigned const hdelay = m->stic[0x30] & 7, vdelay = m->stic[0x31] & 7;
 	bool const leftEdge = m->stic[0x32] & 1, topEdge = m->stic[0x32] & 2;
 	int const firstX = leftEdge ? 8 : 0, firstLine = topEdge ? 16 : 0;
+	// The display's last column, 158: the STIC puts the border over its 160th, but for the TutorVision's
+	// STIC1A, which shows all 160 (jzIntv's notes)
+	int const lastX = v->console == INTV_CONSOLE_TUTOR ? 159 : 158;
 	// The MOBs from 7 to 0 over the background (each behind the cards' foreground if its priority bit
-	// says, as MAME has it). A MOB's pixel outside the display (left of firstX, right of 158, above
+	// says, as MAME has it). A MOB's pixel outside the display (left of firstX, right of lastX, above
 	// firstLine, below 191) hits the border.
 	uint16_t collisions[8] = { 0 };
 	// Where each MOB is, by display pixel: its x and line of the top left corner
@@ -967,7 +1125,7 @@ static void drawPicture(struct Intv* v) {
 		unsigned inside = 0;
 		for (int dx = 0; dx < 16; dx++) {
 			int const px = mobX[i] + dx;
-			inside |= (unsigned) (px >= firstX && px <= 158) << dx;
+			inside |= (unsigned) (px >= firstX && px <= lastX) << dx;
 		}
 		bool hitBorder = false, hitCard = false;
 		for (int y = 0; y < mobHeight[i]; y++) {
@@ -1034,7 +1192,7 @@ static void drawPicture(struct Intv* v) {
 			memset(p - INTV_BORDER_X, border, INTV_WIDTH);
 		} else {
 			memset(p, border, left);
-			memset(p + 159, border, INTV_WIDTH - INTV_BORDER_X - 159);
+			memset(p + lastX + 1, border, (size_t) (INTV_WIDTH - INTV_BORDER_X - lastX - 1));
 		}
 	}
 }
@@ -1074,7 +1232,7 @@ static void nextRequest(const struct IntvMachine* m, const struct Timing* t, int
 void intvRunFrame(struct Intv* v) {
 	bool const kc = v->kc != NULL;
 	struct IntvMachine* m = &v->m;
-	const struct Timing* const t = v->pal ? &palTiming : &ntscTiming;
+	const struct Timing* const t = v->pal ? &palTiming : v->console == INTV_CONSOLE_TUTOR ? &tutorTiming : &ntscTiming;
 	machine = v;
 	v->soundFrames = 0;
 	v->printoutLength = 0;
@@ -1193,6 +1351,11 @@ void intvReset(struct Intv* v) {
 	m->uartState = INTV_UART_IDLE;
 	m->tapeRecord = INTV_NO_RECORD;
 	m->tapeAt = 0;
+	// The LTO Flash's map and attributes as their second copies have them
+	if (v->lto) {
+		memcpy(v->lto->map[0], v->lto->map[1], sizeof(v->lto->map[0]));
+		memcpy(v->lto->attributes[0], v->lto->attributes[1], sizeof(v->lto->attributes[0]));
+	}
 	if (v->kc) {
 		kcReset(v);
 	}
@@ -1344,8 +1507,13 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 					// to, 3 for one it breaks). Its top two bits are the ECS's the same way, but aren't taken:
 					// homebrew that plays without the ECS often says it needs it
 					layout->voice = (body[0] >> 2 & 3) == 2;
+					// Bits 1-0 the Keyboard Component's, and byte 1's bits 3-2 the TutorVision's, the same way
+					layout->kcNeeded = (body[0] & 3) == 2;
+					layout->tutor = length >= 2 && (body[1] >> 2 & 3) == 2;
 				}
 				if (data[type] == 6 && length >= 4) {
+					// Byte 3: the JLP board's mode in its top two bits, then the LTO Flash's mapper
+					layout->ltoMapper = body[3] >> 5 & 1;
 					layout->jlp = body[3] >> 6;
 					layout->jlpFlash = length >= 5 ? (uint16_t) ((body[3] & 3) << 8 | body[4]) : 0;
 					if ((layout->jlp == INTV_JLP_OFF_FLASH || layout->jlp == INTV_JLP_ON_FLASH) && !layout->jlpFlash) {
@@ -1418,8 +1586,9 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 // hex, and ";" starts a comment. jzIntv's additions: "PAGE n" after a mapping for ROM switched the ECS's
 // way, "RAM 8" or "RAM 16" for RAM's width, "WOM" for memory only written, and [vars] lines "name = value"
 // (decimal) for what the game needs: ecs (anything but 0 needs it, as as1600 reads it) or ecs_compat (3
-// needs it), voice_compat (3 needs the Intellivoice), jlp or jlp_accel (the JLP board's mode, 0-3) and
-// jlp_flash (its sectors).
+// needs it), voice_compat (3 needs the Intellivoice), jlp or jlp_accel (the JLP board's mode, 0-3),
+// jlp_flash (its sectors), lto_mapper (1 for the LTO Flash's mapper), tv_compat (3 needs the
+// TutorVision) and kc_compat (3 needs the Keyboard Component).
 
 enum { CFG_NONE, CFG_MAPPING, CFG_PRELOAD, CFG_MEMATTR, CFG_BANKSWITCH, CFG_VARS };
 
@@ -1546,7 +1715,8 @@ bool intvLayoutFromCfg(const uint8_t* data, size_t size, const char* cfg, size_t
 			continue;
 		}
 		if (section == CFG_VARS) {
-			static const char* const names[] = { "ecs", "ecs_compat", "voice_compat", "jlp", "jlp_accel", "jlp_flash" };
+			static const char* const names[] = { "ecs", "ecs_compat", "voice_compat", "jlp", "jlp_accel", "jlp_flash", "lto_mapper",
+				"tv_compat", "kc_compat" };
 			for (unsigned i = 0; i < sizeof(names) / sizeof(*names); i++) {
 				const char* q = p;
 				unsigned long value = 0;
@@ -1562,8 +1732,14 @@ bool intvLayoutFromCfg(const uint8_t* data, size_t size, const char* cfg, size_t
 					layout->voice = value == 3;
 				} else if (i == 3 || i == 4) {
 					jlp = (long) value;
-				} else {
+				} else if (i == 5) {
 					jlpFlash = (long) value;
+				} else if (i == 6) {
+					layout->ltoMapper = value != 0;
+				} else if (i == 7) {
+					layout->tutor = value == 3;
+				} else {
+					layout->kcNeeded = value == 3;
 				}
 			}
 			continue;
@@ -1672,6 +1848,69 @@ static void pageFor(struct Intv* v, unsigned region, unsigned page, size_t* used
 	}
 }
 
+// A word of the cartridge into the LTO Flash's memory: where it loads, or for ROM switched the ECS's way
+// in a 4K of its own above the first 64K words, one for each page as it comes (bin_to_loc's way, in
+// jzIntv: the page table then shows it, and page 0 is in the map from reset)
+static void ltoLoadWord(struct Intv* v, uint16_t a, uint8_t page, uint16_t word) {
+	struct IntvLto* const lto = v->lto;
+	if (!page) {
+		lto->ram[a] = word;
+		return;
+	}
+	unsigned const region = a >> 12, p = (page - 1u) & 15;
+	if (!lto->pageMap[region][p]) {
+		unsigned used = 0;
+		for (unsigned i = 0; i < 256; i++) {
+			used += lto->pageMap[i >> 4][i & 15] != 0;
+		}
+		if (0x10 + used > 0x7F) {
+			return;
+		}
+		lto->pageMap[region][p] = (uint8_t) (0x10 + used);
+		for (unsigned i = 0; i < 0x1000; i++) {
+			lto->ram[(0x10 + used) << 12 | i] = 0xFFFF;
+		}
+		lto->pageAttributes[region][p] = INTV_LTO_READ | INTV_LTO_SWITCH;
+	}
+	lto->ram[(uint32_t) lto->pageMap[region][p] << 12 | (a & 0xFFF)] = word;
+}
+
+// The LTO Flash's map from the cartridge's attributes: each page that answers shows its own page of the
+// first 64K words; a 4K with switched pages shows its page 0 from reset, and switching to a page it
+// hasn't makes it read nothing
+static void ltoLayout(struct Intv* v) {
+	struct IntvLto* const lto = v->lto;
+	for (unsigned page = 0; page < 256; page++) {
+		uint8_t const attributes = (uint8_t) ((v->layout.icartPage[page] & 7) |
+			(v->layout.icartBanked >> (page >> 3) & 1 ? INTV_LTO_SWITCH : 0));
+		for (int copy = 0; copy < 2; copy++) {
+			lto->attributes[copy][page] = attributes;
+			lto->map[copy][page] = attributes & (INTV_LTO_READ | INTV_LTO_WRITE) ? (uint16_t) page : 0;
+		}
+	}
+	for (unsigned region = 1; region < 16; region++) {
+		bool any = false;
+		for (unsigned p = 0; p < 16; p++) {
+			any = any || lto->pageMap[region][p];
+		}
+		for (unsigned p = 0; any && p < 16; p++) {
+			if (!lto->pageMap[region][p]) {
+				lto->pageAttributes[region][p] = INTV_LTO_SWITCH;
+			}
+		}
+		if (lto->pageMap[region][0]) {
+			for (unsigned i = region == 4 ? 8 : 0; i < 16; i++) {
+				for (int copy = 0; copy < 2; copy++) {
+					lto->map[copy][region << 4 | i] = (uint16_t) (lto->pageMap[region][0] << 4 | i);
+					lto->attributes[copy][region << 4 | i] = lto->pageAttributes[region][0] & (uint8_t) ~INTV_LTO_SWITCH;
+				}
+			}
+		}
+	}
+	// Every 2K goes the slow way, the map changing as the program likes
+	v->cartSlow = 0xFFFFFFFFu;
+}
+
 bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const uint8_t* rom, size_t size, const struct IntvLayout* layout,
 	const uint8_t* ecs, const uint8_t* voice) {
 	memset(&v->m, 0, sizeof(v->m));
@@ -1680,10 +1919,56 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 	v->kc = NULL;
 	free(v->kcPicture);
 	v->kcPicture = NULL;
+	// The console's EXEC: the Intellivision II's words at $0400 come before its 4K, the TutorVision's
+	// at $2000 after it
+	if (v->console > INTV_CONSOLE_TUTOR) {
+		v->console = INTV_CONSOLE_INTV;
+	}
+	const uint8_t* const main = exec + (v->console == INTV_CONSOLE_INTV2 ? 0x200 : 0);
 	for (int i = 0; i < 0x1000; i++) {
-		v->exec[i] = (uint16_t) (exec[i * 2] << 8 | exec[i * 2 + 1]);
+		v->exec[i] = (uint16_t) (main[i * 2] << 8 | main[i * 2 + 1]);
 	}
 	memcpy(v->grom, grom, INTV_GROM_SIZE);
+	// $0360-$04FF: the TutorVision's RAM, or on the Intellivision II what its RA-3-9600A reads there
+	// (jzIntv's notes, from one: a pattern of 8 words over again; writes go nowhere) and its EXEC's 256
+	// words
+	free(v->low);
+	v->low = NULL;
+	v->lowRam = false;
+	if (v->console != INTV_CONSOLE_INTV) {
+		v->low = calloc(0x1A0, sizeof(uint16_t));
+		if (!v->low) {
+			return false;
+		}
+		v->lowRam = v->console == INTV_CONSOLE_TUTOR;
+	}
+	if (v->console == INTV_CONSOLE_INTV2) {
+		static const uint16_t pattern[8] = { 0x0204, 0x0255, 0x4104, 0x0020, 0xF460, 0x0080, 0x0120, 0x0404 };
+		for (int i = 0; i < 0xA0; i++) {
+			v->low[i] = pattern[(0x360 + i) & 7];
+		}
+		for (int i = 0; i < 0x100; i++) {
+			v->low[0xA0 + i] = (uint16_t) (exec[i * 2] << 8 | exec[i * 2 + 1]);
+		}
+	}
+	// GRAM: 64 cards, or more where it's been given more (256 on the TutorVision)
+	if (v->console == INTV_CONSOLE_TUTOR) {
+		v->gramCards = 256;
+	}
+	if (v->gramCards != 128 && v->gramCards != 256) {
+		v->gramCards = 64;
+	}
+	free(v->gramMore);
+	v->gramMore = NULL;
+	v->gram = v->m.gram;
+	if (v->gramCards > 64) {
+		v->gramMore = calloc((size_t) v->gramCards * 8, 1);
+		if (!v->gramMore) {
+			return false;
+		}
+		v->gram = v->gramMore;
+	}
+	v->gramAddressMask = (uint16_t) (v->gramCards * 8 - 1);
 	free(v->rom);
 	v->rom = malloc(0x10000 * sizeof(uint16_t));
 	if (!v->rom) {
@@ -1720,7 +2005,18 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 	v->icart = NULL;
 	v->icartSaved = false;
 	v->cartSlow = 0;
-	if (v->layout.intellicart) {
+	free(v->lto);
+	v->lto = NULL;
+	if (!v->layout.intellicart) {
+		v->layout.ltoMapper = false;
+	}
+	if (v->layout.ltoMapper) {
+		// The LTO Flash's memory and map (laid out below), in place of the Intellicart's
+		v->lto = calloc(1, sizeof(*v->lto));
+		if (!v->lto) {
+			return false;
+		}
+	} else if (v->layout.intellicart) {
 		v->icart = calloc(0x10000, sizeof(uint16_t));
 		if (!v->icart) {
 			return false;
@@ -1734,7 +2030,7 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 	size_t pages = v->ecs ? 3 : 0;
 	for (int s = 0; s < v->layout.segments; s++) {
 		const struct IntvSegment* const g = &v->layout.segment[s];
-		if (g->page) {
+		if (g->page && !v->lto) {
 			pages += ((g->address & 0xFFFu) + g->words + 0xFFFu) >> 12;
 		}
 	}
@@ -1751,7 +2047,9 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 		for (unsigned i = 0; i < g->words && (at + 1) * 2 <= size; i++, at++) {
 			uint16_t const a = (uint16_t) (g->address + i);
 			uint16_t const word = (uint16_t) (rom[at * 2] << 8 | rom[at * 2 + 1]);
-			if (g->page) {
+			if (v->lto) {
+				ltoLoadWord(v, a, g->page, word);
+			} else if (g->page) {
 				pageFor(v, a >> 12, (g->page - 1u) & 15, &used);
 				v->page[a >> 12][(g->page - 1u) & 15][a & 0xFFF] = word;
 			} else if (v->icart) {
@@ -1823,6 +2121,29 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 			v->m.icartBank[i] = (uint8_t) (i << 3);
 		}
 	}
+	if (v->lto) {
+		ltoLayout(v);
+	}
+	// The TutorVision's EXEC at $2000, over any cartridge's there
+	if (v->console == INTV_CONSOLE_TUTOR) {
+		for (int i = 0; i < 0x1000; i++) {
+			v->rom[0x2000 + i] = (uint16_t) (exec[0x2000 + i * 2] << 8 | exec[0x2000 + i * 2 + 1]);
+		}
+		v->cartSlow &= ~0x30u;
+		v->switched &= (uint16_t) ~0x4u;
+	}
+	// $0400-$04FF on the Intellivision II and the TutorVision: its EXEC's words, or its RAM, over any
+	// cartridge's there
+	if (v->low) {
+		memcpy(v->rom + 0x400, v->low + 0xA0, 0x100 * sizeof(uint16_t));
+	}
+	// The STIC's and GRAM's aliases: not on the TutorVision (jzIntv's notes), nor GRAM's with the ECS;
+	// the 2Ks with the STIC's go the slow way, for the mode register's
+	v->sticAliases = v->console != INTV_CONSOLE_TUTOR;
+	v->gramAliases = v->sticAliases && !v->ecs;
+	if (v->sticAliases) {
+		v->cartSlow |= 1u << 8 | 1u << 16 | 1u << 24;
+	}
 	intvReset(v);
 	return true;
 }
@@ -1849,25 +2170,55 @@ void intvUnload(struct Intv* v) {
 	v->kc = NULL;
 	free(v->kcPicture);
 	v->kcPicture = NULL;
+	free(v->low);
+	v->low = NULL;
+	v->lowRam = false;
+	free(v->gramMore);
+	v->gramMore = NULL;
+	v->gram = v->m.gram;
+	free(v->lto);
+	v->lto = NULL;
 }
 
-// The Keyboard Component's state after the console's, under a tag of its own so neither takes the other's
+// After the machine: the Intellicart's memory where it takes writes, the LTO Flash's, the TutorVision's
+// RAM at $0360-$04FF and GRAM where there's more than 64 cards of it; then the Keyboard Component's,
+// under a tag of its own so neither takes the other's
 static size_t icartStateSize(const struct Intv* v) {
 	return v->icartSaved ? 0x10000 * sizeof(uint16_t) : 0;
 }
 
+static size_t moreStateSize(const struct Intv* v) {
+	return icartStateSize(v) + (v->lto ? sizeof(*v->lto) : 0) + (v->lowRam ? 0x1A0 * sizeof(uint16_t) : 0) +
+		(v->gramMore ? (size_t) v->gramCards * 8 : 0);
+}
+
 size_t intvStateSize(const struct Intv* v) {
-	return 8 + sizeof(struct IntvMachine) + icartStateSize(v) + (v->kc ? sizeof(struct IntvKcState) : 0);
+	return 8 + sizeof(struct IntvMachine) + moreStateSize(v) + (v->kc ? sizeof(struct IntvKcState) : 0);
 }
 
 void intvSave(const struct Intv* v, void* data) {
-	memcpy(data, v->kc ? "ARQINTVK" : "ARQINTV3", 8);
-	memcpy((uint8_t*) data + 8, &v->m, sizeof(v->m));
+	uint8_t* p = data;
+	memcpy(p, v->kc ? "ARQINTVK" : "ARQINTV3", 8);
+	memcpy(p + 8, &v->m, sizeof(v->m));
+	p += 8 + sizeof(v->m);
 	if (v->icartSaved) {
-		memcpy((uint8_t*) data + 8 + sizeof(v->m), v->icart, 0x10000 * sizeof(uint16_t));
+		memcpy(p, v->icart, 0x10000 * sizeof(uint16_t));
+		p += 0x10000 * sizeof(uint16_t);
+	}
+	if (v->lto) {
+		memcpy(p, v->lto, sizeof(*v->lto));
+		p += sizeof(*v->lto);
+	}
+	if (v->lowRam) {
+		memcpy(p, v->low, 0x1A0 * sizeof(uint16_t));
+		p += 0x1A0 * sizeof(uint16_t);
+	}
+	if (v->gramMore) {
+		memcpy(p, v->gramMore, (size_t) v->gramCards * 8);
+		p += (size_t) v->gramCards * 8;
 	}
 	if (v->kc) {
-		memcpy((uint8_t*) data + 8 + sizeof(v->m) + icartStateSize(v), &v->kc->s, sizeof(v->kc->s));
+		memcpy(p, &v->kc->s, sizeof(v->kc->s));
 	}
 }
 
@@ -1876,13 +2227,29 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 		return false;
 	}
 	struct IntvMachine* const m = &v->m;
-	memcpy(m, (const uint8_t*) data + 8, sizeof(*m));
+	const uint8_t* p = (const uint8_t*) data + 8;
+	memcpy(m, p, sizeof(*m));
+	p += sizeof(*m);
 	if (v->icartSaved) {
-		memcpy(v->icart, (const uint8_t*) data + 8 + sizeof(*m), 0x10000 * sizeof(uint16_t));
+		memcpy(v->icart, p, 0x10000 * sizeof(uint16_t));
+		p += 0x10000 * sizeof(uint16_t);
 		icartMirror(v);
 	}
+	if (v->lto) {
+		memcpy(v->lto, p, sizeof(*v->lto));
+		p += sizeof(*v->lto);
+	}
+	if (v->lowRam) {
+		memcpy(v->low, p, 0x1A0 * sizeof(uint16_t));
+		memcpy(v->rom + 0x400, v->low + 0xA0, 0x100 * sizeof(uint16_t));
+		p += 0x1A0 * sizeof(uint16_t);
+	}
+	if (v->gramMore) {
+		memcpy(v->gramMore, p, (size_t) v->gramCards * 8);
+		p += (size_t) v->gramCards * 8;
+	}
 	if (v->kc) {
-		memcpy(&v->kc->s, (const uint8_t*) data + 8 + sizeof(*m) + icartStateSize(v), sizeof(v->kc->s));
+		memcpy(&v->kc->s, p, sizeof(v->kc->s));
 		kcLoaded(v);
 	}
 	// A state from a file or a netplay host may hold anything: the PSGs' registers and envelopes are
@@ -1901,3 +2268,34 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 	}
 	return true;
 }
+
+// --- Notes ---
+//
+// 1. The consoles. The Intellivision II's EXEC is MAME's intv2 set (RO-3-9506-010: 256 words for $0400,
+//    then the 4K at $1000), mapped as MAME 0.285's intv2 maps it; what $0360-$03FF reads on it (a
+//    pattern of 8 words over again, writes going nowhere) is jzIntv's note from one (src/mem/mem.c,
+//    mem_make_9600a), which MAME doesn't have. The Sears Super Video Arcade differs only by its EXEC
+//    (MAME's intvsrs). The TutorVision isn't in MAME: everything about it is jzIntv 20200712's notes
+//    (src/cfg/cfg.c, src/stic/stic.c), which call much of it not yet understood: its EXEC file of 16 KiB
+//    (the EXEC, then the WBEXEC for $2000-$2FFF), RAM at $0200-$04FF, 256 cards of GRAM, and its STIC1A:
+//    $0022 reading $3FF7, no aliases, foreground/background MOBs reaching all of GRAM, all 160 columns
+//    shown, graphics memory open 20 cycles longer, no short bus request, the first fetch 6 cycles later.
+//    Its own GROM is taken when given, else the Intellivision's. Nothing here was checked on a
+//    TutorVision, nor with its ROMs: none were on hand.
+// 2. The STIC's and GRAM's aliases ($4000, $8000, $C000 for its registers; the top 2K of each 16K but
+//    the first for GRAM, not with the ECS) and GRAM answering through $3800-$3FFF are jzIntv's
+//    (doc/programming/memory_map.txt, src/cfg/cfg.c): writes reach them while they're open, reads of
+//    the mode register's aliases select colour stack mode, and what an alias reads is the cartridge's.
+//    MAME has none of them; they're left out with the Keyboard Component, which follows MAME.
+// 3. GRAM of 128 or 256 cards is jzIntv's --gramsize, a change some have made to their consoles: a card
+//    number then reaches that many cards (in colour stack mode and for MOBs; background cards in
+//    foreground/background mode still reach only 64).
+// 4. The LTO Flash's mapper follows jzIntv's model of the board (src/locutus/locutus.cpp; the .rom tag
+//    and .cfg variable from doc/rom_fmt/id_tag.txt), with the cartridge's .rom or .cfg laid out in its
+//    memory as jzIntv's own converters do it (rom_to_loc.cpp, bin_to_loc.cpp): each page where it
+//    loads, switched ROM above the first 64K words. jzIntv's extended instructions for the board
+//    (cp1600/op_exec_ext.c, on whenever its JLP or mapper is) aren't taken: they live in jzIntv's CPU,
+//    which a cartridge can't change, and jzIntv's documents don't describe them.
+//    Nothing here was checked against an LTO Flash.
+// 5. The PAL console's colours are the NTSC one's: no measured or documented PAL palette has been
+//    found, and MAME has no PAL console.

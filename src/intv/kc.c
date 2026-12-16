@@ -346,6 +346,9 @@ bool intvLoadKc(struct Intv* v, const uint8_t* roms, const uint8_t* cart, size_t
 	v->layout.jlp = INTV_JLP_NONE;
 	v->m.jlpOn = 0;
 	v->ecs = false;
+	// The STIC's and GRAM's aliases aren't put in the console's map here: unchecked with the Keyboard
+	// Component, whose RAM fills $8000-$BFFF (MAME, which this follows, has none of them)
+	v->sticAliases = v->gramAliases = false;
 	// Its RAM written the slow way (the CP1610 reads it straight from rom)
 	v->cartSlow = (v->cartSlow & ~0xC000u) | 0xFF0000u;
 	memcpy(k->rom, roms + 0x2000, sizeof(k->rom));
