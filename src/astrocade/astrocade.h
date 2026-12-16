@@ -70,11 +70,16 @@ enum {
 enum { ASTRO_JACK_NONE, ASTRO_JACK_CART, ASTRO_JACK_BLUE, ASTRO_JACK_300 };
 
 // The recorder's tape (not saved): signed 8-bit samples, rate a second, centred and scaled so that its
-// loudest reaches 127; changed when a recording has been made on it since it went in
+// loudest reaches 127; changed when a recording has been made on it since it went in (or was kept). The
+// file's mean and furthest reach from it (what 0 and 127 stand for), its frames, the samples recorded on
+// since (from changedFrom to changedTo, a bit each in marks), to write a recording back into the file.
 struct AstroTape {
 	int8_t* samples;
 	uint32_t length, capacity, rate;
 	bool changed;
+	int32_t mean, reach;
+	uint32_t frames, changedFrom, changedTo;
+	uint8_t* marks;
 };
 
 // What's saved: everything but the ROMs and the inputs (and AstroExtra, after it, for a machine with any
@@ -121,6 +126,9 @@ struct AstroExtra {
 	// interface's last use (the recorder runs while it's used, and stops ASTRO_TAPE_HOLD after), and
 	// the sample up to which a recording has been written, or the 300-baud box has decoded
 	uint64_t tapeAt, tapeSince, tapeUsed;
+	// The 300-baud box: the cycle up to which its output has been followed (its latch, and what it
+	// records), and the window of its 300 Hz clock in which a byte may have begun (see boxRead)
+	uint64_t boxAt, boxStart;
 	uint32_t recordedTo, decodedTo;
 	// The 300-baud box: samples since the tape's level last rose, and the tone it's counting cycles of
 	uint16_t period;
@@ -128,12 +136,19 @@ struct AstroExtra {
 	// The recorder: running, recording (from the interface's first change of its output until it
 	// stops), the interface's output and the level last read off the tape; the 300-baud box's last bit
 	uint8_t motor, recording, out, in, bit;
+	// The 300-baud box's two flip-flops for its output: the one the Z80's reads of port 3 toggle while its
+	// 300 Hz clock is high (bit 1 of the port), and the one that takes it as the clock rises (the bit
+	// being sent: 1 a 1200 Hz tone, 0 2400 Hz)
+	uint8_t sync, held;
+	// How far a byte has gone out since boxStart (0 none, 1 its start bit's toggle, 2 its first bit's),
+	// and the tone the box sent before it
+	uint8_t boxSent, boxBefore;
 	// The bank-switched cartridge's bank at 3000
 	uint8_t bank;
 	// The Blue RAM's INS8154: its ports' output latches and directions (1 an output), its mode, its RAM
 	uint8_t pioOut[2], pioDir[2], pioMode;
 	uint8_t pioRam[0x80];
-	uint8_t pad[1];
+	uint8_t pad[5];
 };
 
 struct Astro {
@@ -197,6 +212,13 @@ void astroPower(struct Astro*);
 bool astroTapeInsert(struct Astro*, const uint8_t* wav, size_t size);
 void astroTapeEject(struct Astro*);
 uint8_t* astroTapeWav(const struct Astro*, size_t* size);
+// The WAV file the tape went in from, with what's been recorded on it since in the file's own format (its
+// sample size, channels and rate; its other chunks as they were), the data grown if the recording went
+// past its end; NULL if the file isn't the one the tape was read from or can't be extended (a data chunk
+// cut short, or one that isn't whole frames), or without the memory
+uint8_t* astroTapeRecorded(const struct Astro*, const uint8_t* wav, size_t size, size_t* recordedSize);
+// The tape kept: written back to its file, which is as long as the tape now
+void astroTapeKept(struct Astro*);
 bool astroTapeRunning(const struct Astro*);
 // The console's reset: the Z80 and the I/O chip
 void astroReset(struct Astro*);

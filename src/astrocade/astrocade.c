@@ -56,7 +56,8 @@ enum {
 };
 // Each expansion board's RAM (bytes): none, the Blue RAMs, the VIPER, the Lil' WHITE RAM, the R&L board
 static const uint32_t boardRam[ASTRO_EXP_COUNT] = { 0, 0x1000, 0x4000, 0x8000, 0x4000, 0x8000, 0xB000 };
-_Static_assert(sizeof(struct AstroExtra) == offsetof(struct AstroExtra, pad) + 1 && sizeof(struct AstroExtra) % 8 == 0,
+_Static_assert(sizeof(struct AstroExtra) == offsetof(struct AstroExtra, pad) + sizeof(((struct AstroExtra*) 0)->pad)
+		&& sizeof(struct AstroExtra) % 8 == 0,
 	"AstroExtra is saved as it is: no padding");
 static const char stateMagic[8] = { 'A', 'R', 'Q', 'A', 'S', 'T', 'R', '1' };
 
@@ -197,6 +198,40 @@ static uint64_t tapeSample(const struct AstroTape* t, uint64_t place) {
 	return s < (double) tapeMost(t) ? (uint64_t) s : tapeMost(t);
 }
 
+// --- The 300-baud box's output
+//
+// Its own clock (an RC oscillator set to 38.4 kHz, counted down by a 4024) gives 2400 Hz, 1200 Hz and
+// 300 Hz. While the 300 Hz is high, each read of hand controller port 3 (its select line rising) toggles
+// a flip-flop the Z80 sees in the port's bit 1; as the 300 Hz rises a second flip-flop takes it, and
+// picks the tone sent to the recorder for the next 1/300 s: 1200 Hz while it's 1, 2400 Hz while it's 0.
+// The counter's steps in a Z80 cycle: 38400 over CYCLES_PER_SECOND, 4576/211875.
+enum { BOX_STEPS = 4576, BOX_CYCLES = 211875 };
+// The tape recorded as if it had been started this long (2 s) before the first bit (the box sends 2400 Hz
+// while idle; its instructions have the tape run a few feet before the BASIC's listing goes out)
+#define BOX_LEAD ((uint64_t) (2 * CYCLES_PER_SECOND))
+
+// The box's count at a cycle (of the Z80's since power; before it for the lead in)
+static int64_t boxCount(int64_t cycle) {
+	int64_t const n = cycle * BOX_STEPS;
+	return (n >= 0 ? n : n - (BOX_CYCLES - 1)) / BOX_CYCLES;
+}
+
+// The cycle at which the box's count reaches n
+static uint64_t boxCycle(int64_t n) {
+	return (uint64_t) ((n * BOX_CYCLES + BOX_STEPS - 1) / BOX_STEPS);
+}
+
+// The level recorded at sample i of the tape (while the recorder runs): the tone the box sends then. The
+// recorder writes it upside down: a recording's polarity is the recorder's own, the box's decoder counts
+// the tone's edges both ways, and the core's (MAME's model) counts rising ones, which read the box's
+// square waves only this way up.
+static int8_t boxLevel(const struct Astro* o, uint32_t i) {
+	const struct AstroExtra* const x = &o->x;
+	int64_t const place = (int64_t) ((double) i * CYCLES_PER_SECOND / o->tape.rate);
+	int64_t const n = boxCount((int64_t) x->tapeSince - (int64_t) x->tapeAt + place);
+	return (n >> (x->held ? 4 : 3) & 1) ? -RECORDED : RECORDED;
+}
+
 // The recording written up to sample `to` at the interface's output (the tape grows as it's recorded past
 // its end, silent up to where the recording started, as long as the longest tape)
 static void recordTo(struct Astro* o, uint64_t to) {
@@ -204,33 +239,70 @@ static void recordTo(struct Astro* o, uint64_t to) {
 	struct AstroExtra* const x = &o->x;
 	if (to > tapeMost(t)) to = tapeMost(t);
 	if (to <= x->recordedTo) return;
-	if (to > t->capacity) {
+	if (to > t->capacity || !t->marks) {
 		uint64_t more = (uint64_t) t->capacity * 2;
 		if (more < to) more = to + t->rate;
 		if (more > tapeMost(t)) more = tapeMost(t);
-		int8_t* const grown = realloc(t->samples, (size_t) more);
+		if (more < t->capacity) more = t->capacity;
+		int8_t* const grown = realloc(t->samples, (size_t) more ? (size_t) more : 1);
 		if (!grown) {
 			x->recording = 0;
 			return;
 		}
 		t->samples = grown;
+		uint8_t* const marks = realloc(t->marks, (size_t) (more + 7) / 8 + 1);
+		if (!marks) {
+			x->recording = 0;
+			return;
+		}
+		size_t const had = t->marks ? (size_t) (t->capacity + 7) / 8 + 1 : 0;
+		memset(marks + had, 0, (size_t) (more + 7) / 8 + 1 - had);
+		t->marks = marks;
 		t->capacity = (uint32_t) more;
 	}
 	for (uint32_t i = t->length; i < x->recordedTo; i++) {
 		t->samples[i] = 0;
 	}
-	int8_t const level = x->out ? RECORDED : -RECORDED;
-	for (uint32_t i = x->recordedTo; i < to; i++) {
-		t->samples[i] = level;
+	if (o->jack == ASTRO_JACK_300) {
+		for (uint32_t i = x->recordedTo; i < to; i++) {
+			t->samples[i] = boxLevel(o, i);
+		}
+	} else {
+		int8_t const level = x->out ? RECORDED : -RECORDED;
+		for (uint32_t i = x->recordedTo; i < to; i++) {
+			t->samples[i] = level;
+		}
 	}
+	// What's been recorded on (and the silence between the tape's end and a recording past it)
+	uint32_t const from = x->recordedTo < t->length ? x->recordedTo : t->length;
+	for (uint32_t i = from; i < to; i++) {
+		t->marks[i >> 3] |= (uint8_t) (1 << (i & 7));
+	}
+	t->changedFrom = t->changed && t->changedFrom < from ? t->changedFrom : from;
+	t->changedTo = t->changed && t->changedTo > to ? t->changedTo : (uint32_t) to;
 	x->recordedTo = (uint32_t) to;
 	if (to > t->length) t->length = (uint32_t) to;
 	t->changed = true;
 }
 
+// The box followed up to cycle `now`: its 300 Hz clock's first rise since (the second flip-flop taking
+// the first, which reads of port 3 alone change), and what it sends recorded to there
+static void boxFollow(struct Astro* o, uint64_t now) {
+	struct AstroExtra* const x = &o->x;
+	if (now <= x->boxAt) return;
+	uint64_t const riseAt = boxCycle((boxCount((int64_t) x->boxAt) + 64) / 128 * 128 + 64);
+	if (riseAt <= now) {
+		if (x->recording) recordTo(o, tapeSample(&o->tape, tapePlace(x, riseAt)));
+		x->held = x->sync;
+	}
+	if (x->recording) recordTo(o, tapeSample(&o->tape, tapePlace(x, now)));
+	x->boxAt = now;
+}
+
 // The recorder stops, ASTRO_TAPE_HOLD after the interface's last use (a recording written to there)
 static void tapeStop(struct Astro* o) {
 	struct AstroExtra* const x = &o->x;
+	if (o->jack == ASTRO_JACK_300) boxFollow(o, x->tapeUsed + ASTRO_TAPE_HOLD);
 	uint64_t const place = tapePlace(x, x->tapeUsed + ASTRO_TAPE_HOLD);
 	if (x->recording) recordTo(o, tapeSample(&o->tape, place));
 	x->tapeAt = place;
@@ -282,59 +354,133 @@ static uint8_t tapeIn(struct Astro* o, uint64_t now) {
 	return x->in;
 }
 
-bool astroTapeInsert(struct Astro* o, const uint8_t* wav, size_t size) {
-	struct AstroTape tape = { NULL, 0, 0, BLANK_RATE, false };
-	if (wav) {
-		// RIFF WAVE: its fmt chunk (PCM, or the extensible form of it; 8 or 16 bits) and its data
-		if (size < 12 || memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVE", 4)) return false;
-		unsigned format = 0, channels = 0, bits = 0;
-		uint32_t rate = 0;
-		const uint8_t* data = NULL;
-		size_t dataSize = 0;
-		for (size_t at = 12; at + 8 <= size;) {
-			uint32_t const length = le32(wav + at + 4);
-			size_t const room = size - at - 8 < length ? size - at - 8 : length;
-			if (!memcmp(wav + at, "fmt ", 4) && room >= 16) {
-				format = le16(wav + at + 8);
-				channels = le16(wav + at + 10);
-				rate = le32(wav + at + 12);
-				bits = le16(wav + at + 22);
-				if (format == 0xFFFE && room >= 26) format = le16(wav + at + 32);
-			} else if (!memcmp(wav + at, "data", 4)) {
-				data = wav + at + 8;
-				dataSize = room;
-			}
-			at += 8 + room + (room & 1);
-			if (room < length) break;
+// The box starts recording the BASIC's save: the tape recorded on from as if it had been started
+// BOX_LEAD before the byte's start bit (from the clock's rise in the window after boxStart), the byte's
+// start bit (to the next rise) and its first bit as they went out, and on from there
+static void boxRecord(struct Astro* o, uint64_t now) {
+	struct AstroExtra* const x = &o->x;
+	uint64_t const start = boxCycle((int64_t) x->boxStart * 128 + 192), first = boxCycle((int64_t) x->boxStart * 128 + 320);
+	uint8_t const held = x->held;
+	// The recorder running from then (as long as it wasn't stopped since), and recording
+	if (x->motor && now > x->tapeUsed + ASTRO_TAPE_HOLD) tapeStop(o);
+	tapeUse(o, x->motor ? now : start);
+	x->tapeUsed = now;
+	x->recording = 1;
+	x->recordedTo = (uint32_t) tapeSample(&o->tape, tapePlace(x, start));
+	x->tapeAt += BOX_LEAD;
+	x->held = x->boxBefore;
+	recordTo(o, tapeSample(&o->tape, tapePlace(x, start)));
+	x->held = 1;
+	recordTo(o, tapeSample(&o->tape, tapePlace(x, first)));
+	x->held = held;
+	recordTo(o, tapeSample(&o->tape, tapePlace(x, now)));
+}
+
+// A read of hand controller port 3 with the box in it: its select line rises, toggling the first flip-flop
+// while the 300 Hz is high; the box gives that in bit 1, and the last bit it took off the tape in bit 0.
+// The recorder runs and records once the BASIC is sending bytes (and isn't listening for the tape, with
+// the light pen's interrupt enabled): a toggle to 1 in one window of the 300 Hz (a start bit) kept to
+// its end, then toggles in the next two (the BASIC's start and :RETURN toggle to 0, at most one window
+// after); the reads keep it running while it records.
+static uint8_t boxRead(struct Astro* o) {
+	struct AstroExtra* const x = &o->x;
+	uint64_t const now = cycleNow(&o->m);
+	boxFollow(o, now);
+	if (x->recording) tapeUse(o, now);
+	int64_t const count = boxCount((int64_t) now);
+	if (count >> 6 & 1) {
+		x->sync ^= 1;
+		uint64_t const window = (uint64_t) (count >> 7);
+		if (x->recording || !o->tape.rate || (o->m.intControl & (INT_PEN | INT_PEN_ANY))) {
+			x->boxSent = 0;
+		} else if (!x->boxSent || window > x->boxStart + x->boxSent) {
+			x->boxSent = x->sync;
+			x->boxStart = window;
+			x->boxBefore = x->held;
+		} else if (window == x->boxStart) {
+			x->boxSent = x->sync;
+		} else if (window == x->boxStart + 1) {
+			x->boxSent = 2;
+		} else {
+			x->boxSent = 0;
+			boxRecord(o, now);
 		}
-		if (format != 1 || !channels || (bits != 8 && bits != 16) || rate < 8000 || rate > 192000 || !data) return false;
-		size_t const frames = dataSize / (channels * (bits / 8));
-		uint64_t const most = (uint64_t) TAPE_MINUTES * 60 * rate;
+	}
+	return (uint8_t) (x->sync << 1 | x->bit);
+}
+
+// A RIFF WAVE file's fmt chunk (PCM, or the extensible form of it; 8 or 16 bits) and its data chunk:
+// where the data starts, its length and how much of it the file holds
+struct Wav {
+	unsigned channels, bits;
+	uint32_t rate;
+	size_t data, length, held;
+};
+
+static bool readWav(const uint8_t* wav, size_t size, struct Wav* w) {
+	memset(w, 0, sizeof *w);
+	if (!wav || size < 12 || memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVE", 4)) return false;
+	unsigned format = 0;
+	bool found = false;
+	for (size_t at = 12; at + 8 <= size;) {
+		uint32_t const length = le32(wav + at + 4);
+		size_t const room = size - at - 8 < length ? size - at - 8 : length;
+		if (!memcmp(wav + at, "fmt ", 4) && room >= 16) {
+			format = le16(wav + at + 8);
+			w->channels = le16(wav + at + 10);
+			w->rate = le32(wav + at + 12);
+			w->bits = le16(wav + at + 22);
+			if (format == 0xFFFE && room >= 26) format = le16(wav + at + 32);
+		} else if (!memcmp(wav + at, "data", 4)) {
+			w->data = at + 8;
+			w->length = length;
+			w->held = room;
+			found = true;
+		}
+		at += 8 + room + (room & 1);
+		if (room < length) break;
+	}
+	return format == 1 && w->channels && (w->bits == 8 || w->bits == 16) && w->rate >= 8000 && w->rate <= 192000 && found;
+}
+
+// A frame's first channel, as a 16-bit sample
+static int32_t wavSample(const uint8_t* wav, const struct Wav* w, uint32_t frame) {
+	const uint8_t* const q = wav + w->data + (size_t) frame * w->channels * (w->bits / 8);
+	return w->bits == 8 ? (q[0] - 128) * 256 : (int16_t) le16(q);
+}
+
+bool astroTapeInsert(struct Astro* o, const uint8_t* wav, size_t size) {
+	struct AstroTape tape = { NULL, 0, 0, BLANK_RATE, false, 0, RECORDED * 256, 0, 0, 0, NULL };
+	if (wav) {
+		struct Wav w;
+		if (!readWav(wav, size, &w)) return false;
+		size_t const frames = w.held / (w.channels * (w.bits / 8));
+		uint64_t const most = (uint64_t) TAPE_MINUTES * 60 * w.rate;
 		tape.length = (uint32_t) (frames < most ? frames : most);
 		tape.capacity = tape.length;
-		tape.rate = rate;
+		tape.frames = tape.length;
+		tape.rate = w.rate;
 		tape.samples = malloc(tape.length ? tape.length : 1);
 		if (!tape.samples) return false;
 		// The first channel, centred on its mean and scaled so that its furthest reach is 127 (a nearly
 		// silent tape as it is)
 		int64_t sum = 0;
 		for (uint32_t i = 0; i < tape.length; i++) {
-			const uint8_t* const q = data + (size_t) i * channels * (bits / 8);
-			sum += bits == 8 ? (q[0] - 128) * 256 : (int16_t) le16(q);
+			sum += wavSample(wav, &w, i);
 		}
 		int32_t const mean = tape.length ? (int32_t) (sum / tape.length) : 0;
 		int32_t reach = 0;
 		for (uint32_t i = 0; i < tape.length; i++) {
-			const uint8_t* const q = data + (size_t) i * channels * (bits / 8);
-			int32_t const v = (bits == 8 ? (q[0] - 128) * 256 : (int16_t) le16(q)) - mean;
+			int32_t const v = wavSample(wav, &w, i) - mean;
 			reach = v > reach ? v : -v > reach ? -v : reach;
 		}
 		reach = reach < 1024 ? 32768 : reach;
 		for (uint32_t i = 0; i < tape.length; i++) {
-			const uint8_t* const q = data + (size_t) i * channels * (bits / 8);
-			int32_t const v = ((bits == 8 ? (q[0] - 128) * 256 : (int16_t) le16(q)) - mean) * 127 / reach;
+			int32_t const v = (wavSample(wav, &w, i) - mean) * 127 / reach;
 			tape.samples[i] = (int8_t) (v > 127 ? 127 : v < -127 ? -127 : v);
 		}
+		tape.mean = mean;
+		tape.reach = reach;
 	}
 	astroTapeEject(o);
 	o->tape = tape;
@@ -348,6 +494,7 @@ bool astroTapeInsert(struct Astro* o, const uint8_t* wav, size_t size) {
 
 void astroTapeEject(struct Astro* o) {
 	free(o->tape.samples);
+	free(o->tape.marks);
 	memset(&o->tape, 0, sizeof o->tape);
 	o->x.recording = 0;
 }
@@ -380,6 +527,64 @@ uint8_t* astroTapeWav(const struct Astro* o, size_t* size) {
 	}
 	if (t->length & 1) wav[44 + t->length] = 0x80;
 	return wav;
+}
+
+uint8_t* astroTapeRecorded(const struct Astro* o, const uint8_t* wav, size_t size, size_t* recordedSize) {
+	const struct AstroTape* const t = &o->tape;
+	struct Wav w;
+	if (!readWav(wav, size, &w) || w.rate != t->rate) return NULL;
+	size_t const frame = w.channels * (w.bits / 8);
+	size_t const frames = w.held / frame;
+	uint64_t const most = (uint64_t) TAPE_MINUTES * 60 * w.rate;
+	if ((frames < most ? frames : most) != t->frames) return NULL;
+	// Grown past the file's end: only a whole data chunk of whole frames can be
+	bool const grown = t->length > frames;
+	if (grown && (w.held < w.length || w.length % frame)) return NULL;
+	size_t const data = grown ? (size_t) t->length * frame : w.length;
+	size_t const after = w.data + w.held + (w.held & 1);
+	size_t const rest = after < size ? size - after : 0;
+	*recordedSize = grown ? w.data + data + (data & 1) + rest : size;
+	uint8_t* const out = malloc(*recordedSize);
+	if (!out) return NULL;
+	if (!grown) {
+		memcpy(out, wav, size);
+	} else {
+		// The file to its data, the data as it was, then the rest after it; the data chunk's and the
+		// RIFF's lengths as they are now
+		memcpy(out, wav, w.data + w.held);
+		memset(out + w.data + w.held, 0, data - w.held + (data & 1));
+		memcpy(out + w.data + data + (data & 1), wav + after, rest);
+		for (int b = 0; b < 4; b++) {
+			out[w.data - 4 + (size_t) b] = (uint8_t) (data >> (b * 8));
+			out[4 + (size_t) b] = (uint8_t) ((*recordedSize - 8) >> (b * 8));
+		}
+	}
+	// What was recorded, in every channel, as the tape's furthest reach either way from its mean (so a
+	// recording is as loud as the loudest of the tape, and reads back as it was recorded)
+	uint32_t const to = t->changed && t->changedTo < t->length ? t->changedTo : t->length;
+	for (uint32_t i = t->changed && t->marks ? t->changedFrom : to; i < to; i++) {
+		if (!(t->marks[i >> 3] >> (i & 7) & 1)) continue;
+		int32_t v = t->mean + t->samples[i] * t->reach / RECORDED;
+		v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+		uint8_t* const q = out + w.data + (size_t) i * frame;
+		for (unsigned ch = 0; ch < w.channels; ch++) {
+			if (w.bits == 8) {
+				q[ch] = (uint8_t) ((v >> 8) + 128);
+			} else {
+				q[ch * 2] = (uint8_t) v;
+				q[ch * 2 + 1] = (uint8_t) ((uint32_t) v >> 8);
+			}
+		}
+	}
+	return out;
+}
+
+void astroTapeKept(struct Astro* o) {
+	struct AstroTape* const t = &o->tape;
+	if (t->marks) memset(t->marks, 0, (size_t) (t->capacity + 7) / 8 + 1);
+	t->frames = t->length;
+	t->changed = false;
+	t->changedFrom = t->changedTo = 0;
 }
 
 bool astroTapeRunning(const struct Astro* o) {
@@ -695,8 +900,8 @@ static uint8_t portRead(struct Astro* o, uint16_t port) {
 	case 0x0E: return m->penLine;
 	case 0x0F: return m->penPixel;
 	case 0x12:
-		// The 300-baud box in port 3: the last bit it took off the tape in bit 0
-		if (o->jack == ASTRO_JACK_300) return o->x.bit;
+		// The 300-baud box in port 3
+		if (o->jack == ASTRO_JACK_300) return boxRead(o);
 		return (uint8_t) (o->handle[2] & 0x1F);
 	case 0x10: case 0x11: case 0x13: return (uint8_t) (o->handle[p - 0x10] & 0x1F);
 	case 0x14: case 0x15: case 0x16: case 0x17: return (uint8_t) (o->keypad >> (6 * (p - 0x14)) & 0x3F);
@@ -833,6 +1038,8 @@ static void box300(struct Astro* o, int32_t line) {
 	const struct AstroTape* const t = &o->tape;
 	uint64_t to = tapeSample(t, tapePlace(x, now));
 	if (to > t->length) to = t->length;
+	// Nothing comes off a tape being recorded on
+	if (x->recording && to > x->decodedTo) x->decodedTo = (uint32_t) to;
 	bool strobe = false;
 	for (uint32_t s = x->decodedTo; s < to; s++) {
 		int const v = t->samples[s];
@@ -1010,14 +1217,19 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 		x->in &= 1;
 		x->bit &= 1;
 		x->tone &= 1;
+		x->sync &= 1;
+		x->held &= 1;
+		x->boxBefore &= 1;
+		if (x->boxSent > 2) x->boxSent = 0;
 		x->recording = (uint8_t) (x->recording && x->motor && o->tape.rate);
 		if (o->tape.rate && x->recordedTo > tapeMost(&o->tape)) x->recording = 0;
-		x->pad[0] = 0;
+		memset(x->pad, 0, sizeof x->pad);
 	}
 	astro = o;
 	z80Loaded();
 	// Keep a crafted state's counts in range
 	if (m->clock < 0 || m->clock >= ASTRO_FRAME) m->clock = 0;
+	if (o->x.boxAt > cycleNow(m)) o->x.boxAt = cycleNow(m);
 	if (m->sample < 0 || m->sample >= ASTRO_LINES * ASTRO_SOUND_PER_LINE || m->soundAt < 0
 		|| m->soundAt >= sampleEnd(m->sample) || (m->sample && m->soundAt < sampleEnd(m->sample - 1))) {
 		m->sample = 0;
@@ -1128,11 +1340,33 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 // 30. The tape interfaces: the 2000-baud BASIC's in its cartridge (MAME's map: a read of 3800-3BFF puts
 //     the output high, of 3C00-3FFF low, and gives the tape's level inverted in bit 0); the Blue RAM's
 //     (note 29); and the first BASIC's 300-baud box, in hand controller port 3 and the light pen's socket
-//     (Bally Alley's notes). The box is MAME's model of it: it counts the tape's cycles, 8 of 2400 Hz a
-//     1 and 4 of 1200 Hz a 0, and gives each bit in port 3's bit 0 with a pulse on the light pen's line,
-//     whose interrupt the BASIC reads it in. How the box records isn't known, so it can't save (neither
-//     can MAME's). The BASIC's own decoding sets the framing: a 0 start bit, 8 bits from the lowest.
+//     (Bally Alley's notes). Loading through the box is MAME's model of it: it counts the tape's cycles,
+//     8 of 2400 Hz a 1 and 4 of 1200 Hz a 0, and gives each bit in port 3's bit 0 with a pulse on the
+//     light pen's line, whose interrupt the BASIC reads it in. The BASIC's own decoding sets the framing:
+//     four 1s, then a 0 start bit and 8 bits from the lowest.
 // 31. No interface works the recorder's motor, so the recorder runs while its interface is used (for
-//     the box, while the light pen's interrupt is enabled) and half a second after; it records from the
-//     interface's first change of its output (loading leaves the output alone). A tape reads high past
-//     16 of its 127 and low below -16, keeping its last level between.
+//     the box, while the light pen's interrupt is enabled or the BASIC saves) and half a second after; it
+//     records from the interface's first change of its output (loading leaves the output alone; for the
+//     box, note 32). A tape reads high past 16 of its 127 and low below -16, keeping its last level
+//     between.
+// 32. The box's recording is its schematic's (the 1979 "Bally BASIC Hackers Guide", appendix A, which
+//     gives its circuit, parts list and board) and the BASIC's save routine (the same in the VIPER's).
+//     An RC oscillator set to 38.4 kHz (19.2 kHz at the 4024's first output) clocks a 4024: its 2400 Hz,
+//     1200 Hz and 300 Hz outputs. Port 3's select line (high while the Z80 reads port 12H, which enables
+//     the box's 4503 buffers onto the port's bits 0 and 1) clocks a 4027 flip-flop whose J and K are the
+//     300 Hz: each read toggles it while the 300 Hz is high, and it's the port's bit 1. The 300 Hz also
+//     clocks the 4027's second flip-flop, which takes the first as it rises; its output picks, through
+//     the 4011's NANDs, 1200 Hz (while it's 1) or 2400 Hz (0) for the recorder's MIC socket, and is the
+//     printer's 300-baud serial line the guide adds. The BASIC sends each bit by the toggles' parity: it
+//     waits for bit 1 to change (the first read since the 300 Hz rose), and reads once more if the level
+//     before differs from the bit to send, leaving the flip-flop at the bit's inverse, then waits about
+//     1.7 ms (past the 1.67 ms the 300 Hz is high). Before each byte it toggles the flip-flop to 1 (a 0
+//     start bit), then sends its 8 bits from the lowest and a 1 (the stop bit); :RETURN toggles it back
+//     to 0. So the box sends at 300 baud, 2400 Hz for a 1 and 1200 Hz for a 0, each bit 8 or 4 whole
+//     cycles from the 300 Hz's rise: the inverse of what the BASIC's loader reads. The tape gets the
+//     listing as text (:PRINT; LIST), and the :RETURN typed after it, which ends the loading. Choices:
+//     the box's counter starts at power with the console's, its flip-flops at 0 (2400 Hz); the recorder
+//     records (as its user would press record) once the BASIC sends bytes, not while it's listening for
+//     the tape (boxRead), as if started 2 s before the first byte (the box sends 2400 Hz while idle); it
+//     writes the tones upside down (note at boxLevel). The box's bit 1 being the flip-flop, the BASIC's
+//     start and :RETURN, which toggle it to 0, may wait up to 1/300 s for it. MAME's box can't save.

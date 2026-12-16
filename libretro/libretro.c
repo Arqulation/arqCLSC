@@ -2855,10 +2855,10 @@ static uint8_t* besideGame(const char* path, const char* name, size_t wanted) {
 // The recorder of the Home Computer Module or of the Astrocade, or the Keyboard Component's tape drive,
 // through the frontend's disk control: the recorders' tapes are WAV files, the drive's its own (.kct, as
 // kc.c's notes have it). The first is the game's own in the save folder (a blank one until it's recorded
-// on), which a recording is written to when the motor stops; the others are files added. On the
-// Astrocade those are read and never written to; on the module and the drive a recording is written back
-// into the tape's file (in its own format) when the motor stops, the tape's taken out or the game's
-// closed, or if the file can't take it, beside it as "<tape> (recorded).wav" (or .kct).
+// on); the others are files added. A recording is written back into the tape's file (in its own format)
+// when the motor stops (on the Astrocade, whose interfaces have no motor line, when the recorder stops
+// after the save), the tape's taken out or the game's closed, or if the file can't take it, beside it as
+// "<tape> (recorded).wav" (or .kct).
 enum { TAPES_MOST = 16 };
 static char tapePaths[TAPES_MOST][4096];
 static unsigned tapeCount, tapeIndex;
@@ -2917,9 +2917,27 @@ static bool writeWhole(const char* path, const uint8_t* data, size_t size) {
 	return true;
 }
 
-// The module's tape, with a recording on it, written back into its file in its format, or (the reason
-// told once) beside it as a WAV file of the core's own
-static void keepO2Tape(void) {
+// The recorder's tape as a WAV file of the core's own; the file it went in from with what's been recorded
+// since, in its format; the tape kept
+static uint8_t* recorderWav(size_t* size) {
+	return machine == MACHINE_ASTRO ? astroTapeWav(&astro, size) : o2TapeWav(&o2, size);
+}
+
+static uint8_t* recorderRecorded(const uint8_t* old, size_t size, size_t* recordedSize) {
+	return machine == MACHINE_ASTRO ? astroTapeRecorded(&astro, old, size, recordedSize) : o2TapeRecorded(&o2, old, size, recordedSize);
+}
+
+static void recorderKept(void) {
+	if (machine == MACHINE_ASTRO) {
+		astroTapeKept(&astro);
+	} else {
+		o2TapeKept(&o2);
+	}
+}
+
+// The module's or the Astrocade's tape, with a recording on it, written back into its file in its
+// format, or (the reason told once) beside it as a WAV file of the core's own
+static void keepWavTape(void) {
 	const char* const path = tapePaths[tapeIndex];
 	const char* reason = NULL;
 	if (!tapeBeside[0]) {
@@ -2927,10 +2945,10 @@ static void keepO2Tape(void) {
 		uint8_t* const old = tapeFromFile ? readFile(path, &size) : NULL;
 		uint8_t* wav = NULL;
 		if (!tapeFromFile) {
-			wav = o2TapeWav(&o2, &recordedSize);
+			wav = recorderWav(&recordedSize);
 		} else if (!old || size != tapeFileSize || crc32(0, old, (uInt) size) != tapeFileCrc) {
 			reason = "its file has changed since the tape went in";
-		} else if (!(wav = o2TapeRecorded(&o2, old, size, &recordedSize))) {
+		} else if (!(wav = recorderRecorded(old, size, &recordedSize))) {
 			reason = "its WAV file's data can't be extended";
 		}
 		free(old);
@@ -2938,7 +2956,7 @@ static void keepO2Tape(void) {
 			tapeFileSize = recordedSize;
 			tapeFileCrc = crc32(0, wav, (uInt) recordedSize);
 			tapeFromFile = true;
-			o2TapeKept(&o2);
+			recorderKept();
 		} else if (!reason) {
 			reason = "its file can't be written";
 		}
@@ -2953,7 +2971,7 @@ static void keepO2Tape(void) {
 		snprintf(tapeBeside, sizeof(tapeBeside), "%.*s%.*s (recorded).wav", (int) (name - path), path, length, name);
 	}
 	size_t size = 0;
-	uint8_t* const wav = o2TapeWav(&o2, &size);
+	uint8_t* const wav = recorderWav(&size);
 	bool written = wav && writeWhole(tapeBeside, wav, size);
 	const char* folder = NULL;
 	if (wav && !written && environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder && folder[0]) {
@@ -2965,7 +2983,7 @@ static void keepO2Tape(void) {
 	}
 	free(wav);
 	// Kept or not, it's not tried again until there's more on it: the file beside has the whole tape
-	o2TapeKept(&o2);
+	recorderKept();
 	if (!written) {
 		reason = reason ? reason : "no file beside it can be written";
 	}
@@ -3040,27 +3058,11 @@ static void keepTape(void) {
 	if (!loaded || !hasRecorder() || !*tapeChanged() || tapeOut || tapeIndex >= tapeCount || !tapePaths[tapeIndex][0]) {
 		return;
 	}
-	if (machine == MACHINE_O2) {
-		keepO2Tape();
-		return;
-	}
 	if (machine == MACHINE_INTV) {
 		keepKcTape();
-		return;
+	} else {
+		keepWavTape();
 	}
-	if (tapeIndex) {
-		return;
-	}
-	size_t size = 0;
-	uint8_t* const wav = machine == MACHINE_ASTRO ? astroTapeWav(&astro, &size) : o2TapeWav(&o2, &size);
-	FILE* const f = wav ? fopen(tapePaths[0], "wb") : NULL;
-	if (f) {
-		bool const written = fwrite(wav, 1, size, f) == size;
-		if (!fclose(f) && written) {
-			*tapeChanged() = false;
-		}
-	}
-	free(wav);
 }
 
 // The tape at tapeIndex into the recorder (none past the last), rewound

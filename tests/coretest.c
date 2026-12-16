@@ -287,6 +287,15 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 	if (getenv("CORETEST_STICK") && device == RETRO_DEVICE_JOYPAD && port == 0 && id == RETRO_DEVICE_ID_JOYPAD_R) {
 		return frame % 30 < 3;
 	}
+	// CORETEST_KEYS="key,from,to[;...]": a keyboard key, by libretro's number (RETROK_*), held from one
+	// frame to before the other
+	for (const char* keys = getenv("CORETEST_KEYS"); keys && device == RETRO_DEVICE_KEYBOARD;
+		keys = strchr(keys, ';') ? strchr(keys, ';') + 1 : NULL) {
+		unsigned key = 0, from = 0, to = 0;
+		if (sscanf(keys, "%u,%u,%u", &key, &from, &to) == 3 && id == key && frame >= from && frame < to) {
+			return 1;
+		}
+	}
 	// CORETEST_TYPE="text": typed from frame 300 (or CORETEST_TYPE_AT), a key every 10 frames; | is Return,
 	// } the number pad's Enter, ^ holds Shift down through the next key, ~ presses nothing (a pause)
 	if (device == RETRO_DEVICE_KEYBOARD && getenv("CORETEST_TYPE")) {

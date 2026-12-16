@@ -243,13 +243,18 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     and the R&L 64K board (44K, 5000-FFFF), each with its RAM Protect switch.
   - The tape recorder, for the BASICs that use tapes: the later BASIC cartridge's own 2000-baud
     interface, the Blue RAM's (its INS8154's port B), and the 300-baud box in hand controller port 3
-    and the light pen's socket for the first BASIC and the VIPER's (it loads tapes, but can't save
-    them). Tapes are
-    WAV files: the game's own, `<game> (tape).wav` in the save folder, is in the recorder (blank until
-    something's saved on it, and written each time the recorder stops after a recording); others can be
-    added and put in through the frontend's disk control (the app's Tapes), and are read, never written
-    to. None of the interfaces works the recorder's motor, so it runs while the BASIC uses the interface
-    and half a second after.
+    and the light pen's socket for the first BASIC and the VIPER's (`:PRINT; LIST` saves the listing,
+    as the box's instructions have it, and `:INPUT` loads it; the box sends 300 baud, 2400 Hz for a 1
+    and 1200 Hz for a 0). Tapes are WAV files: the game's own, `<game> (tape).wav` in the save folder,
+    is in the recorder (blank until something's saved on it); others can be added and put in through
+    the frontend's disk control (the app's Tapes). None of the interfaces works the recorder's motor, so
+    it runs while the BASIC uses the interface and half a second after. A recording is written back
+    into the tape's file when the recorder stops after it (the end of the save), when the tape's taken
+    out and when the game's closed, in the file's own format, as on the Home Computer Module: a file
+    that can't take it is left alone and the whole tape written beside it as `<tape> (recorded).wav`.
+    A recording through the 300-baud box starts as if the recorder had been started 2 seconds before
+    (the box's idle tone, as its instructions have the tape run a little before the listing goes).
+    A save state keeps where the tape is, not what's on it.
 - Studio II games (`.bin`, `.st2`, or MAME's sets of a cartridge's chips; known by the CRCs of MAME's
   list, an `.st2` file's header, or a folder or name that says `studio2` or `studio ii`); its BIOS goes
   in the system folder: MAME's `studio2.zip`, or its four ROMs (`84932.ic11`, `84933.ic12`,
@@ -760,11 +765,15 @@ says which files the table knows.
 - Astrocade: no cartridge is known to use the light pen, so it was checked only with the BIOS's own
   feedback; how far from the beam a real pen sees it isn't known, so it latches the pixel it points at.
   The commercial machine of the designers' handbook is the high-resolution arcade board (Midway's games
-  on these chips, MAME's arcade driver), not a console, so it isn't here. The 300-baud box can't save (a
-  BASIC told to save through it waits until reset), as how it records isn't known (it loads tapes as
-  MAME's does, a bit at a time through port 3 and the light pen's line); no tape of any of the BASICs
-  was at hand, so the 2000-baud and Blue RAM interfaces were checked by saving a program and loading it
-  back, and the box with a tape made for the test. The boards' range switch (moving 6000-7FFF to the
+  on these chips, MAME's arcade driver), not a console, so it isn't here. The 300-baud box records as
+  its schematic (in the 1979 Bally BASIC Hackers Guide) and the BASIC's save routine show; it loads as
+  MAME's does (a bit at a time through port 3 and the light pen's line, counting the tone's rising
+  edges), not through the box's own decoder (shift registers and XORs that count edges both ways),
+  so the recorder writes the box's square waves upside down, the way that reads them (a recording's
+  polarity is the recorder's own); a tape played back the other way up may not load. The box's
+  oscillator is taken as exactly its 38.4 kHz. No tape of any of the BASICs was at hand, so the
+  interfaces were checked by saving a program and loading it back (the box also with a tape made for
+  the test). The boards' range switch (moving 6000-7FFF to the
   cartridge's 2000) and the VIPER's keyboard aren't there (nor in MAME: the VIPER's BASIC runs from the
   keypad); the R&L board is its full 44K, and the Blue RAM's utility, which drives something unknown on
   its I/O chip, doesn't start. The sound's noise and vibrato are MAME's, and the palette is MAME's.
@@ -885,7 +894,9 @@ Astrocade drivers and sound device** (BSD-3-Clause: Nicola Salmoria, Mike Coates
 Giles, Dirk Best; the palette, the noise and vibrato), its **cartridge, expansion and cassette devices**
 (BSD-3-Clause: Fabio Priuli, Ryan Holtz; with Paul Thacker's notes on the RAM boards) and its INS8154
 (BSD-3-Clause: Dirk Best), and its software list (CC0); Bally Alley's memory maps of the 256K and 512K
-flash cartridges, and its notes on the 300-baud interface's sockets.
+flash cartridges, and its notes on the 300-baud interface's sockets; Bally's instructions for the
+300-baud audio cassette interface (1978), and the "Bally BASIC Hackers Guide" (1979, Bally Alley's
+scan), whose appendix gives the box's schematic, parts list and board.
 
 For the Studio II: RCA's CDP1861C data sheet (its timing diagrams and application notes) and its User
 Manual for the CDP1802 COSMAC Microprocessor (MPM-201A); and, read for behaviour without code taken
