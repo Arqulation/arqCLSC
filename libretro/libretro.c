@@ -173,6 +173,18 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"the Japanese one. NTSC: the Japanese console, 60 frames a second. PAL: the European one, 50 a "
 		"second. Applies on Restart.",
 		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
+	{ "arq_clsc_astro_expansion", "Expansion Port", NULL,
+		"The RAM board in the expansion port. Auto: the board a cartridge needs (the Blue RAM's BASICs, the "
+		"VIPER's), else none. Blue RAM also has the I/O chip its BASIC saves tapes through. Applies on Restart.",
+		NULL, "system",
+		{ { "auto", "Auto" }, { "none", "None" }, { "blue4", "Blue RAM 4K" }, { "blue16", "Blue RAM 16K" },
+			{ "blue32", "Blue RAM 32K" }, { "viper", "VIPER System 1 (16K)" }, { "white", "Lil' WHITE RAM (32K)" },
+			{ "rl64", "R&L 64K RAM (44K)" }, { NULL, NULL } },
+		"auto" },
+	{ "arq_clsc_astro_ram_protect", "RAM Protect", NULL,
+		"The board's write protect switch: On makes its RAM read only, as for a program kept in it; the BASICs "
+		"that run from it need it Off.",
+		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 	{ "arq_clsc_vx_3d_view", "3D Imager View", NULL,
 		"Left Eye or Right Eye: that eye's picture in the disc's colours, without depth. Red-Cyan Anaglyph: both "
 		"in depth through red-cyan glasses, without the colours. Side by Side: both in colour, for a stereo viewer.",
@@ -253,6 +265,10 @@ static bool showOptions(void) {
 			(!strncmp(d->key, "arq_clsc_scv_", 13) && machine != MACHINE_SCV) ||
 			(!strncmp(d->key, "arq_clsc_vx_", 12) && machine != MACHINE_VX) ||
 			(!strncmp(d->key, "arq_clsc_astro_", 15) && machine != MACHINE_ASTRO))) {
+			show = false;
+		}
+		// The Astrocade's RAM protect switch only with a board
+		if (loaded && !strcmp(d->key, "arq_clsc_astro_ram_protect") && machine == MACHINE_ASTRO && !astro.board) {
 			show = false;
 		}
 		// The Astrocade's crosshair only with its light pen
@@ -826,6 +842,7 @@ static void readOptions(void) {
 	astroPenGun = optionIs(environ_cb, "arq_clsc_astro_pen", "lightgun");
 	bool const pen = astroPenGun || optionIs(environ_cb, "arq_clsc_astro_pen", "pointer");
 	astroCrosshair = !optionIs(environ_cb, "arq_clsc_astro_crosshair", "disabled");
+	astro.protect = optionIs(environ_cb, "arq_clsc_astro_ram_protect", "enabled");
 	if (pen != astroPen) {
 		astroPen = pen;
 		astroAimX = astroAimY = -1;
@@ -2109,6 +2126,10 @@ static void runAstro(void) {
 	}
 	astro.penTrigger = penDown;
 	astroRunFrame(&astro);
+	// A recording on the tape is kept once the recorder stops
+	if (astro.tape.changed && !astroTapeRunning(&astro)) {
+		keepTape();
+	}
 	if (astro.soundFrames) {
 		audio_batch_cb(astro.samples, (size_t) astro.soundFrames);
 	}
@@ -2634,25 +2655,47 @@ static uint8_t* besideGame(const char* path, const char* name, size_t wanted) {
 	return NULL;
 }
 
-// The Home Computer Module's recorder, through the frontend's disk control: its tapes are WAV files. The
-// first is the game's own in the save folder (a blank one until it's recorded on), which a recording is
-// written to when the motor stops; the others are files added, read and never written to.
+// The recorder of the Home Computer Module or of the Astrocade, through the frontend's disk control: its
+// tapes are WAV files. The first is the game's own in the save folder (a blank one until it's recorded
+// on), which a recording is written to when the motor stops; the others are files added, read and never
+// written to.
 enum { TAPES_MOST = 16 };
 static char tapePaths[TAPES_MOST][4096];
 static unsigned tapeCount, tapeIndex;
 static bool tapeOut;
 
+// The machine's recorder: whether it has one, its tape changed, put in and taken out
+static bool hasRecorder(void) {
+	return (machine == MACHINE_O2 && o2.computerRom) || (machine == MACHINE_ASTRO && astro.jack != ASTRO_JACK_NONE);
+}
+
+static bool* tapeChanged(void) {
+	return machine == MACHINE_ASTRO ? &astro.tape.changed : &o2.tape.changed;
+}
+
+static bool recorderInsert(const uint8_t* wav, size_t size) {
+	return machine == MACHINE_ASTRO ? astroTapeInsert(&astro, wav, size) : o2TapeInsert(&o2, wav, size);
+}
+
+static void recorderEject(void) {
+	if (machine == MACHINE_ASTRO) {
+		astroTapeEject(&astro);
+	} else {
+		o2TapeEject(&o2);
+	}
+}
+
 static void keepTape(void) {
-	if (machine != MACHINE_O2 || !o2.computerRom || !o2.tape.changed || tapeOut || tapeIndex || !tapePaths[0][0]) {
+	if (!loaded || !hasRecorder() || !*tapeChanged() || tapeOut || tapeIndex || !tapePaths[0][0]) {
 		return;
 	}
 	size_t size = 0;
-	uint8_t* const wav = o2TapeWav(&o2, &size);
+	uint8_t* const wav = machine == MACHINE_ASTRO ? astroTapeWav(&astro, &size) : o2TapeWav(&o2, &size);
 	FILE* const f = wav ? fopen(tapePaths[0], "wb") : NULL;
 	if (f) {
 		bool const written = fwrite(wav, 1, size, f) == size;
 		if (!fclose(f) && written) {
-			o2.tape.changed = false;
+			*tapeChanged() = false;
 		}
 	}
 	free(wav);
@@ -2664,10 +2707,10 @@ static void insertTape(void) {
 	const char* const path = tapeIndex < tapeCount ? tapePaths[tapeIndex] : "";
 	uint8_t* const wav = path[0] && path_is_valid(path) ? readFile(path, &size) : NULL;
 	bool const blank = tapeIndex == 0 && !wav;
-	if (tapeIndex < tapeCount && (wav || blank) && o2TapeInsert(&o2, wav, size)) {
+	if (tapeIndex < tapeCount && (wav || blank) && recorderInsert(wav, size)) {
 		tapeOut = false;
 	} else {
-		o2TapeEject(&o2);
+		recorderEject();
 		tapeOut = true;
 		if (tapeIndex < tapeCount) {
 			struct retro_message message = { "arqCLSC: the recorder plays WAV files of 8-bit or 16-bit PCM; that tape isn't one", 300 };
@@ -2680,7 +2723,7 @@ static void insertTape(void) {
 static bool tapeSetEject(bool ejected) {
 	if (ejected && !tapeOut) {
 		keepTape();
-		o2TapeEject(&o2);
+		recorderEject();
 		tapeOut = true;
 	} else if (!ejected && tapeOut) {
 		insertTape();
@@ -3276,6 +3319,25 @@ static bool astroPath(const char* path) {
 	return strstr(lower, "astrocade") || strstr(lower, "astrocde") || strstr(lower, "bally");
 }
 
+// The Astrocade's expansion board, by the option: Auto gives the board a cartridge needs (wanted), else
+// none
+static uint8_t astroBoardOption(uint8_t wanted) {
+	static const struct {
+		const char* value;
+		uint8_t board;
+	} boards[] = {
+		{ "none", ASTRO_EXP_NONE }, { "blue4", ASTRO_EXP_BLUE_4K }, { "blue16", ASTRO_EXP_BLUE_16K },
+		{ "blue32", ASTRO_EXP_BLUE_32K }, { "viper", ASTRO_EXP_VIPER }, { "white", ASTRO_EXP_WHITE },
+		{ "rl64", ASTRO_EXP_RL64 },
+	};
+	for (size_t i = 0; i < sizeof(boards) / sizeof(*boards); i++) {
+		if (optionIs(environ_cb, "arq_clsc_astro_expansion", boards[i].value)) {
+			return boards[i].board;
+		}
+	}
+	return wanted;
+}
+
 // The Astrocade's BIOS: the Professional Arcade's (astro.bin), else the earlier Home Library Computer's
 // or Computer System's, loose or in MAME's zips (split or merged)
 static uint8_t* astroBios(void) {
@@ -3592,17 +3654,20 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return true;
 	}
 	// The Astrocade's, by MAME's list or by a path that names it
-	if (ok && !kcCart && (astroKnows(data, size) || (size <= 0x2000 && astroPath(game->path)))) {
+	if (ok && !kcCart && (astroKnows(data, size) ||
+		((size <= 0x2000 || size == 0x40000 || size == 0x80000) && astroPath(game->path)))) {
 		machine = MACHINE_ASTRO;
 		uint8_t* const biosRom = astroBios();
-		ok = biosRom && astroLoad(&astro, biosRom, 0x2000, data, size);
+		uint8_t const wanted = astroWantsBoard(data, size);
+		ok = biosRom && astroLoad(&astro, biosRom, 0x2000, data, size) && astroPlug(&astro, astroBoardOption(wanted));
 		free(biosRom);
 		free(unpacked);
 		unpacked = NULL;
 		free(unpackedCfg);
 		unpackedCfg = NULL;
 		if (!ok) {
-			struct retro_message message = { biosRom ? "arqCLSC: this Astrocade game couldn't be loaded (8K at most)"
+			struct retro_message message = { biosRom ? "arqCLSC: this Astrocade game couldn't be loaded (8K at most, "
+				"or 256K or 512K bank-switched)"
 				: "arqCLSC: the Astrocade needs its BIOS in the system folder: astro.bin, or MAME's astrocde.zip", 480 };
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 			machine = MACHINE_INTV;
@@ -3616,6 +3681,9 @@ bool retro_load_game(const struct retro_game_info* game) {
 		memset(astroKnob, 0x80, sizeof(astroKnob));
 		astroAimX = astroAimY = -1;
 		loaded = true;
+		if (astro.jack != ASTRO_JACK_NONE) {
+			setUpTapes(game->path);
+		}
 		readOptions();
 		giveDescriptors();
 		showOptions();
@@ -3814,6 +3882,7 @@ void retro_unload_game(void) {
 	} else if (loaded && machine == MACHINE_CHF) {
 		chfUnload(&chf);
 	} else if (loaded && machine == MACHINE_ASTRO) {
+		keepTape();
 		astroUnload(&astro);
 	} else if (loaded && machine == MACHINE_S2) {
 		s2Unload(&s2);

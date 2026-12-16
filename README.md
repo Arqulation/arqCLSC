@@ -200,8 +200,23 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     writes (shift, flop, rotate, expand, OR and XOR, with the intercepts); the light pen's feedback.
   - The I/O chip: the master oscillator with its vibrato or noise, the three tones and the noise, each
     at its volume; the four hand controllers' sticks, triggers and knobs, and the 24-key keypad.
-  - Cartridges of up to 8K; 96 of the 133 in MAME's list (those needing a RAM expansion, a second
-    cartridge, a tool's own board or switches, or that don't run as dumped, are left out).
+  - Cartridges of up to 8K; 102 of the 133 in MAME's list (those needing a second cartridge, a tool's
+    own board or switches, or that don't run as dumped, are left out), and the bank-switched 256K and
+    512K cartridges (64 or 128 banks of 4K, the last at 2000 and the one picked at 3000, as Bally Alley's
+    maps of the flash cartridge give them; named for the Astrocade, as MAME's list has none).
+  - The expansion port's RAM boards, as Expansion Port picks them (Auto gives the BASICs that need one
+    their board): the Blue RAM (4K, 16K or 32K from 6000, with its INS8154's 128 bytes and two ports),
+    the VIPER System 1 (16K from 6000), the Lil' WHITE RAM (32K from 5000, its first 12K again at D000)
+    and the R&L 64K board (44K, 5000-FFFF), each with its RAM Protect switch.
+  - The tape recorder, for the BASICs that use tapes: the later BASIC cartridge's own 2000-baud
+    interface, the Blue RAM's (its INS8154's port B), and the 300-baud box in hand controller port 3
+    and the light pen's socket for the first BASIC and the VIPER's (it loads tapes, but can't save
+    them). Tapes are
+    WAV files: the game's own, `<game> (tape).wav` in the save folder, is in the recorder (blank until
+    something's saved on it, and written each time the recorder stops after a recording); others can be
+    added and put in through the frontend's disk control (the app's Tapes), and are read, never written
+    to. None of the interfaces works the recorder's motor, so it runs while the BASIC uses the interface
+    and half a second after.
 - Studio II games (`.bin`, `.st2`, or MAME's sets of a cartridge's chips; known by the CRCs of MAME's
   list, an `.st2` file's header, or a folder or name that says `studio2` or `studio ii`); its BIOS goes
   in the system folder: MAME's `studio2.zip`, or its four ROMs (`84932.ic11`, `84933.ic12`,
@@ -368,7 +383,8 @@ controller 2 the left; the console's buttons answer to either.
 | Y, X, Select, Start | The console's buttons 1 to 4 (Time, Hold, Mode, Start) |
 
 On the Astrocade, controllers 1 to 4 are its four hand controllers, and the keypad is controller 1's
-and the computer's keyboard's. With Light Pen set to Pointer or Light Gun, a light pen is in its socket:
+and the computer's keyboard's (with the first BASIC cartridge or the VIPER's, the 300-baud tape box is
+in port 3, so there's no controller 3). With Light Pen set to Pointer or Light Gun, a light pen is in its socket:
 the mouse or the touchscreen points it, its trigger held while the button is or the screen is touched,
 or the light gun with its trigger; a crosshair shows where it points (Light Pen Crosshair).
 
@@ -442,6 +458,8 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | | Region (Channel F) | Auto, NTSC, PAL (Auto: a European console for the German and Swedish cartridges and a game whose name says it's European only; applies on restart) |
 | | Console (Studio II) | Studio II, MPT-02 (Colour) (the Victory MPT-02 and its clones, in colour at 50 frames a second; Visicom games always run on the Visicom; applies on restart) |
 | | Region (Super Cassette Vision) | Auto, NTSC, PAL (Auto: the European console for a game whose name says Europe or France and not Japan; applies on restart) |
+| | Expansion Port (Astrocade) | Auto, None, Blue RAM 4K, Blue RAM 16K, Blue RAM 32K, VIPER System 1 (16K), Lil' WHITE RAM (32K), R&L 64K RAM (44K) (Auto: the 32K Blue RAM for the Blue RAM's BASICs, the VIPER for its BASIC, the R&L board for the two games that need RAM at FFFF, else none; applies on restart) |
+| | RAM Protect (Astrocade) | Off, On (the board's write protect switch; shown with a board) |
 | Video | 3D Imager View (Vectrex) | Left Eye, Right Eye, Red-Cyan Anaglyph, Side by Side (one eye's picture in the disc's colours; both in depth through red-cyan glasses, without the colours; both in colour side by side, for a stereo viewer) |
 | | Overlay (Vectrex) | On, Off |
 | Input | Swap Controllers (Intellivision) | Off, On |
@@ -559,7 +577,8 @@ manuals.
 
 `astrorun <bios> <game|-> <frames> [picture.ppm] [sound.raw]` runs the Astrocade the same way (`-` for
 the BIOS's own games; `INPUT=` lines for the hand controllers, the knobs, the keypad and the light pen,
-`STATE=n`; see the top of `tests/astrorun.c`).
+`STATE=n`, `EXP=` for an expansion board, `TAPE=` and `TAPE_OUT=` WAV files for the recorder; see the
+top of `tests/astrorun.c`).
 
 `s2run <bios> <game|-> <frames> [picture.ppm] [sound.raw]` runs the Studio II the same way (the BIOS's
 four ROMs as one 2K file; `-` for the console's own games; `MODEL=mpt02` or `MODEL=visicom` for the
@@ -657,10 +676,16 @@ says which files the table knows.
   The Z80's clock is MAME's (the notes don't give it).
 - Astrocade: no cartridge is known to use the light pen, so it was checked only with the BIOS's own
   feedback; how far from the beam a real pen sees it isn't known, so it latches the pixel it points at.
-  The commercial machine, the bank-switched 256K and
-  512K cartridges, the cassette interface and the expansion port's RAM and I/O aren't there. The sound's
-  noise and vibrato are MAME's, and the palette is MAME's. Achievements see the 4K of screen RAM, the
-  console's only RAM.
+  The commercial machine of the designers' handbook is the high-resolution arcade board (Midway's games
+  on these chips, MAME's arcade driver), not a console, so it isn't here. The 300-baud box can't save (a
+  BASIC told to save through it waits until reset), as how it records isn't known (it loads tapes as
+  MAME's does, a bit at a time through port 3 and the light pen's line); no tape of any of the BASICs
+  was at hand, so the 2000-baud and Blue RAM interfaces were checked by saving a program and loading it
+  back, and the box with a tape made for the test. The boards' range switch (moving 6000-7FFF to the
+  cartridge's 2000) and the VIPER's keyboard aren't there (nor in MAME: the VIPER's BASIC runs from the
+  keypad); the R&L board is its full 44K, and the Blue RAM's utility, which drives something unknown on
+  its I/O chip, doesn't start. The sound's noise and vibrato are MAME's, and the palette is MAME's.
+  Achievements see the 4K of screen RAM, not a board's.
 - Studio II: the beeper's tone is MAME's 300 Hz (no schematic or measurement was found). The 1861's
   timing follows RCA's data sheet to the cycle, so a game that holds off its interrupt by a long
   instruction at the wrong moment gets the frame the data sheet warns of; three homebrew games of 2000
@@ -764,7 +789,10 @@ sound's decay) and its **cartridges** (BSD-3-Clause, Fabio Priuli), and its soft
 For the Astrocade: Dave Nutting Associates' "Home Video Game System" handbook (1978), the designers' own
 manual of the hardware; and, read for behaviour without code taken where it is silent, **MAME 0.289's
 Astrocade drivers and sound device** (BSD-3-Clause: Nicola Salmoria, Mike Coates, Frank Palazzolo, Aaron
-Giles, Dirk Best; the palette, the noise and vibrato) and its software list (CC0).
+Giles, Dirk Best; the palette, the noise and vibrato), its **cartridge, expansion and cassette devices**
+(BSD-3-Clause: Fabio Priuli, Ryan Holtz; with Paul Thacker's notes on the RAM boards) and its INS8154
+(BSD-3-Clause: Dirk Best), and its software list (CC0); Bally Alley's memory maps of the 256K and 512K
+flash cartridges, and its notes on the 300-baud interface's sockets.
 
 For the Studio II: RCA's CDP1861C data sheet (its timing diagrams and application notes) and its User
 Manual for the CDP1802 COSMAC Microprocessor (MPM-201A); and, read for behaviour without code taken

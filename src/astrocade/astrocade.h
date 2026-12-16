@@ -27,6 +27,8 @@
 // timing: a line is 455 clocks of 7M (the crystal over 2) and 113 3/4 of the Z80's, so the Z80's clock is
 // stalled for 3 clocks of 7M at the start of each line, leaving it 113 cycles a line; 262 lines a frame.
 enum { ASTRO_LINE = 113, ASTRO_LINES = 262, ASTRO_FRAME = ASTRO_LINE * ASTRO_LINES };
+// The tape recorder runs on for half a second after its interface was last used
+enum { ASTRO_TAPE_HOLD = ASTRO_FRAME * 30 };
 #define ASTRO_CRYSTAL (315000000.0 / 22.0)
 // The picture: the screen RAM's 160 pixels by 102 lines (each pixel two clocks of 7M wide and each line
 // two of the television's), as the consumer machine shows it. On a 4:3 television a pixel is about 0.86
@@ -53,7 +55,30 @@ enum {
 	ASTRO_KEY_4 = 1 << 21, ASTRO_KEY_1 = 1 << 22, ASTRO_KEY_CE = 1 << 23,
 };
 
-// What's saved: everything but the ROMs and the inputs
+// The boards for the expansion port (on the back, the bus brought out): RAM boards of other makers, as
+// MAME 0.289 offers them. Blue RAM: 4K, 16K or 32K from 6000, with an INS8154 (128 bytes of RAM after
+// the board's, and two 8-bit ports at I/O 80H-FFH, one of whose lines is a tape recorder's). VIPER System
+// 1: 16K from 6000. Lil' WHITE RAM: 32K from 5000, its first 12K again at D000-FFFF. R&L 64K: 44K, all of
+// 5000-FFFF.
+enum {
+	ASTRO_EXP_NONE, ASTRO_EXP_BLUE_4K, ASTRO_EXP_BLUE_16K, ASTRO_EXP_BLUE_32K, ASTRO_EXP_VIPER, ASTRO_EXP_WHITE,
+	ASTRO_EXP_RL64, ASTRO_EXP_COUNT
+};
+// Where the tape recorder is plugged in: nowhere; the 2000-baud BASIC cartridge's own interface; the
+// Blue RAM's INS8154; or the first BASIC cartridge's 300-baud interface box (in hand controller port 3
+// and the light pen's socket)
+enum { ASTRO_JACK_NONE, ASTRO_JACK_CART, ASTRO_JACK_BLUE, ASTRO_JACK_300 };
+
+// The recorder's tape (not saved): signed 8-bit samples, rate a second, centred and scaled so that its
+// loudest reaches 127; changed when a recording has been made on it since it went in
+struct AstroTape {
+	int8_t* samples;
+	uint32_t length, capacity, rate;
+	bool changed;
+};
+
+// What's saved: everything but the ROMs and the inputs (and AstroExtra, after it, for a machine with any
+// of it)
 struct AstroMachine {
 	struct Z80 cpu;
 	// The screen RAM (4000-4FFF)
@@ -89,12 +114,50 @@ struct AstroMachine {
 	int32_t filterIn, filterOut;
 };
 
+// What a machine with a bank-switched cartridge, an expansion board or a tape recorder saves besides
+// (laid out without padding)
+struct AstroExtra {
+	// The tape: where it was (in the Z80's cycles since it went in) at the cycle given, the cycle of the
+	// interface's last use (the recorder runs while it's used, and stops ASTRO_TAPE_HOLD after), and
+	// the sample up to which a recording has been written, or the 300-baud box has decoded
+	uint64_t tapeAt, tapeSince, tapeUsed;
+	uint32_t recordedTo, decodedTo;
+	// The 300-baud box: samples since the tape's level last rose, and the tone it's counting cycles of
+	uint16_t period;
+	uint8_t tone, cycles;
+	// The recorder: running, recording (from the interface's first change of its output until it
+	// stops), the interface's output and the level last read off the tape; the 300-baud box's last bit
+	uint8_t motor, recording, out, in, bit;
+	// The bank-switched cartridge's bank at 3000
+	uint8_t bank;
+	// The Blue RAM's INS8154: its ports' output latches and directions (1 an output), its mode, its RAM
+	uint8_t pioOut[2], pioDir[2], pioMode;
+	uint8_t pioRam[0x80];
+	uint8_t pad[1];
+};
+
 struct Astro {
 	struct AstroMachine m;
-	// The BIOS (8K, at 0000) and the cartridge (at most 8K, at 2000; none is all ones)
+	struct AstroExtra x;
+	// The expansion board (ASTRO_EXP_*, set before astroPower) and its RAM, its RAM protect switch (any
+	// time), and where the recorder is plugged in (set by astroPower)
+	uint8_t board;
+	bool protect;
+	uint8_t jack;
+	uint8_t* expRam;
+	uint32_t expSize;
+	struct AstroTape tape;
+	// The BIOS (8K, at 0000) and the cartridge (at most 8K at 2000, or 256K or 512K of banks; none is all
+	// ones)
 	uint8_t* bios;
 	uint8_t* rom;
 	uint32_t romSize;
+	// The cartridge's bytes read straight from 2000 (all of a plain one; none of a bank-switched one,
+	// whose 4K banks number banks); whether its own tape interface is there (past its ROM, at 3800)
+	uint32_t romWindow, banks;
+	// The tape interface that comes with the cartridge (ASTRO_JACK_CART on it, ASTRO_JACK_300 in a box
+	// for it, or none)
+	uint8_t cartJack;
 	// The four hand controllers: each one's switches (ASTRO_UP ... ASTRO_TRIGGER) and its knob (the pot as
 	// the Z80 reads it, 0 turned fully counter-clockwise, 255 fully clockwise)
 	uint8_t handle[4];
@@ -119,11 +182,22 @@ double astroFps(const struct Astro*);
 double astroSoundHz(const struct Astro*);
 // Whether a cartridge (by its ROM) is one of the Astrocade's
 bool astroKnows(const uint8_t* rom, size_t size);
-// False for a BIOS that isn't 8K or a cartridge that's larger than 8K; the cartridge may be left out (the
-// BIOS's own games); both are copied
+// The expansion board, by MAME's list's cartridge that needs one (ASTRO_EXP_NONE for any other)
+uint8_t astroWantsBoard(const uint8_t* rom, size_t size);
+// False for a BIOS that isn't 8K or a cartridge that's larger than 8K, but for the bank-switched ones of
+// 256K and 512K; the cartridge may be left out (the BIOS's own games); both are copied
 bool astroLoad(struct Astro*, const uint8_t* bios, size_t biosSize, const uint8_t* rom, size_t romSize);
 void astroUnload(struct Astro*);
+// The expansion board plugged in (ASTRO_EXP_*), before astroPower; false without the memory
+bool astroPlug(struct Astro*, uint8_t board);
 void astroPower(struct Astro*);
+// The recorder: a tape put in, rewound (a WAV file of 8-bit or 16-bit PCM, or a blank tape for NULL;
+// false for a file it can't read, or without the memory), and taken out; the tape as a WAV file
+// (malloc'd); whether it's running
+bool astroTapeInsert(struct Astro*, const uint8_t* wav, size_t size);
+void astroTapeEject(struct Astro*);
+uint8_t* astroTapeWav(const struct Astro*, size_t* size);
+bool astroTapeRunning(const struct Astro*);
 // The console's reset: the Z80 and the I/O chip
 void astroReset(struct Astro*);
 void astroRunFrame(struct Astro*);

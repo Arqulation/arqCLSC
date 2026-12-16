@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "astrocade.h"
 #include <limits.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
@@ -11,15 +12,14 @@
 static struct Astro* astro;
 
 // The cartridges MAME 0.289's software list has (CRC-32s), but for those that need more than the console
-// (a RAM expansion, the Blue RAM's I/O chip, a second cartridge swapped in, the burn-in tester's board or
-// the switches of the 7-ROM cartridge), the dumps that don't run (a bad dump of 8K, a prototype put
-// together from a printout, a prototype that's only the first 2K of its game, and two prototypes of one
-// game that crash as their game starts, returning through a stack they never pushed: CRCs 20755476 and
-// face3b05), the two that call the BIOS before they set their stack pointer (bc2b6fe3 and 88f56c4e: the
-// call's return address goes where the Z80's stack pointer starts, FFFF, which only a RAM expansion
-// fills) and the four tools (the system monitor, the machine language manager, the sound tool and the
-// hardware tests): the games, the BASICs that need nothing more, the music and the demonstrations. The
-// No-Intro set's are the same dumps (but for two bad ones and a few of its own).
+// and a RAM expansion (a second cartridge swapped in, the burn-in tester's board or the switches of the
+// 7-ROM cartridge), the dumps that don't run (a bad dump of 8K, a prototype put together from a
+// printout, a prototype that's only the first 2K of its game, a BASIC's prototype of 4K, and two
+// prototypes of one game that crash as their game starts, returning through a stack they never pushed:
+// CRCs 20755476 and face3b05) and the four tools (the system monitor, the machine language manager, the
+// sound tool and the hardware tests): the games, the BASICs that need nothing more, the music and the
+// demonstrations. Those needing a RAM expansion are in boardRoms. The No-Intro set's are the same dumps
+// (but for two bad ones and a few of its own).
 static const uint32_t knownRoms[] = {
 	0x007E70D5, 0x00B6FE88, 0x0709B022, 0x0B5298BC, 0x0BAC683F, 0x0FC97852, 0x1395B130, 0x1447F854,
 	0x14E93A41, 0x14F36ABA, 0x15B1AFEA, 0x16326F8C, 0x16B77B44, 0x17363546, 0x18A2EB1E, 0x1EDEAE0E,
@@ -34,6 +34,30 @@ static const uint32_t knownRoms[] = {
 	0xCFF3A6CC, 0xD15CE025, 0xD54A74C8, 0xD75E9672, 0xDF6B2304, 0xE1C30EDE, 0xE3D723A0, 0xE4726657,
 	0xE4D285E5, 0xF400E5D4, 0xF74385EE, 0xFC4BD27C, 0xFC6F4F7B, 0xFC8998A9, 0xFD633CA9, 0xFE6182B3,
 };
+// The cartridges that need an expansion board, and the board each gets when the front end leaves it to
+// the core: the Blue RAM's BASICs (the 32K Blue RAM, with its I/O chip for their tapes), the VIPER's
+// BASIC (the VIPER System 1) and the two that call the BIOS before they set their stack pointer (the
+// call's return address goes where the Z80's stack pointer starts, FFFF, which the R&L board fills). The
+// Blue RAM's utility (CRC 004ee140) drives something on the INS8154's port A that isn't known, and
+// doesn't start (MAME's list marks it unsupported).
+static const struct {
+	uint32_t crc;
+	uint8_t board;
+} boardRoms[] = {
+	{ 0x50112E64, ASTRO_EXP_BLUE_32K }, { 0x4DA03DFE, ASTRO_EXP_BLUE_32K },
+	{ 0x770143C5, ASTRO_EXP_VIPER }, { 0x4CD1EE10, ASTRO_EXP_VIPER },
+	{ 0xBC2B6FE3, ASTRO_EXP_RL64 }, { 0x88F56C4E, ASTRO_EXP_RL64 },
+};
+// The BASIC cartridges with a tape interface: the later one's in the cartridge (2000 baud), the first
+// one's in a box of its own (300 baud), which the VIPER's BASIC (and its prototype) loads through too
+enum {
+	CRC_BASIC_2000 = 0x70514687, CRC_BASIC_300 = 0x90E276AA, CRC_VIPER_BASIC = 0x770143C5,
+	CRC_VIPER_BASIC_PROTO = 0x4CD1EE10
+};
+// Each expansion board's RAM (bytes): none, the Blue RAMs, the VIPER, the Lil' WHITE RAM, the R&L board
+static const uint32_t boardRam[ASTRO_EXP_COUNT] = { 0, 0x1000, 0x4000, 0x8000, 0x4000, 0x8000, 0xB000 };
+_Static_assert(sizeof(struct AstroExtra) == offsetof(struct AstroExtra, pad) + 1 && sizeof(struct AstroExtra) % 8 == 0,
+	"AstroExtra is saved as it is: no padding");
 static const char stateMagic[8] = { 'A', 'R', 'Q', 'A', 'S', 'T', 'R', '1' };
 
 // The palette, by a colour register's value: its top five bits pick one of 32 colours, its low three the
@@ -82,7 +106,7 @@ const uint32_t astroPalette[ASTRO_COLORS] = {
 enum { MAGIC_SHIFT = 0x03, MAGIC_ROTATE = 0x04, MAGIC_EXPAND = 0x08, MAGIC_OR = 0x10, MAGIC_XOR = 0x20, MAGIC_FLOP = 0x40 };
 // The interrupt control's bits (output port E): the light pen's mode and enable, the screen's mode and
 // enable (mode 1 offers an interrupt for one instruction only, mode 0 holds it until it's taken)
-enum { INT_PEN_MODE = 0x01, INT_PEN = 0x02, INT_SCREEN_MODE = 0x04, INT_SCREEN = 0x08 };
+enum { INT_PEN_MODE = 0x01, INT_PEN = 0x02, INT_SCREEN_MODE = 0x04, INT_SCREEN = 0x08, INT_PEN_ANY = 0x10 };
 enum { IRQ_SCREEN = 1, IRQ_PEN = 2 };
 // The screen RAM's lines are the television's in pairs, the first 204 of the frame; each line's 40 bytes
 // are fetched (one every two cycles) from cycle 26 of the line, as its pixels are shown. Where in the
@@ -115,8 +139,251 @@ double astroSoundHz(const struct Astro* o) {
 }
 
 bool astroKnows(const uint8_t* rom, size_t size) {
-	if (!size) return false;
-	return inList(knownRoms, sizeof knownRoms / sizeof *knownRoms, (uint32_t) crc32(0, rom, (uInt) size));
+	if (!size || size > 0x2000) return false;
+	return inList(knownRoms, sizeof knownRoms / sizeof *knownRoms, (uint32_t) crc32(0, rom, (uInt) size))
+		|| astroWantsBoard(rom, size) != ASTRO_EXP_NONE;
+}
+
+uint8_t astroWantsBoard(const uint8_t* rom, size_t size) {
+	if (!size || size > 0x2000) return ASTRO_EXP_NONE;
+	uint32_t const crc = (uint32_t) crc32(0, rom, (uInt) size);
+	for (size_t i = 0; i < sizeof boardRoms / sizeof *boardRoms; i++) {
+		if (boardRoms[i].crc == crc) return boardRoms[i].board;
+	}
+	return ASTRO_EXP_NONE;
+}
+
+static bool blueRam(const struct Astro* o) {
+	return o->board >= ASTRO_EXP_BLUE_4K && o->board <= ASTRO_EXP_BLUE_32K;
+}
+
+// The Z80's cycles since power
+static uint64_t cycleNow(const struct AstroMachine* m) {
+	return (uint64_t) m->frame * ASTRO_FRAME + (uint64_t) (m->clock < 0 ? 0 : m->clock);
+}
+
+// --- The tape
+
+// A tape: as long as 20 minutes at its rate; a blank one's rate; a recorded level (of 127); the level
+// the tape must pass to be read as high or low (it keeps the last between)
+enum { TAPE_MINUTES = 20, BLANK_RATE = 44100, RECORDED = 100, TAPE_LEVEL = 16 };
+// The Z80's cycles a second
+#define CYCLES_PER_SECOND ((double) ASTRO_FRAME * ASTRO_CRYSTAL / 2.0 / (455.0 * ASTRO_LINES))
+
+static uint16_t le16(const uint8_t* p) {
+	return (uint16_t) (p[0] | p[1] << 8);
+}
+
+static uint32_t le32(const uint8_t* p) {
+	return (uint32_t) p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
+}
+
+// Where the tape is at cycle `now` (its cycles since it went in): it runs from the interface's first use
+// until ASTRO_TAPE_HOLD after its last
+static uint64_t tapePlace(const struct AstroExtra* x, uint64_t now) {
+	if (!x->motor) return x->tapeAt;
+	uint64_t const stop = x->tapeUsed + ASTRO_TAPE_HOLD;
+	uint64_t const end = now < stop ? now : stop;
+	return x->tapeAt + (end > x->tapeSince ? end - x->tapeSince : 0);
+}
+
+static uint64_t tapeMost(const struct AstroTape* t) {
+	return (uint64_t) TAPE_MINUTES * 60 * t->rate;
+}
+
+// The sample at a place on the tape (the longest tape's end for one past it)
+static uint64_t tapeSample(const struct AstroTape* t, uint64_t place) {
+	double const s = (double) place * t->rate / CYCLES_PER_SECOND;
+	return s < (double) tapeMost(t) ? (uint64_t) s : tapeMost(t);
+}
+
+// The recording written up to sample `to` at the interface's output (the tape grows as it's recorded past
+// its end, silent up to where the recording started, as long as the longest tape)
+static void recordTo(struct Astro* o, uint64_t to) {
+	struct AstroTape* const t = &o->tape;
+	struct AstroExtra* const x = &o->x;
+	if (to > tapeMost(t)) to = tapeMost(t);
+	if (to <= x->recordedTo) return;
+	if (to > t->capacity) {
+		uint64_t more = (uint64_t) t->capacity * 2;
+		if (more < to) more = to + t->rate;
+		if (more > tapeMost(t)) more = tapeMost(t);
+		int8_t* const grown = realloc(t->samples, (size_t) more);
+		if (!grown) {
+			x->recording = 0;
+			return;
+		}
+		t->samples = grown;
+		t->capacity = (uint32_t) more;
+	}
+	for (uint32_t i = t->length; i < x->recordedTo; i++) {
+		t->samples[i] = 0;
+	}
+	int8_t const level = x->out ? RECORDED : -RECORDED;
+	for (uint32_t i = x->recordedTo; i < to; i++) {
+		t->samples[i] = level;
+	}
+	x->recordedTo = (uint32_t) to;
+	if (to > t->length) t->length = (uint32_t) to;
+	t->changed = true;
+}
+
+// The recorder stops, ASTRO_TAPE_HOLD after the interface's last use (a recording written to there)
+static void tapeStop(struct Astro* o) {
+	struct AstroExtra* const x = &o->x;
+	uint64_t const place = tapePlace(x, x->tapeUsed + ASTRO_TAPE_HOLD);
+	if (x->recording) recordTo(o, tapeSample(&o->tape, place));
+	x->tapeAt = place;
+	x->motor = 0;
+	x->recording = 0;
+}
+
+// The interface used at cycle `now`: the recorder runs on, or starts
+static void tapeUse(struct Astro* o, uint64_t now) {
+	struct AstroExtra* const x = &o->x;
+	if (x->motor && now > x->tapeUsed + ASTRO_TAPE_HOLD) tapeStop(o);
+	if (!x->motor) {
+		x->motor = 1;
+		x->tapeSince = now;
+		x->decodedTo = (uint32_t) tapeSample(&o->tape, x->tapeAt);
+		x->period = 0;
+		x->cycles = 0;
+	}
+	x->tapeUsed = now;
+}
+
+// The interface's output to the recorder: it records from its first change (with a tape in)
+static void tapeOut(struct Astro* o, uint8_t level, uint64_t now) {
+	struct AstroExtra* const x = &o->x;
+	tapeUse(o, now);
+	if (level == x->out) return;
+	uint64_t const at = tapeSample(&o->tape, tapePlace(x, now));
+	if (x->recording) {
+		recordTo(o, at);
+	} else if (o->tape.rate) {
+		x->recording = 1;
+		x->recordedTo = (uint32_t) at;
+	}
+	x->out = level;
+}
+
+// The recorder's output: the tape's level (what's being recorded while it records)
+static uint8_t tapeIn(struct Astro* o, uint64_t now) {
+	struct AstroExtra* const x = &o->x;
+	tapeUse(o, now);
+	if (x->recording) return x->out;
+	uint64_t const s = tapeSample(&o->tape, tapePlace(x, now));
+	int const v = s < o->tape.length ? o->tape.samples[s] : 0;
+	if (v > TAPE_LEVEL) {
+		x->in = 1;
+	} else if (v < -TAPE_LEVEL) {
+		x->in = 0;
+	}
+	return x->in;
+}
+
+bool astroTapeInsert(struct Astro* o, const uint8_t* wav, size_t size) {
+	struct AstroTape tape = { NULL, 0, 0, BLANK_RATE, false };
+	if (wav) {
+		// RIFF WAVE: its fmt chunk (PCM, or the extensible form of it; 8 or 16 bits) and its data
+		if (size < 12 || memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVE", 4)) return false;
+		unsigned format = 0, channels = 0, bits = 0;
+		uint32_t rate = 0;
+		const uint8_t* data = NULL;
+		size_t dataSize = 0;
+		for (size_t at = 12; at + 8 <= size;) {
+			uint32_t const length = le32(wav + at + 4);
+			size_t const room = size - at - 8 < length ? size - at - 8 : length;
+			if (!memcmp(wav + at, "fmt ", 4) && room >= 16) {
+				format = le16(wav + at + 8);
+				channels = le16(wav + at + 10);
+				rate = le32(wav + at + 12);
+				bits = le16(wav + at + 22);
+				if (format == 0xFFFE && room >= 26) format = le16(wav + at + 32);
+			} else if (!memcmp(wav + at, "data", 4)) {
+				data = wav + at + 8;
+				dataSize = room;
+			}
+			at += 8 + room + (room & 1);
+			if (room < length) break;
+		}
+		if (format != 1 || !channels || (bits != 8 && bits != 16) || rate < 8000 || rate > 192000 || !data) return false;
+		size_t const frames = dataSize / (channels * (bits / 8));
+		uint64_t const most = (uint64_t) TAPE_MINUTES * 60 * rate;
+		tape.length = (uint32_t) (frames < most ? frames : most);
+		tape.capacity = tape.length;
+		tape.rate = rate;
+		tape.samples = malloc(tape.length ? tape.length : 1);
+		if (!tape.samples) return false;
+		// The first channel, centred on its mean and scaled so that its furthest reach is 127 (a nearly
+		// silent tape as it is)
+		int64_t sum = 0;
+		for (uint32_t i = 0; i < tape.length; i++) {
+			const uint8_t* const q = data + (size_t) i * channels * (bits / 8);
+			sum += bits == 8 ? (q[0] - 128) * 256 : (int16_t) le16(q);
+		}
+		int32_t const mean = tape.length ? (int32_t) (sum / tape.length) : 0;
+		int32_t reach = 0;
+		for (uint32_t i = 0; i < tape.length; i++) {
+			const uint8_t* const q = data + (size_t) i * channels * (bits / 8);
+			int32_t const v = (bits == 8 ? (q[0] - 128) * 256 : (int16_t) le16(q)) - mean;
+			reach = v > reach ? v : -v > reach ? -v : reach;
+		}
+		reach = reach < 1024 ? 32768 : reach;
+		for (uint32_t i = 0; i < tape.length; i++) {
+			const uint8_t* const q = data + (size_t) i * channels * (bits / 8);
+			int32_t const v = ((bits == 8 ? (q[0] - 128) * 256 : (int16_t) le16(q)) - mean) * 127 / reach;
+			tape.samples[i] = (int8_t) (v > 127 ? 127 : v < -127 ? -127 : v);
+		}
+	}
+	astroTapeEject(o);
+	o->tape = tape;
+	// Rewound and stopped
+	struct AstroExtra* const x = &o->x;
+	x->tapeAt = x->tapeSince = x->tapeUsed = 0;
+	x->recordedTo = x->decodedTo = 0;
+	x->motor = x->recording = 0;
+	return true;
+}
+
+void astroTapeEject(struct Astro* o) {
+	free(o->tape.samples);
+	memset(&o->tape, 0, sizeof o->tape);
+	o->x.recording = 0;
+}
+
+uint8_t* astroTapeWav(const struct Astro* o, size_t* size) {
+	const struct AstroTape* const t = &o->tape;
+	*size = 44 + (size_t) t->length + (t->length & 1);
+	uint8_t* const wav = malloc(*size);
+	if (!wav) return NULL;
+	// 8-bit mono PCM at the tape's rate: the RIFF header, the fmt chunk (PCM, 1 channel, the rate, the
+	// bytes a second, 1 byte a frame of 8 bits), the data chunk
+	uint32_t const rate = t->rate ? t->rate : BLANK_RATE;
+	struct {
+		size_t at;
+		uint32_t value;
+	} const fields[] = {
+		{ 4, (uint32_t) (*size - 8) }, { 16, 16 }, { 20, 1 | 1 << 16 }, { 24, rate }, { 28, rate }, { 32, 1 | 8 << 16 },
+		{ 40, t->length },
+	};
+	memcpy(wav, "RIFF", 4);
+	memcpy(wav + 8, "WAVEfmt ", 8);
+	memcpy(wav + 36, "data", 4);
+	for (size_t i = 0; i < sizeof fields / sizeof *fields; i++) {
+		for (int b = 0; b < 4; b++) {
+			wav[fields[i].at + (size_t) b] = (uint8_t) (fields[i].value >> (b * 8));
+		}
+	}
+	for (uint32_t i = 0; i < t->length; i++) {
+		wav[44 + i] = (uint8_t) (t->samples[i] + 128);
+	}
+	if (t->length & 1) wav[44 + t->length] = 0x80;
+	return wav;
+}
+
+bool astroTapeRunning(const struct Astro* o) {
+	return o->x.motor != 0;
 }
 
 // --- The sound
@@ -220,20 +487,126 @@ static void ramWait(struct AstroMachine* m, int32_t at) {
 	if (cycle >= 0 && cycle < FETCH_CYCLES && !(cycle & 1)) m->clock++;
 }
 
-static uint8_t romAt(const struct Astro* o, uint32_t offset) {
-	return offset < o->romSize ? o->rom[offset] : 0xFF;
+static void lightPen(struct Astro* o, int32_t line, int x);
+
+// The cartridge past the bytes read straight: a bank-switched one's banks (the last always at 2000, the
+// one picked at 3000; a read of one of the last 64 or 128 bytes picks the bank by its offset there, the
+// byte read coming from the bank picked before), the 2000-baud BASIC's tape interface (a read of
+// 3800-3BFF puts its output high, of 3C00-3FFF low, and gives the tape's level, inverted, in bit 0), and
+// all ones past a cartridge's end
+static uint8_t cartRead(struct Astro* o, uint32_t offset) {
+	if (o->banks) {
+		uint32_t const last = o->banks - 1;
+		if (offset < 0x1000) return o->rom[last * 0x1000 + offset];
+		uint8_t const v = o->rom[o->x.bank * 0x1000u + (offset & 0xFFF)];
+		if (offset >= 0x2000 - o->banks) o->x.bank = (uint8_t) (offset & last);
+		return v;
+	}
+	if (o->cartJack == ASTRO_JACK_CART && offset >= 0x1800) {
+		uint64_t const now = cycleNow(&o->m);
+		if (offset < 0x1C00) {
+			tapeOut(o, 1, now);
+			return 0xFF;
+		}
+		tapeOut(o, 0, now);
+		return (uint8_t) !tapeIn(o, now);
+	}
+	return 0xFF;
 }
 
-// The BIOS at 0000-1FFF, the cartridge at 2000-3FFF, the screen RAM at 4000-4FFF, and nothing (all ones)
-// above. The opcode fetch's access is in its cycle's second clock, a read's in its first.
+// The expansion board's byte at an address of 5000-FFFF (NULL for none there), and whether its RAM
+// protect switch covers it (the Blue RAM's INS8154's RAM, after the board's own, it doesn't)
+static uint8_t* expByte(struct Astro* o, uint16_t a, bool* guarded) {
+	*guarded = true;
+	switch (o->board) {
+	case ASTRO_EXP_BLUE_4K: case ASTRO_EXP_BLUE_16K: case ASTRO_EXP_BLUE_32K: {
+		if (a < 0x6000) return NULL;
+		uint32_t const offset = a - 0x6000u;
+		if (offset < o->expSize) return &o->expRam[offset];
+		if (offset - o->expSize < sizeof o->x.pioRam) {
+			*guarded = false;
+			return &o->x.pioRam[offset - o->expSize];
+		}
+		return NULL;
+	}
+	case ASTRO_EXP_VIPER: return a >= 0x6000 && a < 0xA000 ? &o->expRam[a - 0x6000u] : NULL;
+	case ASTRO_EXP_WHITE: return &o->expRam[(a - 0x5000u) % 0x8000u];
+	case ASTRO_EXP_RL64: return &o->expRam[a - 0x5000u];
+	default: return NULL;
+	}
+}
+
+static uint8_t expRead(struct Astro* o, uint16_t a) {
+	bool guarded;
+	uint8_t const* const p = expByte(o, a, &guarded);
+	return p ? *p : 0xFF;
+}
+
+static void expWrite(struct Astro* o, uint16_t a, uint8_t v) {
+	bool guarded;
+	uint8_t* const p = expByte(o, a, &guarded);
+	if (p && !(guarded && o->protect)) *p = v;
+}
+
+// The Blue RAM's INS8154 (I/O 80H-FFH, its register the port's low 7 bits): what's on a port's lines, its
+// outputs where it drives them, else the inputs: port B's line 0 the tape's (with the recorder plugged
+// in there), every other 0
+static uint8_t pioPins(struct Astro* o, unsigned port) {
+	struct AstroExtra* const x = &o->x;
+	uint8_t const in = port == 1 && o->jack == ASTRO_JACK_BLUE ? tapeIn(o, cycleNow(&o->m)) : 0;
+	return (uint8_t) ((in & ~x->pioDir[port]) | (x->pioOut[port] & x->pioDir[port]));
+}
+
+// Registers 00-1F read one line of a port (8 + the line for port B) in bit 7, 20 and 21 the ports; the
+// others all ones
+static uint8_t pioRead(struct Astro* o, unsigned r) {
+	if (r < 0x20) return (uint8_t) ((pioPins(o, r >> 3 & 1) >> (r & 7) & 1) << 7);
+	if (r < 0x22) return pioPins(o, r & 1);
+	return 0xFF;
+}
+
+// Writes to 00-0F clear one line's output latch, to 10-1F set it; to 20 and 21 the ports' latches, 22 and
+// 23 their directions, 24 the mode. Port B's line 0, driven, is the recorder's input.
+static void pioWrite(struct Astro* o, unsigned r, uint8_t v) {
+	struct AstroExtra* const x = &o->x;
+	unsigned port;
+	if (r < 0x20) {
+		port = r >> 3 & 1;
+		uint8_t const bit = (uint8_t) (1u << (r & 7));
+		x->pioOut[port] = (uint8_t) ((r & 0x10) ? x->pioOut[port] | bit : x->pioOut[port] & ~bit);
+	} else if (r < 0x22) {
+		port = r & 1;
+		x->pioOut[port] = v;
+	} else if (r < 0x24) {
+		port = r & 1;
+		x->pioDir[port] = v;
+	} else {
+		if (r == 0x24) x->pioMode = v;
+		return;
+	}
+	if (port == 1 && o->jack == ASTRO_JACK_BLUE) {
+		if (x->pioDir[1] & 1) {
+			tapeOut(o, x->pioOut[1] & 1, cycleNow(&o->m));
+		} else {
+			tapeUse(o, cycleNow(&o->m));
+		}
+	}
+}
+
+// The BIOS at 0000-1FFF, the cartridge at 2000-3FFF, the screen RAM at 4000-4FFF, and above the
+// expansion board, if any (all ones where there's nothing). The opcode fetch's access is in its cycle's
+// second clock, a read's in its first.
 static uint8_t busRead(struct Astro* o, uint16_t a, int32_t back) {
 	if (a < 0x2000) return o->bios[a];
-	if (a < 0x4000) return romAt(o, a - 0x2000u);
+	if (a < 0x4000) {
+		uint32_t const offset = a - 0x2000u;
+		return offset < o->romWindow ? o->rom[offset] : cartRead(o, offset);
+	}
 	if (a < 0x5000) {
 		ramWait(&o->m, o->m.clock - back);
 		return o->m.ram[a & 0xFFF];
 	}
-	return 0xFF;
+	return o->board ? expRead(o, a) : 0xFF;
 }
 
 // A write to magic memory (0000-0FFF): the byte is changed by the magic register's functions, in the
@@ -300,6 +673,8 @@ static void busWrite(struct Astro* o, uint16_t a, uint8_t v) {
 	} else if (a >= 0x4000 && a < 0x5000) {
 		ramWait(m, m->clock - 1);
 		m->ram[a & 0xFFF] = v;
+	} else if (a >= 0x5000 && o->board) {
+		expWrite(o, a, v);
 	}
 }
 
@@ -319,10 +694,17 @@ static uint8_t portRead(struct Astro* o, uint16_t port) {
 	}
 	case 0x0E: return m->penLine;
 	case 0x0F: return m->penPixel;
-	case 0x10: case 0x11: case 0x12: case 0x13: return (uint8_t) (o->handle[p - 0x10] & 0x1F);
+	case 0x12:
+		// The 300-baud box in port 3: the last bit it took off the tape in bit 0
+		if (o->jack == ASTRO_JACK_300) return o->x.bit;
+		return (uint8_t) (o->handle[2] & 0x1F);
+	case 0x10: case 0x11: case 0x13: return (uint8_t) (o->handle[p - 0x10] & 0x1F);
 	case 0x14: case 0x15: case 0x16: case 0x17: return (uint8_t) (o->keypad >> (6 * (p - 0x14)) & 0x3F);
 	case 0x1C: case 0x1D: case 0x1E: case 0x1F: return o->knob[p - 0x1C];
-	default: return 0xFF;
+	case 0x48: case 0x49: case 0x4A:
+		// The VIPER's keyboard (not here) as if no key were pressed
+		return o->board == ASTRO_EXP_VIPER ? 0 : 0xFF;
+	default: return p >= 0x80 && blueRam(o) ? pioRead(o, p & 0x7F) : 0xFF;
 	}
 }
 
@@ -352,7 +734,7 @@ static void portWrite(struct Astro* o, uint16_t port, uint8_t v) {
 		// An interrupt asked for is dropped when it's disabled
 		m->intControl = v;
 		if (!(v & INT_SCREEN)) m->irq &= (uint8_t) ~IRQ_SCREEN;
-		if (!(v & INT_PEN)) m->irq &= (uint8_t) ~IRQ_PEN;
+		if (!(v & (INT_PEN | INT_PEN_ANY))) m->irq &= (uint8_t) ~IRQ_PEN;
 		break;
 	case 0x0F: m->intLine = v; break;
 	case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
@@ -364,7 +746,9 @@ static void portWrite(struct Astro* o, uint16_t port, uint8_t v) {
 		m->sound[port >> 8 & 7] = v;
 		break;
 	case 0x19: m->expand = v; break;
-	default: break;
+	default:
+		if (p >= 0x80 && blueRam(o)) pioWrite(o, p & 0x7F, v);
+		break;
 	}
 }
 
@@ -433,7 +817,44 @@ static void lightPen(struct Astro* o, int32_t line, int x) {
 	struct AstroMachine* const m = &o->m;
 	m->penLine = (uint8_t) line;
 	m->penPixel = (uint8_t) (x + PEN_PIXEL);
-	if (m->intControl & INT_PEN) m->irq |= IRQ_PEN;
+	if (m->intControl & (INT_PEN | INT_PEN_ANY)) m->irq |= IRQ_PEN;
+}
+
+// The 300-baud box, at the end of a line: while the light pen's interrupt is enabled (the BASIC
+// listening) the recorder runs, and the box counts the tape's cycles, 8 of 2400 Hz a 1 and 4 of 1200 Hz
+// a 0 (a cycle shorter than 1/1800 s the higher tone), putting each bit as it ends in port 3's bit 0 and
+// pulsing the light pen's line
+static void box300(struct Astro* o, int32_t line) {
+	struct AstroMachine* const m = &o->m;
+	struct AstroExtra* const x = &o->x;
+	if (!(m->intControl & (INT_PEN | INT_PEN_ANY))) return;
+	uint64_t const now = cycleNow(m);
+	tapeUse(o, now);
+	const struct AstroTape* const t = &o->tape;
+	uint64_t to = tapeSample(t, tapePlace(x, now));
+	if (to > t->length) to = t->length;
+	bool strobe = false;
+	for (uint32_t s = x->decodedTo; s < to; s++) {
+		int const v = t->samples[s];
+		uint8_t const level = v > TAPE_LEVEL ? 1 : v < -TAPE_LEVEL ? 0 : x->in;
+		if (x->period < 0xFFFF) x->period++;
+		if (level && !x->in) {
+			uint8_t const tone = (uint32_t) x->period * 1800u < t->rate;
+			if (tone != x->tone) {
+				x->tone = tone;
+				x->cycles = 0;
+			}
+			if (++x->cycles >= (tone ? 8 : 4)) {
+				x->cycles = 0;
+				x->bit = tone;
+				strobe = true;
+			}
+			x->period = 0;
+		}
+		x->in = level;
+	}
+	if (to > x->decodedTo) x->decodedTo = (uint32_t) to;
+	if (strobe) lightPen(o, line, 0);
 }
 
 void astroRunFrame(struct Astro* o) {
@@ -456,7 +877,10 @@ void astroRunFrame(struct Astro* o) {
 		// The screen interrupt, as the scan finishes the interrupt line
 		if (line == m->intLine && (m->intControl & INT_SCREEN)) m->irq |= IRQ_SCREEN;
 		runSound(o, start + ASTRO_LINE);
+		if (o->jack == ASTRO_JACK_300) box300(o, line);
 	}
+	// The recorder stops once its interface hasn't been used for a while
+	if (o->x.motor && cycleNow(m) > o->x.tapeUsed + ASTRO_TAPE_HOLD) tapeStop(o);
 	m->clock -= ASTRO_FRAME;
 	m->soundAt -= ASTRO_FRAME;
 	m->sample = 0;
@@ -466,7 +890,8 @@ void astroRunFrame(struct Astro* o) {
 // --- Loading, power and states
 
 bool astroLoad(struct Astro* o, const uint8_t* bios, size_t biosSize, const uint8_t* rom, size_t romSize) {
-	if (!bios || biosSize != 0x2000 || romSize > 0x2000 || (romSize && !rom)) return false;
+	bool const banked = romSize == 0x40000 || romSize == 0x80000;
+	if (!bios || biosSize != 0x2000 || (romSize > 0x2000 && !banked) || (romSize && !rom)) return false;
 	astroUnload(o);
 	o->bios = malloc(0x2000);
 	o->rom = romSize ? malloc(romSize) : NULL;
@@ -477,6 +902,12 @@ bool astroLoad(struct Astro* o, const uint8_t* bios, size_t biosSize, const uint
 	memcpy(o->bios, bios, 0x2000);
 	if (romSize) memcpy(o->rom, rom, romSize);
 	o->romSize = (uint32_t) romSize;
+	o->banks = banked ? (uint32_t) romSize / 0x1000 : 0;
+	o->romWindow = banked ? 0 : (uint32_t) romSize;
+	uint32_t const crc = romSize ? (uint32_t) crc32(0, rom, (uInt) romSize) : 0;
+	o->cartJack = crc == CRC_BASIC_2000 && romSize == 0x1000 ? ASTRO_JACK_CART
+		: (crc == CRC_BASIC_300 && romSize == 0x1000) || crc == CRC_VIPER_BASIC || crc == CRC_VIPER_BASIC_PROTO
+			? ASTRO_JACK_300 : ASTRO_JACK_NONE;
 	for (int i = 0; i < 4; i++) {
 		o->knob[i] = 0x80;
 	}
@@ -486,8 +917,22 @@ bool astroLoad(struct Astro* o, const uint8_t* bios, size_t biosSize, const uint
 void astroUnload(struct Astro* o) {
 	free(o->bios);
 	free(o->rom);
-	o->bios = o->rom = NULL;
-	o->romSize = 0;
+	free(o->expRam);
+	astroTapeEject(o);
+	o->bios = o->rom = o->expRam = NULL;
+	o->romSize = o->romWindow = o->banks = o->expSize = 0;
+	o->board = ASTRO_EXP_NONE;
+	o->cartJack = o->jack = ASTRO_JACK_NONE;
+}
+
+bool astroPlug(struct Astro* o, uint8_t board) {
+	if (board >= ASTRO_EXP_COUNT) board = ASTRO_EXP_NONE;
+	free(o->expRam);
+	o->expRam = boardRam[board] ? calloc(boardRam[board], 1) : NULL;
+	bool const ok = !boardRam[board] || o->expRam;
+	o->board = ok ? board : ASTRO_EXP_NONE;
+	o->expSize = ok ? boardRam[board] : 0;
+	return ok;
 }
 
 // The I/O chip's reset: its sound registers cleared
@@ -499,11 +944,28 @@ void astroReset(struct Astro* o) {
 	astro = o;
 	z80Reset();
 	resetSound(&o->m);
+	// The bank-switched cartridge's bank and the INS8154's ports, as MAME resets them
+	struct AstroExtra* const x = &o->x;
+	x->bank = 0;
+	memset(x->pioOut, 0, sizeof x->pioOut);
+	memset(x->pioDir, 0, sizeof x->pioDir);
+	x->pioMode = 0;
+}
+
+// Whether the machine saves AstroExtra (and the board's RAM) after AstroMachine
+static bool extras(const struct Astro* o) {
+	return o->banks || o->board || o->jack;
 }
 
 void astroPower(struct Astro* o) {
 	struct AstroMachine* const m = &o->m;
 	memset(m, 0, sizeof *m);
+	// The recorder stopped, its tape where it was; the board's RAM and the INS8154's cleared
+	uint64_t const tapeAt = o->x.tapeAt;
+	memset(&o->x, 0, sizeof o->x);
+	o->x.tapeAt = o->tape.rate ? tapeAt : 0;
+	if (o->expRam) memset(o->expRam, 0, o->expSize);
+	o->jack = o->cartJack ? o->cartJack : blueRam(o) ? ASTRO_JACK_BLUE : ASTRO_JACK_NONE;
 	astro = o;
 	z80Power(MOSFET_NMOS);
 	(void) z80Nmi;
@@ -519,19 +981,39 @@ void astroPower(struct Astro* o) {
 }
 
 size_t astroStateSize(const struct Astro* o) {
-	(void) o;
-	return sizeof stateMagic + sizeof(struct AstroMachine);
+	return sizeof stateMagic + sizeof(struct AstroMachine) + (extras(o) ? sizeof(struct AstroExtra) + o->expSize : 0);
 }
 
 void astroSaveState(const struct Astro* o, uint8_t* out) {
 	memcpy(out, stateMagic, sizeof stateMagic);
 	memcpy(out + sizeof stateMagic, &o->m, sizeof o->m);
+	if (extras(o)) {
+		uint8_t* const at = out + sizeof stateMagic + sizeof o->m;
+		memcpy(at, &o->x, sizeof o->x);
+		if (o->expSize) memcpy(at + sizeof o->x, o->expRam, o->expSize);
+	}
 }
 
 bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 	if (size < astroStateSize(o) || memcmp(in, stateMagic, sizeof stateMagic)) return false;
 	struct AstroMachine* const m = &o->m;
 	memcpy(m, in + sizeof stateMagic, sizeof *m);
+	if (extras(o)) {
+		const uint8_t* const at = in + sizeof stateMagic + sizeof *m;
+		memcpy(&o->x, at, sizeof o->x);
+		if (o->expSize) memcpy(o->expRam, at + sizeof o->x, o->expSize);
+		// Keep a crafted state's in range
+		struct AstroExtra* const x = &o->x;
+		x->bank = (uint8_t) (o->banks ? x->bank & (o->banks - 1) : 0);
+		x->motor &= 1;
+		x->out &= 1;
+		x->in &= 1;
+		x->bit &= 1;
+		x->tone &= 1;
+		x->recording = (uint8_t) (x->recording && x->motor && o->tape.rate);
+		if (o->tape.rate && x->recordedTo > tapeMost(&o->tape)) x->recording = 0;
+		x->pad[0] = 0;
+	}
 	astro = o;
 	z80Loaded();
 	// Keep a crafted state's counts in range
@@ -575,7 +1057,9 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 //     MAME's is about the pixel plus 20.
 //  6. The light pen's feedback is latched whenever its trigger is held as the scan passes (the handbook:
 //     the scan address is saved when LIGHT PEN# goes low); MAME latches it only with the light pen's
-//     interrupt enabled, and takes port E's bit 4 as a second enable (not here).
+//     interrupt enabled. Port E's bit 4 enables the light pen's interrupt as bit 1 does: the handbook
+//     gives only bit 1, but Bally's first BASIC enables it with bit 4 alone to load tapes, and MAME
+//     takes bit 4 as an enable too (in the horizontal blanking as well, which makes no difference here).
 //  7. Reading the intercepts (port 8) clears bits 0-3, the writes' since the last read; MAME clears all 8.
 //  8. The master oscillator's modulation (vibrato or noise) is added to port 10H's value, lengthening
 //     its period (the handbook: added); MAME shortens the period by it.
@@ -599,8 +1083,9 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 //     come up 0. The Z80 comes up as the shared core's NMOS Z80 does (SP and AF FFFF).
 // 16. The console's reset is the Z80's and the I/O chip's (its sound registers cleared); the Data and
 //     Address chips and the RAM keep their contents.
-// 17. Addresses 5000-FFFF read all ones and writes there go nowhere (MAME reads 0); a cartridge shorter
-//     than 8K reads all ones past its end (as MAME); input ports that aren't decoded read all ones.
+// 17. Addresses 5000-FFFF read all ones and writes there go nowhere where no expansion board answers
+//     (MAME reads 0); a cartridge shorter than 8K reads all ones past its end (as MAME); input ports that
+//     aren't decoded read all ones.
 // 18. The keypad's keys are read as held whatever else is pressed: the handbook says only that its data
 //     isn't right with more than one key held or a hand controller's switch closed.
 // 19. The knobs' converter is instant: a knob reads its value as soon as it's set.
@@ -618,5 +1103,36 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 // 24. The sound out is the four voices' volumes summed (0-60), averaged over two samples a line (31469
 //     Hz), with an 11 Hz high-pass taking out the constant part; the same in both channels.
 // 25. The palette is MAME's (above).
-// 26. Not here: the commercial machine, the cartridges with banks (256K and 512K), the cassette
-//     interface, and the expansion port's RAM and I/O.
+// 26. Not here: the commercial machine, which is the handbook's high-resolution system (16K of screen
+//     RAM, 320 pixels a line): Midway's arcade boards, MAME's arcade driver, not a console.
+// 27. The bank-switched cartridges are Bally Alley's flash cartridge as its memory maps give it: 64 or
+//     128 banks of 4K, the last always at 2000-2FFF, any at 3000-3FFF, picked by reading 3FC0 + n (or
+//     3F80 + n). MAME's list has none, so they're known by their size alone (MAME's way for a file).
+//     What the switching read gives isn't documented: here the byte of the bank picked before it (MAME
+//     gives the bank's number). Bank 0 is picked at power and on the console's reset, as MAME does.
+// 28. The expansion boards are MAME's, from Paul Thacker's notes in its source: where each one's RAM is,
+//     the Lil' WHITE RAM's mirror, and the RAM protect switch. The Blue RAM's INS8154 has its 128 bytes
+//     right after the board's RAM, as those notes say (MAME leaves them out), and the switch doesn't
+//     guard them. The boards' range switch, the VIPER's keyboard and the R&L board's switches for each
+//     2K aren't here (nor in MAME). The VIPER's BASIC reads its keyboard at I/O 48H (bit 6 a key
+//     waiting) and 4AH (its bits, one a read, in bit 0): those read 0 with the VIPER in, no key waiting,
+//     as MAME's unmapped ports read; else the BASIC waits for ever for a key that isn't let go. Which
+//     board Auto gives a cartridge is a choice: the 32K Blue RAM for the Blue RAM's BASICs, the VIPER
+//     for its BASIC, the R&L board for the two games that call the BIOS before setting their stack
+//     pointer (the call's return goes to FFFF).
+// 29. The INS8154, as MAME has it where no data sheet was at hand: registers 00-0F read a line in bit 7
+//     (port B's from 08) and written clear its output latch, 10-1F set it, 20 and 21 the ports, 22 and 23
+//     their directions (1 an output), 24 the mode (kept; the strobed modes aren't here). A port reads its
+//     outputs where it drives them (MAME reads 0 there). On the Blue RAM, port B's line 0 is the
+//     recorder's input and output (MAME's wiring); every other input reads 0. It's reset with the console.
+// 30. The tape interfaces: the 2000-baud BASIC's in its cartridge (MAME's map: a read of 3800-3BFF puts
+//     the output high, of 3C00-3FFF low, and gives the tape's level inverted in bit 0); the Blue RAM's
+//     (note 29); and the first BASIC's 300-baud box, in hand controller port 3 and the light pen's socket
+//     (Bally Alley's notes). The box is MAME's model of it: it counts the tape's cycles, 8 of 2400 Hz a
+//     1 and 4 of 1200 Hz a 0, and gives each bit in port 3's bit 0 with a pulse on the light pen's line,
+//     whose interrupt the BASIC reads it in. How the box records isn't known, so it can't save (neither
+//     can MAME's). The BASIC's own decoding sets the framing: a 0 start bit, 8 bits from the lowest.
+// 31. No interface works the recorder's motor, so the recorder runs while its interface is used (for
+//     the box, while the light pen's interrupt is enabled) and half a second after; it records from the
+//     interface's first change of its output (loading leaves the output alone). A tape reads high past
+//     16 of its 127 and low below -16, keeping its last level between.

@@ -13,6 +13,11 @@
 // chips' ports 9, A, C, D, E and F, and the sound registers. SHOTS=n keeps every nth frame's picture too,
 // as picture.ppm.<frame>. STATE=n saves the state before frame n, runs on to the end, then loads it and
 // runs frames n on again with the same input, checking each frame's picture and sound are the same.
+// EXP=n plugs in expansion board n (ASTRO_EXP_*; by default the one the cartridge needs) and PROTECT=1
+// sets its RAM protect switch; with a tape interface (the BASIC cartridges', or the Blue RAM's) a blank
+// tape is in the recorder, or the WAV file TAPE names; TAPE_OUT names a WAV file the tape is written to
+// at the end, if recorded on. The input file's "tape n 0" line ejects the tape and puts it in again
+// rewound (a recording on it kept).
 #include "astrocade/astrocade.h"
 
 #include <stdio.h>
@@ -87,7 +92,14 @@ static void putInputs(struct Astro* o, const struct Inputs* in) {
 }
 
 static void apply(struct Astro* o, const struct Event* e) {
-	if (!strcmp(e->what, "handle") && e->n >= 0 && e->n < 4) {
+	if (!strcmp(e->what, "tape")) {
+		// Ejected and put in again, rewound, keeping what was recorded
+		size_t size = 0;
+		uint8_t* const wav = astroTapeWav(o, &size);
+		bool const changed = o->tape.changed;
+		if (wav && astroTapeInsert(o, wav, size)) o->tape.changed = changed;
+		free(wav);
+	} else if (!strcmp(e->what, "handle") && e->n >= 0 && e->n < 4) {
 		o->handle[e->n] = (uint8_t) e->value;
 	} else if (!strcmp(e->what, "knob") && e->n >= 0 && e->n < 4) {
 		o->knob[e->n] = (uint8_t) e->value;
@@ -137,12 +149,28 @@ int main(int argc, char** argv) {
 	fprintf(stderr, "bios: %zu bytes, cart: %zu bytes%s\n", biosSize, gameSize,
 		game && astroKnows(game, gameSize) ? ", known" : "");
 	free(bios);
-	free(game);
 	if (!loaded) {
 		fprintf(stderr, "bad bios or game\n");
 		return 1;
 	}
+	uint8_t const board = getenv("EXP") ? (uint8_t) atoi(getenv("EXP")) : astroWantsBoard(game, gameSize);
+	free(game);
+	if (!astroPlug(&astro, board)) {
+		fprintf(stderr, "no memory for the board\n");
+		return 1;
+	}
+	astro.protect = getenv("PROTECT") && atoi(getenv("PROTECT"));
 	astroPower(&astro);
+	uint8_t* tapeFile = NULL;
+	size_t tapeSize = 0;
+	if (astro.jack != ASTRO_JACK_NONE) {
+		tapeFile = getenv("TAPE") ? readFile(getenv("TAPE"), &tapeSize) : NULL;
+		if (!astroTapeInsert(&astro, tapeFile, tapeSize)) {
+			fprintf(stderr, "can't read the tape\n");
+			return 1;
+		}
+		fprintf(stderr, "recorder in jack %d, board %d\n", astro.jack, astro.board);
+	}
 
 	struct Event* events = NULL;
 	size_t eventCount = 0;
@@ -248,6 +276,17 @@ int main(int argc, char** argv) {
 	if (dump) {
 		fclose(dump);
 	}
+	if (getenv("TAPE_OUT") && astro.tape.changed) {
+		size_t size = 0;
+		uint8_t* const wav = astroTapeWav(&astro, &size);
+		FILE* const f = wav ? fopen(getenv("TAPE_OUT"), "wb") : NULL;
+		if (f) {
+			fwrite(wav, 1, size, f);
+			fclose(f);
+		}
+		free(wav);
+	}
+	free(tapeFile);
 	astroUnload(&astro);
 	return result;
 }
