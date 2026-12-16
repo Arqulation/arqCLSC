@@ -147,6 +147,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"needs it (a .rom's claim isn't taken: homebrew often makes it wrongly). On: always, for one that "
 		"needs it but doesn't say so. Off: never. Applies on Restart.",
 		NULL, "system", { { "Auto", NULL }, { "enabled", NULL }, { "disabled", NULL }, { NULL, NULL } }, "Auto" },
+	{ "arq_clsc_intv_ecs_keyboard", "ECS Keyboard", NULL,
+		"Which keyboard is plugged into the ECS. Auto: the music keyboard for the games known to be played "
+		"on it, else the typing keyboard. Applies on Restart.",
+		NULL, "system", { { "Auto", NULL }, { "typing", "Typing" }, { "music", "Music" }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_o2_console", "Console", NULL,
 		"Auto: the Videopac+ (G7400) for the games made for it (the Jopac for Brandt's, the Odyssey³ for its "
 		"prototypes), else the Odyssey² or Videopac. The others play every game on that console (the French "
@@ -290,6 +294,10 @@ static bool showOptions(void) {
 			(!strncmp(d->key, "arq_clsc_vx_", 12) && machine != MACHINE_VX) ||
 			(!strncmp(d->key, "arq_clsc_vc_", 12) && machine != MACHINE_VC) ||
 			(!strncmp(d->key, "arq_clsc_astro_", 15) && machine != MACHINE_ASTRO))) {
+			show = false;
+		}
+		// The ECS's keyboard only with the ECS
+		if (loaded && !strcmp(d->key, "arq_clsc_intv_ecs_keyboard") && machine == MACHINE_INTV && !intv.ecs) {
 			show = false;
 		}
 		// The Astrocade's RAM protect switch only with a board
@@ -3905,6 +3913,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 	// The ECS as the option has it: Auto takes the game's word for it
 	if (optionIs(environ_cb, "arq_clsc_intv_ecs", "enabled") || optionIs(environ_cb, "arq_clsc_intv_ecs", "disabled")) {
 		layout.ecs = optionIs(environ_cb, "arq_clsc_intv_ecs", "enabled");
+	}
+	// And the keyboard plugged into it
+	if (optionIs(environ_cb, "arq_clsc_intv_ecs_keyboard", "typing") || optionIs(environ_cb, "arq_clsc_intv_ecs_keyboard", "music")) {
+		layout.synth = optionIs(environ_cb, "arq_clsc_intv_ecs_keyboard", "music");
 	}
 	if (ok && layout.ecs && !kc) {
 		ecs = ecsRom();

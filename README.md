@@ -487,6 +487,7 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | | Region (Intellivision) | NTSC, PAL (the European console; the TutorVision and the Keyboard Component are always NTSC; applies on restart) |
 | | GRAM (Intellivision) | 64 Cards, 128 Cards, 256 Cards (more graphics RAM, as jzIntv allows; the TutorVision always has 256; applies on restart) |
 | | ECS (Intellivision) | Auto, On, Off (plugged in for the games whose `.cfg` or LUIGI file says they need it, always or never; applies on restart) |
+| | ECS Keyboard (Intellivision) | Auto, Typing, Music (the keyboard plugged into the ECS: Auto gives the music keyboard to the games known to be played on it; applies on restart) |
 | | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac C52 (France), Videopac+, Jopac (France), Odyssey³ (Prototype) (Auto: the Videopac+ for the games made for it, the Jopac for Brandt's and the Odyssey³ for its prototypes; applies on restart) |
 | | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+, C52 and Jopac are always PAL, the Odyssey³ NTSC; applies on restart) |
 | | Console (Arcadia 2001) | Auto, Arcadia 2001, Palladium (Auto: the Palladium for its own dictionary cartridge; applies on restart) |
@@ -674,8 +675,8 @@ says which files the table knows.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
-- Intellivision: the ECS's music keyboard is plugged in only for the games known to want it (by CRC),
-  so a program built for it (jzIntv's `syn_test`) reads the typing keyboard instead.
+- Intellivision: the ECS's music keyboard is plugged in by itself only for the games known to want it
+  (by CRC); for any other program built for it, the ECS Keyboard option plugs it in.
 - Philips' Service Test cartridges: their LED digits are drawn over the picture's top right corner.
 - Odyssey²: the PAL console's character height and sound aren't checked against one; the Chess
   Module is known only from MAME's description of it, and the service test cartridges' LED digits too. The Voice's speech isn't checked against a real
