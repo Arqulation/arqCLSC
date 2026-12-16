@@ -287,16 +287,23 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 	if (getenv("CORETEST_STICK") && device == RETRO_DEVICE_JOYPAD && port == 0 && id == RETRO_DEVICE_ID_JOYPAD_R) {
 		return frame % 30 < 3;
 	}
-	// CORETEST_TYPE="text": typed from frame 300 (or CORETEST_TYPE_AT), a key every 10 frames; | is Return
+	// CORETEST_TYPE="text": typed from frame 300 (or CORETEST_TYPE_AT), a key every 10 frames; | is Return,
+	// } the number pad's Enter, ^ holds Shift down through the next key, ~ presses nothing (a pause)
 	if (device == RETRO_DEVICE_KEYBOARD && getenv("CORETEST_TYPE")) {
 		const char* text = getenv("CORETEST_TYPE");
 		unsigned const at = getenv("CORETEST_TYPE_AT") ? (unsigned) atoi(getenv("CORETEST_TYPE_AT")) : 300;
 		unsigned i = (frame - at) / 10;
-		if (frame < at || i >= strlen(text) || (frame - at) % 10 >= 5) {
+		if (frame < at || i >= strlen(text)) {
+			return 0;
+		}
+		if (id == RETROK_LSHIFT) {
+			return (text[i] == '^' && (frame - at) % 10 >= 5) || (i && text[i - 1] == '^' && (frame - at) % 10 < 8);
+		}
+		if ((frame - at) % 10 >= 5 || text[i] == '^' || text[i] == '~') {
 			return 0;
 		}
 		char c = (char) tolower((unsigned char) text[i]);
-		return id == (c == '|' ? RETROK_RETURN : (unsigned) c);
+		return id == (c == '|' ? RETROK_RETURN : c == '}' ? RETROK_KP_ENTER : (unsigned) c);
 	}
 	if (device != RETRO_DEVICE_JOYPAD) {
 		return 0;
@@ -382,6 +389,12 @@ int main(int argc, char** argv) {
 	if (!p_retro_load_game(noGame ? NULL : &game)) {
 		printf("LOAD FAILED\n");
 		return 3;
+	}
+	// CORETEST_ADD=path: a disk (or tape) added to the frontend's list, after the core's own
+	if (getenv("CORETEST_ADD") && disk.add_image_index && disk.replace_image_index && disk.get_num_images) {
+		struct retro_game_info added = { getenv("CORETEST_ADD"), NULL, 0, NULL };
+		bool const ok = disk.add_image_index() && disk.replace_image_index(disk.get_num_images() - 1, &added);
+		fprintf(stderr, "ADD %s: %s\n", added.path, ok ? "added" : "not added");
 	}
 	// CORETEST_PORTS="device,device": libretro device ids for ports 1 and 2
 	if (getenv("CORETEST_PORTS")) {

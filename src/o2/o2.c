@@ -1119,6 +1119,8 @@ void o2Unload(struct O2* o) {
 	o->chessRom = NULL;
 	free(o->computerRom);
 	o->computerRom = NULL;
+	free(o->computerHigh);
+	o->computerHigh = NULL;
 	o2TapeEject(o);
 	o->plus = o->bPin = false;
 	o->console = O2_CONSOLE_ODYSSEY2;
@@ -1302,11 +1304,11 @@ void o2RunFrame(struct O2* o) {
 
 static const char stateMagic[8] = { 'A', 'R', 'Q', 'O', '2', 'S', 'T', '2' };
 
-// After O2Machine: the Jopac's fraction of a dot, and the Home Computer Module, on the consoles that have
-// them (so the others' states are as they were)
+// After O2Machine: the Jopac's fraction of a dot, and the Home Computer Module (and its second 16K of RAM),
+// on the consoles that have them (so the others' states are as they were)
 size_t o2StateSize(const struct O2* o) {
 	return sizeof(stateMagic) + sizeof(struct O2Machine) + (o->console == O2_CONSOLE_JOPAC ? sizeof(o->dotFraction) : 0) +
-		(o->computerRom ? sizeof(o->computer) : 0) + (o->ledDigits ? sizeof(o->led) : 0);
+		(o->computerRom ? sizeof(o->computer) : 0) + (o->computerHigh ? 0x4000 : 0) + (o->ledDigits ? sizeof(o->led) : 0);
 }
 
 void o2SaveState(const struct O2* o, uint8_t* out) {
@@ -1320,6 +1322,10 @@ void o2SaveState(const struct O2* o, uint8_t* out) {
 	if (o->computerRom) {
 		memcpy(out, &o->computer, sizeof(o->computer));
 		out += sizeof(o->computer);
+	}
+	if (o->computerHigh) {
+		memcpy(out, o->computerHigh, 0x4000);
+		out += 0x4000;
 	}
 	if (o->ledDigits) {
 		memcpy(out, &o->led, sizeof(o->led));
@@ -1340,6 +1346,10 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 	if (o->computerRom) {
 		memcpy(&o->computer, more, sizeof(o->computer));
 		more += sizeof(o->computer);
+	}
+	if (o->computerHigh) {
+		memcpy(o->computerHigh, more, 0x4000);
+		more += 0x4000;
 	}
 	if (o->ledDigits) {
 		memcpy(&o->led, more, sizeof(o->led));

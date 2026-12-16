@@ -139,11 +139,18 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     keyboard.
   - The Home Computer Module (C7420) for the Videopac+, with its game (MAME's `homecomp.zip`, which
     holds both its 8048's ROM and its Z80's `z80_c7420.bin`; that ROM beside the game or in the system
-    folder will do too): its Z80 on Arqulators' `cpu/z80` with its BASIC and 16K of RAM, the two
-    latches between it and the 8048, and its data recorder. Tapes are WAV files: the game's own,
-    `<game> (tape).wav` in the save folder, is in the recorder (blank until something's saved on it, and
-    written each time the motor stops after a recording); others can be added and put in through the
-    frontend's disk control (the app's Tapes), and are read, never written to.
+    folder will do too): its Z80 on Arqulators' `cpu/z80` with its BASIC and 16K of RAM (or 32K, as
+    Home Computer Module RAM says: two more chips in the board's empty sockets, as owners have added
+    them; the BASIC uses them after `CLEAR 50,-2`), the two latches between it and the 8048, and its
+    data recorder. Tapes are WAV files: the game's own, `<game> (tape).wav` in the save folder, is in
+    the recorder (blank until something's saved on it); others can be added and put in through the
+    frontend's disk control (the app's Tapes). A recording is written back into the tape's file each
+    time the motor stops after it, when the tape's taken out and when the game's closed, in the file's
+    own format (its sample size, channels and rate, and its other chunks, kept as they were; only what
+    was recorded over changes, and the file grows if the recording went past its end). A file that
+    can't take it (one whose data chunk is cut short and must grow, or one changed by something else
+    since it went in) is left alone, and the whole tape is written beside it as `<tape> (recorded).wav`
+    (or in the save folder if its own folder can't be written to), with a message saying why.
 - Adventure Vision games (`.bin`, known by MAME's list's CRCs, or by a folder or name that says
   `advision` or `Adventure Vision`), with MAME's `advision.zip` (the 8048's and the COP411L's ROMs)
   in the system folder:
@@ -490,6 +497,7 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | | ECS Keyboard (Intellivision) | Auto, Typing, Music (the keyboard plugged into the ECS: Auto gives the music keyboard to the games known to be played on it; applies on restart) |
 | | Console (Odyssey²) | Auto, Odyssey² / Videopac, Videopac C52 (France), Videopac+, Jopac (France), Odyssey³ (Prototype) (Auto: the Videopac+ for the games made for it, the Jopac for Brandt's and the Odyssey³ for its prototypes; applies on restart) |
 | | Region (Odyssey²) | Auto, NTSC, PAL (Auto: the Videopac for a game whose name says it's European only; the Videopac+, C52 and Jopac are always PAL, the Odyssey³ NTSC; applies on restart) |
+| | Home Computer Module RAM (Odyssey²) | 16K, 32K (the RAM the module was sold with, or with two more chips in its empty sockets, at C000-FFFF, which the BASIC takes after `CLEAR 50,-2`; shown with the module; applies on restart) |
 | | Console (Arcadia 2001) | Auto, Arcadia 2001, Palladium (Auto: the Palladium for its own dictionary cartridge; applies on restart) |
 | | Region (Arcadia 2001) | Auto, NTSC, PAL (Auto: a European machine for a game whose name says it's European only; applies on restart) |
 | | Region (Channel F) | Auto, NTSC, PAL (Auto: a European console for the German and Swedish cartridges and a game whose name says it's European only; applies on restart) |
@@ -593,7 +601,7 @@ state taken and loaded again replays the same picture and sound; its variables a
 frame, `VOICE=`, `VOICE_ROM=` and `VOICE_EXTRA=` plug The Voice in, `CHESS=` the Chess Module,
 `PLUS=` names the EF9340/41's character set to run the Videopac+ (with its BIOS as `bios`),
 `CONSOLE=c52|jopac|odyssey3` runs the others, `COMPUTER=` plugs the Home Computer Module in with
-`TAPE=` and `TAPE_OUT=` WAV files for its recorder, and `STATE=n` saves a state before frame n and
+`TAPE=` and `TAPE_OUT=` WAV files for its recorder (and `COMPUTER_RAM=32` its 32K), and `STATE=n` saves a state before frame n and
 checks that loading it replays the same (see the top of `tests/o2run.c`).
 
 `avrun <bios> <sound> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Adventure
@@ -688,8 +696,11 @@ says which files the table knows.
   colours are the 8245's RGB levels, as MAME has them.
 - Home Computer Module: known only from MAME's description of it and TU Wien's measurements of the
   tapes it makes; the recorder's input, a detector of the tone's presence, is fitted to those and to
-  the BASIC's routines, not taken from the module's circuit. The RAM is the 16K it was sold with, not
-  the 32K two more chips would give. Recording onto a tape added through disk control isn't kept.
+  the BASIC's routines, not taken from the module's circuit. The 32K is known from MAME's description
+  and owners' reports of fitting two more chips (the BASIC then says 30459 bytes free); where the board
+  decodes them is inferred (at C000-FFFF, as CLEAR 50,-2 puts the top of the BASIC's memory there).
+  A save state holds the tape's position, not what's on it: loading an older state doesn't take a
+  recording made since off the tape, as it wouldn't from a real one.
 - Adventure Vision: the mirror turns at one speed, 14 half turns a second, as MAME has it (a real one's
   differs a little from console to console), and the picture is each half turn's light held still,
   without the flicker of the real thing. The wiring, the mirror's sync pulse and how soon the LEDs go

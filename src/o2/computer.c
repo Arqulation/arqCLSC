@@ -8,7 +8,8 @@
 // homecomp.cpp (BSD-3-Clause, hap), its cassette from TU Wien's measurements of the tapes it makes
 // (Guttenbrunner and others, "Digital Archaeology", iPRES 2009) and from its BASIC's own routines.
 //
-// The Z80 reads its ROM at $0000-$3FFF and its RAM at $8000-$BFFF. An IN with A7 low reads the 8048's
+// The Z80 reads its ROM at $0000-$3FFF and its RAM at $8000-$BFFF, and at $C000-$FFFF the RAM two more
+// chips in the board's empty sockets give (see the notes at the end). An IN with A7 low reads the 8048's
 // latch; with A6 low, the status: bit 0 high once the 8048 has read the module's latch, bit 7 the
 // recorder's signal and bit 6 its polarity (ORed where both are read). An OUT with A7 low writes the
 // module's latch; with A6 low, the cassette port: bit 7 runs the recorder's motor, bit 0 sends a tone
@@ -107,12 +108,30 @@ static void record(struct O2* o, uint64_t now) {
 		}
 		memset(grown + t->capacity, 0, room - t->capacity);
 		t->samples = grown;
+		if (t->marks) {
+			uint8_t* const marks = realloc(t->marks, (room + 7) / 8);
+			if (!marks) {
+				return;
+			}
+			memset(marks + (t->capacity + 7) / 8, 0, (room + 7) / 8 - (t->capacity + 7) / 8);
+			t->marks = marks;
+		}
 		t->capacity = (uint32_t) room;
+	}
+	if (!t->marks && !(t->marks = calloc(1, (t->capacity + 7) / 8 + 1))) {
+		return;
 	}
 	uint32_t const to = (uint32_t) (end < t->capacity ? end : t->capacity);
 	int8_t const level = (c->cassette & 1) ? ((c->cassette & 2) ? RECORDED : -RECORDED) : 0;
 	if (to > c->recordedTo) {
 		memset(t->samples + c->recordedTo, (uint8_t) level, to - c->recordedTo);
+		// What's been recorded on (and the silence between the tape's end and a recording past it)
+		uint32_t const from = c->recordedTo < t->length ? c->recordedTo : t->length;
+		for (uint32_t i = from; i < to; i++) {
+			t->marks[i >> 3] |= (uint8_t) (1 << (i & 7));
+		}
+		t->changedFrom = t->changed && t->changedFrom < from ? t->changedFrom : from;
+		t->changedTo = t->changed && t->changedTo > to ? t->changedTo : to;
 		t->length = to > t->length ? to : t->length;
 		t->changed = true;
 	}
@@ -147,45 +166,66 @@ static inline uint32_t le32(const uint8_t* p) {
 	return (uint32_t) p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
 }
 
+// A WAV file's format and its samples: RIFF WAVE, its fmt chunk (PCM, or the extensible form of it; 8 or
+// 16 bits) and its data chunk (where it starts, its length as the chunk says and as much as the file
+// holds of it)
+struct Wav {
+	unsigned channels, bits;
+	uint32_t rate;
+	size_t data, length, held;
+};
+
+static bool readWav(const uint8_t* wav, size_t size, struct Wav* w) {
+	if (size < 12 || memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVE", 4)) {
+		return false;
+	}
+	unsigned format = 0;
+	bool found = false;
+	memset(w, 0, sizeof(*w));
+	for (size_t at = 12; at + 8 <= size;) {
+		uint32_t const length = le32(wav + at + 4);
+		size_t const room = size - at - 8 < length ? size - at - 8 : length;
+		if (!memcmp(wav + at, "fmt ", 4) && room >= 16) {
+			format = le16(wav + at + 8);
+			w->channels = le16(wav + at + 10);
+			w->rate = le32(wav + at + 12);
+			w->bits = le16(wav + at + 22);
+			if (format == 0xFFFE && room >= 26) {
+				format = le16(wav + at + 32);
+			}
+		} else if (!memcmp(wav + at, "data", 4)) {
+			w->data = at + 8;
+			w->length = length;
+			w->held = room;
+			found = true;
+		}
+		at += 8 + (size_t) room + (room & 1);
+		if (room < length) {
+			break;
+		}
+	}
+	return format == 1 && w->channels && (w->bits == 8 || w->bits == 16) && w->rate >= 8000 && w->rate <= 192000 && found;
+}
+
+// A frame's first channel, as a 16-bit sample
+static inline int32_t wavSample(const uint8_t* wav, const struct Wav* w, uint32_t frame) {
+	const uint8_t* const p = wav + w->data + (size_t) frame * w->channels * (w->bits / 8);
+	return w->bits == 8 ? (p[0] - 128) * 256 : (int16_t) le16(p);
+}
+
 bool o2TapeInsert(struct O2* o, const uint8_t* wav, size_t size) {
-	struct O2Tape tape = { NULL, 0, 0, BLANK_RATE, false };
+	struct O2Tape tape = { NULL, 0, 0, BLANK_RATE, false, 0, 0, 0, 0, 0, NULL };
 	if (wav) {
-		// RIFF WAVE: its fmt chunk (PCM, or the extensible form of it; 8 or 16 bits) and its data
-		if (size < 12 || memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVE", 4)) {
+		struct Wav w;
+		if (!readWav(wav, size, &w)) {
 			return false;
 		}
-		unsigned format = 0, channels = 0, bits = 0;
-		uint32_t rate = 0;
-		const uint8_t* data = NULL;
-		size_t dataSize = 0;
-		for (size_t at = 12; at + 8 <= size;) {
-			uint32_t const length = le32(wav + at + 4);
-			size_t const room = size - at - 8 < length ? size - at - 8 : length;
-			if (!memcmp(wav + at, "fmt ", 4) && room >= 16) {
-				format = le16(wav + at + 8);
-				channels = le16(wav + at + 10);
-				rate = le32(wav + at + 12);
-				bits = le16(wav + at + 22);
-				if (format == 0xFFFE && room >= 26) {
-					format = le16(wav + at + 32);
-				}
-			} else if (!memcmp(wav + at, "data", 4)) {
-				data = wav + at + 8;
-				dataSize = room;
-			}
-			at += 8 + (size_t) room + (room & 1);
-			if (room < length) {
-				break;
-			}
-		}
-		if (format != 1 || !channels || (bits != 8 && bits != 16) || rate < 8000 || rate > 192000 || !data) {
-			return false;
-		}
-		size_t const frames = dataSize / (channels * (bits / 8));
-		uint64_t const most = (uint64_t) TAPE_MINUTES * 60 * rate;
+		size_t const frames = w.held / (w.channels * (w.bits / 8));
+		uint64_t const most = (uint64_t) TAPE_MINUTES * 60 * w.rate;
 		tape.length = (uint32_t) (frames < most ? frames : most);
 		tape.capacity = tape.length;
-		tape.rate = rate;
+		tape.rate = w.rate;
+		tape.frames = tape.length;
 		tape.samples = malloc(tape.length ? tape.length : 1);
 		if (!tape.samples) {
 			return false;
@@ -194,22 +234,24 @@ bool o2TapeInsert(struct O2* o, const uint8_t* wav, size_t size) {
 		// nearly silent tape as it is)
 		int64_t sum = 0;
 		for (uint32_t i = 0; i < tape.length; i++) {
-			const uint8_t* const p = data + (size_t) i * channels * (bits / 8);
-			sum += bits == 8 ? (p[0] - 128) * 256 : (int16_t) le16(p);
+			sum += wavSample(wav, &w, i);
 		}
 		int32_t const mean = tape.length ? (int32_t) (sum / tape.length) : 0;
 		int32_t reach = 0;
 		for (uint32_t i = 0; i < tape.length; i++) {
-			const uint8_t* const p = data + (size_t) i * channels * (bits / 8);
-			int32_t const x = (bits == 8 ? (p[0] - 128) * 256 : (int16_t) le16(p)) - mean;
+			int32_t const x = wavSample(wav, &w, i) - mean;
 			reach = x > reach ? x : -x > reach ? -x : reach;
 		}
 		reach = reach < 1024 ? 32768 : reach;
 		for (uint32_t i = 0; i < tape.length; i++) {
-			const uint8_t* const p = data + (size_t) i * channels * (bits / 8);
-			int32_t const x = ((bits == 8 ? (p[0] - 128) * 256 : (int16_t) le16(p)) - mean) * 127 / reach;
+			int32_t const x = (wavSample(wav, &w, i) - mean) * 127 / reach;
 			tape.samples[i] = (int8_t) (x > 127 ? 127 : x < -127 ? -127 : x);
 		}
+		tape.mean = mean;
+		tape.reach = reach;
+	} else {
+		// As o2TapeWav writes it
+		tape.reach = RECORDED * 256;
 	}
 	o2TapeEject(o);
 	o->tape = tape;
@@ -224,6 +266,7 @@ bool o2TapeInsert(struct O2* o, const uint8_t* wav, size_t size) {
 
 void o2TapeEject(struct O2* o) {
 	free(o->tape.samples);
+	free(o->tape.marks);
 	memset(&o->tape, 0, sizeof(o->tape));
 	o->computer.recording = false;
 }
@@ -262,18 +305,92 @@ uint8_t* o2TapeWav(const struct O2* o, size_t* size) {
 	return wav;
 }
 
+uint8_t* o2TapeRecorded(const struct O2* o, const uint8_t* wav, size_t size, size_t* recordedSize) {
+	const struct O2Tape* const t = &o->tape;
+	struct Wav w;
+	if (!wav || !readWav(wav, size, &w) || w.rate != t->rate) {
+		return NULL;
+	}
+	size_t const frame = w.channels * (w.bits / 8);
+	size_t const frames = w.held / frame;
+	uint64_t const most = (uint64_t) TAPE_MINUTES * 60 * w.rate;
+	if ((frames < most ? frames : most) != t->frames) {
+		return NULL;
+	}
+	// Grown past the file's end: only a whole data chunk of whole frames can be
+	bool const grown = t->length > frames;
+	if (grown && (w.held < w.length || w.length % frame)) {
+		return NULL;
+	}
+	size_t const data = grown ? (size_t) t->length * frame : w.length;
+	size_t const after = w.data + w.held + (w.held & 1);
+	size_t const rest = after < size ? size - after : 0;
+	*recordedSize = grown ? w.data + data + (data & 1) + rest : size;
+	uint8_t* const out = malloc(*recordedSize);
+	if (!out) {
+		return NULL;
+	}
+	if (!grown) {
+		memcpy(out, wav, size);
+	} else {
+		// The file to its data, the data as it was, then the rest after it; the data chunk's and the
+		// RIFF's lengths as they are now
+		memcpy(out, wav, w.data + w.held);
+		memset(out + w.data + w.held, 0, data - w.held + (data & 1));
+		memcpy(out + w.data + data + (data & 1), wav + after, rest);
+		for (int b = 0; b < 4; b++) {
+			out[w.data - 4 + (size_t) b] = (uint8_t) (data >> (b * 8));
+			out[4 + (size_t) b] = (uint8_t) ((*recordedSize - 8) >> (b * 8));
+		}
+	}
+	// What was recorded, in every channel, as the tape's furthest reach either way from its mean (so a
+	// recording is as loud as the loudest of the tape, and reads back as it was recorded)
+	uint32_t const to = t->changed && t->changedTo < t->length ? t->changedTo : t->length;
+	for (uint32_t i = t->changed ? t->changedFrom : to; i < to; i++) {
+		if (!(t->marks[i >> 3] >> (i & 7) & 1)) {
+			continue;
+		}
+		int32_t x = t->mean + t->samples[i] * t->reach / RECORDED;
+		x = x > 32767 ? 32767 : x < -32768 ? -32768 : x;
+		uint8_t* const p = out + w.data + (size_t) i * frame;
+		for (unsigned ch = 0; ch < w.channels; ch++) {
+			if (w.bits == 8) {
+				p[ch] = (uint8_t) ((x >> 8) + 128);
+			} else {
+				p[ch * 2] = (uint8_t) x;
+				p[ch * 2 + 1] = (uint8_t) ((uint32_t) x >> 8);
+			}
+		}
+	}
+	return out;
+}
+
+void o2TapeKept(struct O2* o) {
+	if (o->tape.marks) {
+		memset(o->tape.marks, 0, (o->tape.capacity + 7) / 8);
+	}
+	o->tape.frames = o->tape.length;
+	o->tape.changed = false;
+	o->tape.changedFrom = o->tape.changedTo = 0;
+}
+
 // --- The Z80's side ---
 
 static inline uint8_t computerRead(uint16_t a) {
 	if (a < 0x4000) {
 		return computer->computerRom[a];
 	}
-	return (a & 0xC000) == 0x8000 ? computer->computer.ram[a & 0x3FFF] : 0xFF;
+	if ((a & 0xC000) == 0x8000) {
+		return computer->computer.ram[a & 0x3FFF];
+	}
+	return a >= 0xC000 && computer->computerHigh ? computer->computerHigh[a & 0x3FFF] : 0xFF;
 }
 
 static inline void computerWrite(uint16_t a, uint8_t value) {
 	if ((a & 0xC000) == 0x8000) {
 		computer->computer.ram[a & 0x3FFF] = value;
+	} else if (a >= 0xC000 && computer->computerHigh) {
+		computer->computerHigh[a & 0x3FFF] = value;
 	}
 }
 
@@ -323,6 +440,16 @@ bool o2PlugComputer(struct O2* o, const uint8_t* rom) {
 	}
 	memcpy(o->computerRom, rom, 0x4000);
 	return true;
+}
+
+bool o2ComputerRam32(struct O2* o) {
+	if (!o->computerRom) {
+		return false;
+	}
+	if (!o->computerHigh) {
+		o->computerHigh = calloc(1, 0x4000);
+	}
+	return o->computerHigh != NULL;
 }
 
 void o2ComputerRun(struct O2* o, int32_t dot) {
@@ -389,6 +516,9 @@ void o2ComputerPower(struct O2* o) {
 		return;
 	}
 	memset(&o->computer, 0, sizeof(o->computer));
+	if (o->computerHigh) {
+		memset(o->computerHigh, 0, 0x4000);
+	}
 	computer = o;
 	z80Power(MOSFET_NMOS);
 	// The module wires no NMI
@@ -425,8 +555,21 @@ void o2ComputerLoaded(struct O2* o) {
 
 // Notes on the sources:
 // - No Philips document for the module has been found; its wiring (the Z80's map, the latches, P10 and
-//   P11, the cassette port's bits) is MAME's homecomp.cpp's. MAME offers 32K of RAM, as two more chips
-//   in the empty sockets would give; the module had 16K, which is all here.
+//   P11, the cassette port's bits) is MAME's homecomp.cpp's.
+// - The RAM: MAME has it as two TMS4416s (16K by 4 each) with two places beside them empty, and 32K
+//   with two more in those (marked unofficial: no module was sold with 32K, as owners also say).
+//   Owners who've fitted the two chips report the BASIC using them only after CLEAR 50,-2 (30459 bytes
+//   free, from 14075), and its code agrees: at a cold start it sets the top of its memory to $BFFF
+//   without looking for more (its stack at $BFFE), and CLEAR's second number sets that top (-2 being
+//   $FFFE) without testing what's there. So the second pair is at $C000-$FFFF, as MAME has it, by A14
+//   (no board's decoding has been found to show it); without them that range reads $FF here, as no
+//   chip drives the bus (what a real board reads there isn't known; the BASIC never reads it).
+// - A tape from a file is written back in the file's own format: only the samples recorded over (each
+//   marked as it's recorded) are changed, in every channel, and the data chunk grows (and the RIFF's
+//   length with it) when the recording went past its end. A recording is written at the tape's mean
+//   plus or minus its furthest reach, so it's as loud as the loudest of the tape and reads back at the
+//   same level after the tape's scaled again, however many times it's recorded over; a blank tape's
+//   reach is that of the levels o2TapeWav writes, so the two write the same bytes.
 // - MAME reads bit 7 as the tape's level past 4% either way and bit 6 as past it upward, at the instant
 //   read, and notes that real recordings won't load there though its own do. TU Wien measured the tapes
 //   a G7400 and module record (a 1 four cycles of a 4.8 kHz tone, a 0 silence, 1200 bits a second,

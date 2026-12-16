@@ -132,8 +132,8 @@ struct O2Chess {
 };
 
 // The Home Computer Module (Philips C7420), for the Videopac+: a Z80 at 3.547 MHz with its own 16K of
-// ROM (its BASIC) and 16K of RAM, which talks to the 8048 through two latches, and the interface of a
-// cassette recorder
+// ROM (its BASIC) and 16K of RAM (32K with two more chips in its empty sockets), which talks to the 8048
+// through two latches, and the interface of a cassette recorder
 struct O2Computer {
 	struct Z80 cpu;
 	uint8_t ram[0x4000];
@@ -160,11 +160,18 @@ struct O2Computer {
 };
 
 // The recorder's tape (not saved): signed 8-bit samples, rate a second, centred and scaled so that a
-// tone reaches past half way; changed when a recording has been made on it since it went in
+// tone reaches past half way; changed when a recording has been made on it since it went in. For a
+// tape from a file, its first channel's mean and furthest reach from it (as 16-bit samples), and its
+// frames (up to the longest tape), to write a recording back into it in its own format; the samples
+// recorded on since it was last kept, between changedFrom and changedTo, each marked by its bit in
+// marks (bit 0 of the first byte the first sample's; NULL until something's recorded)
 struct O2Tape {
 	int8_t* samples;
 	uint32_t length, capacity, rate;
 	bool changed;
+	int32_t mean, reach;
+	uint32_t frames, changedFrom, changedTo;
+	uint8_t* marks;
 };
 
 // A Service Test cartridge's LEDs: each digit's segments (bit 0 a, the top, to bit 6 g, the middle;
@@ -217,9 +224,11 @@ struct O2 {
 	uint8_t console;
 	// The Jopac's dot clock past its whole dots, in 5911ths of one (saved after o2Machine on it)
 	uint32_t dotFraction;
-	// The Home Computer Module's 16K of ROM, NULL without it; the module (saved after o2Machine with it)
-	// and its recorder's tape
+	// The Home Computer Module's 16K of ROM, NULL without it; its second 16K of RAM (at $C000), NULL
+	// without the two chips that make it (saved after the module with them); the module (saved after
+	// o2Machine with it) and its recorder's tape
 	uint8_t* computerRom;
+	uint8_t* computerHigh;
 	struct O2Computer computer;
 	struct O2Tape tape;
 	// The Service Test cartridges' LEDs: how many 7-segment digits the cartridge has (0 for none, 1 on the
@@ -294,6 +303,9 @@ void o2PlugPlus(struct O2*, const uint8_t* charset, bool bPin);
 // (before o2Power) with its Z80's 16K of ROM; false without the memory
 bool o2IsComputer(const uint8_t* cart, size_t size);
 bool o2PlugComputer(struct O2*, const uint8_t* rom);
+// The module's RAM made 32K, as two more chips in its empty sockets make it (after o2PlugComputer and
+// before o2Power; false without the memory)
+bool o2ComputerRam32(struct O2*);
 // The module's side, for o2.c (computer.c): run to a dot of the frame, T0, the latch read and written,
 // P1 written, power, reset, a state put back
 void o2ComputerRun(struct O2*, int32_t dot);
@@ -310,6 +322,13 @@ void o2ComputerLoaded(struct O2*);
 bool o2TapeInsert(struct O2*, const uint8_t* wav, size_t size);
 void o2TapeEject(struct O2*);
 uint8_t* o2TapeWav(const struct O2*, size_t* size);
+// The WAV file the tape went in from, with what's been recorded on it since written in, in the file's
+// own format (its sample size, channels and rate; its other chunks as they were), the data grown if the
+// recording went past its end; NULL if the file isn't the one the tape was read from or can't be
+// extended (a data chunk cut short, or one that isn't whole frames), or without the memory
+uint8_t* o2TapeRecorded(const struct O2*, const uint8_t* wav, size_t size, size_t* recordedSize);
+// The tape kept: written back to its file, which is as long as the tape now
+void o2TapeKept(struct O2*);
 void o2Unload(struct O2*);
 // Power on (RAM and registers cleared) and the console's reset button (the 8048 alone)
 void o2Power(struct O2*);

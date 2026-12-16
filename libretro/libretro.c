@@ -17,6 +17,7 @@
 #include "scv/scv.h"
 #include "cv/cv.h"
 
+#include <zlib.h>
 #include <file/archive_file.h>
 #include <file/file_path.h>
 #include <lists/string_list.h>
@@ -165,6 +166,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Odyssey². NTSC: the Odyssey², 60 frames a second. PAL: the Videopac, 50 a second, as most European "
 		"games want. The Videopac+, C52 and Jopac are always PAL, the Odyssey³ NTSC. Applies on Restart.",
 		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
+	{ "arq_clsc_o2_computer_ram", "Home Computer Module RAM", NULL,
+		"16K: the RAM the module was sold with. 32K: with two more chips in its empty sockets, as owners "
+		"have added; the BASIC takes the rest after CLEAR 50,-2. Applies on Restart.",
+		NULL, "system", { { "16K", NULL }, { "32K", NULL }, { NULL, NULL } }, "16K" },
 	{ "arq_clsc_arc_region", "Region", NULL,
 		"Auto: a European machine (Tele-Fever, Hanimex, Grandstand and the rest) for a game whose name says "
 		"Europe and not USA, else the Arcadia 2001. NTSC: 60 frames a second. PAL: 50 a second, games a "
@@ -298,6 +303,10 @@ static bool showOptions(void) {
 		}
 		// The ECS's keyboard only with the ECS
 		if (loaded && !strcmp(d->key, "arq_clsc_intv_ecs_keyboard") && machine == MACHINE_INTV && !intv.ecs) {
+			show = false;
+		}
+		// The module's RAM only with the module
+		if (loaded && !strcmp(d->key, "arq_clsc_o2_computer_ram") && machine == MACHINE_O2 && !o2.computerRom) {
 			show = false;
 		}
 		// The Astrocade's RAM protect switch only with a board
@@ -2749,12 +2758,21 @@ static uint8_t* besideGame(const char* path, const char* name, size_t wanted) {
 
 // The recorder of the Home Computer Module or of the Astrocade, through the frontend's disk control: its
 // tapes are WAV files. The first is the game's own in the save folder (a blank one until it's recorded
-// on), which a recording is written to when the motor stops; the others are files added, read and never
-// written to.
+// on), which a recording is written to when the motor stops; the others are files added. On the
+// Astrocade those are read and never written to; on the module a recording is written back into the
+// tape's file (in its own format) when the motor stops, the tape's taken out or the game's closed, or
+// if the file can't take it, beside it as "<tape> (recorded).wav".
 enum { TAPES_MOST = 16 };
 static char tapePaths[TAPES_MOST][4096];
 static unsigned tapeCount, tapeIndex;
 static bool tapeOut;
+// The module's tape in the recorder: its file's length and CRC when it went in or was last written (to
+// know it's still the file the tape was read from), whether it came from a file, and where its
+// recordings go instead when they can't go into it (empty while they can)
+static size_t tapeFileSize;
+static uint32_t tapeFileCrc;
+static bool tapeFromFile;
+static char tapeBeside[4096];
 
 // The machine's recorder: whether it has one, its tape changed, put in and taken out
 static bool hasRecorder(void) {
@@ -2777,8 +2795,100 @@ static void recorderEject(void) {
 	}
 }
 
+// A file written whole, through another beside it so that a failed write leaves the old one as it was
+static bool writeWhole(const char* path, const uint8_t* data, size_t size) {
+	char temporary[4096 + 8];
+	snprintf(temporary, sizeof(temporary), "%s.part", path);
+	FILE* const f = fopen(temporary, "wb");
+	if (!f) {
+		return false;
+	}
+	bool const written = fwrite(data, 1, size, f) == size;
+	if (fclose(f) || !written) {
+		remove(temporary);
+		return false;
+	}
+	// Windows renames onto no file that's there
+	if (rename(temporary, path) && (remove(path) || rename(temporary, path))) {
+		remove(temporary);
+		return false;
+	}
+	return true;
+}
+
+// The module's tape, with a recording on it, written back into its file in its format, or (the reason
+// told once) beside it as a WAV file of the core's own
+static void keepO2Tape(void) {
+	const char* const path = tapePaths[tapeIndex];
+	const char* reason = NULL;
+	if (!tapeBeside[0]) {
+		size_t size = 0, recordedSize = 0;
+		uint8_t* const old = tapeFromFile ? readFile(path, &size) : NULL;
+		uint8_t* wav = NULL;
+		if (!tapeFromFile) {
+			wav = o2TapeWav(&o2, &recordedSize);
+		} else if (!old || size != tapeFileSize || crc32(0, old, (uInt) size) != tapeFileCrc) {
+			reason = "its file has changed since the tape went in";
+		} else if (!(wav = o2TapeRecorded(&o2, old, size, &recordedSize))) {
+			reason = "its WAV file's data can't be extended";
+		}
+		free(old);
+		if (wav && writeWhole(path, wav, recordedSize)) {
+			tapeFileSize = recordedSize;
+			tapeFileCrc = crc32(0, wav, (uInt) recordedSize);
+			tapeFromFile = true;
+			o2TapeKept(&o2);
+		} else if (!reason) {
+			reason = "its file can't be written";
+		}
+		free(wav);
+		if (!reason) {
+			return;
+		}
+		// Beside it: the tape's name and " (recorded).wav", in its folder or else the save folder
+		const char* const name = path_basename(path);
+		const char* const dot = strrchr(name, '.');
+		int const length = dot ? (int) (dot - name) : (int) strlen(name);
+		snprintf(tapeBeside, sizeof(tapeBeside), "%.*s%.*s (recorded).wav", (int) (name - path), path, length, name);
+	}
+	size_t size = 0;
+	uint8_t* const wav = o2TapeWav(&o2, &size);
+	bool written = wav && writeWhole(tapeBeside, wav, size);
+	const char* folder = NULL;
+	if (wav && !written && environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder && folder[0]) {
+		const char* const name = path_basename(tapeBeside);
+		char saved[4096];
+		snprintf(saved, sizeof(saved), "%s/%s", folder, name);
+		snprintf(tapeBeside, sizeof(tapeBeside), "%s", saved);
+		written = writeWhole(tapeBeside, wav, size);
+	}
+	free(wav);
+	// Kept or not, it's not tried again until there's more on it: the file beside has the whole tape
+	o2TapeKept(&o2);
+	if (!written) {
+		reason = reason ? reason : "no file beside it can be written";
+	}
+	if (reason) {
+		char text[4400];
+		snprintf(text, sizeof(text), "arqCLSC: the tape's recording is kept in %s, as %s", written ? tapeBeside : "no file", reason);
+		struct retro_log_callback log;
+		if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log) && log.log) {
+			log.log(RETRO_LOG_WARN, "%s\n", text);
+		}
+		struct retro_message message = { text, 480 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+	}
+}
+
 static void keepTape(void) {
-	if (!loaded || !hasRecorder() || !*tapeChanged() || tapeOut || tapeIndex || !tapePaths[0][0]) {
+	if (!loaded || !hasRecorder() || !*tapeChanged() || tapeOut || tapeIndex >= tapeCount || !tapePaths[tapeIndex][0]) {
+		return;
+	}
+	if (machine == MACHINE_O2) {
+		keepO2Tape();
+		return;
+	}
+	if (tapeIndex) {
 		return;
 	}
 	size_t size = 0;
@@ -2801,6 +2911,10 @@ static void insertTape(void) {
 	bool const blank = tapeIndex == 0 && !wav;
 	if (tapeIndex < tapeCount && (wav || blank) && recorderInsert(wav, size)) {
 		tapeOut = false;
+		tapeFromFile = wav != NULL;
+		tapeFileSize = size;
+		tapeFileCrc = wav ? (uint32_t) crc32(0, wav, (uInt) size) : 0;
+		tapeBeside[0] = 0;
 	} else {
 		recorderEject();
 		tapeOut = true;
@@ -3107,6 +3221,8 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 			struct retro_message message = { "arqCLSC: this plays through the Home Computer Module: its Z80's ROM, "
 				"z80_c7420.bin in MAME's homecomp.zip, beside it or in the system folder", 480 };
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		} else if (optionIs(environ_cb, "arq_clsc_o2_computer_ram", "32K")) {
+			o2ComputerRam32(&o2);
 		}
 		free(computerRom);
 	}

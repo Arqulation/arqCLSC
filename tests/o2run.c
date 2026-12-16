@@ -16,8 +16,9 @@
 // Chess Module in, naming its NSC800's ROM. CONSOLE=c52 runs the French Videopac C52 (bios its c52.rom),
 // and with PLUS, CONSOLE=jopac the Jopac (jopac.bin) and CONSOLE=odyssey3 the Odyssey³ (odyssey3.bin).
 // COMPUTER plugs the Home Computer Module in, naming its Z80's ROM (z80_c7420.bin; the game its 8048's
-// vp_c7420.bin), with a blank tape in the recorder, or the WAV file TAPE names; TAPE_OUT names a WAV
-// file to get the tape at the end if it was recorded on. STATE=n saves a state before frame n, and after
+// vp_c7420.bin), with a blank tape in the recorder, or the WAV file TAPE names, and COMPUTER_RAM=32 gives
+// it 32K of RAM; TAPE_OUT names a WAV file to get the tape at the end if it was recorded on (TAPE's file
+// with the recording written in, in its format, if it can be). STATE=n saves a state before frame n, and after
 // the last frame loads it and runs those frames again, saying whether every picture and its sound came
 // out the same.
 #include "o2/o2.h"
@@ -185,7 +186,8 @@ int main(int argc, char** argv) {
 		size_t romSize = 0, tapeSize = 0;
 		uint8_t* const rom = readFile(getenv("COMPUTER"), &romSize);
 		uint8_t* const tape = getenv("TAPE") ? readFile(getenv("TAPE"), &tapeSize) : NULL;
-		bool const plugged = rom && romSize == 0x4000 && o2PlugComputer(&o2, rom);
+		bool const plugged = rom && romSize == 0x4000 && o2PlugComputer(&o2, rom) &&
+			(!getenv("COMPUTER_RAM") || atoi(getenv("COMPUTER_RAM")) != 32 || o2ComputerRam32(&o2));
 		bool const taped = plugged && o2TapeInsert(&o2, tape, tapeSize);
 		fprintf(stderr, "computer module: %s, %s\n", plugged ? "plugged in" : "not plugged in",
 			!taped ? "no tape" : tape ? "the tape in" : "a blank tape in");
@@ -258,6 +260,9 @@ int main(int argc, char** argv) {
 			memcpy(copy, state, size);
 			memset(&o2.m, 0x5A, sizeof(o2.m));
 			memset(&o2.computer, 0x5A, sizeof(o2.computer));
+			if (o2.computerHigh) {
+				memset(o2.computerHigh, 0x5A, 0x4000);
+			}
 			ok = o2LoadState(&o2, copy, size);
 		}
 		int differ = 0;
@@ -289,8 +294,14 @@ int main(int argc, char** argv) {
 	free(state);
 	free(crcs);
 	if (getenv("TAPE_OUT") && o2.tape.changed) {
-		size_t size = 0;
-		uint8_t* const wav = o2TapeWav(&o2, &size);
+		size_t size = 0, tapeSize = 0;
+		uint8_t* const tape = getenv("TAPE") ? readFile(getenv("TAPE"), &tapeSize) : NULL;
+		uint8_t* wav = tape ? o2TapeRecorded(&o2, tape, tapeSize, &size) : NULL;
+		if (tape) {
+			fprintf(stderr, "tape: %s\n", wav ? "written into its file" : "its file can't take it: the core's own WAV");
+		}
+		wav = wav ? wav : o2TapeWav(&o2, &size);
+		free(tape);
 		FILE* const f = wav ? fopen(getenv("TAPE_OUT"), "wb") : NULL;
 		if (f) {
 			fwrite(wav, 1, size, f);
