@@ -46,8 +46,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     `[memattr]`, `[bankswitch]`, `[preload]` and `[vars]` (the ECS, the Intellivoice and the JLP board).
   - The add-ons the games use:
     - The Entertainment Computer System, for the games that need it, with its ROM in the system
-      folder (`ecs.bin`, the pieces in MAME's `intv.zip`, or No-Intro's `[BIOS] Entertainment Computer
-      System EXEC-BASIC (USA, Europe).bin`): its RAM, its second PSG, its keyboard (or its music
+      folder (`ecs.bin`, the pieces in MAME's `intv_ecs.zip`, `intvecs.zip` or `intv.zip`, or
+      No-Intro's `[BIOS] Entertainment Computer System EXEC-BASIC (USA, Europe).bin`): its RAM, its second PSG, its keyboard (or its music
       keyboard, for the game played on that) and its two more hand controllers. Its cassette: what
       BASIC saves with `CSAV` is kept by name and `CLOD` loads it back, all in the game's save RAM (32
       KiB; not for a game with a JLP board's flash, which is its save RAM); a hand controller's button
@@ -78,11 +78,16 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     the collisions between them all, the beam's position, the brightness from P17, and its sound's
     shift register and noise; with the 128 bytes of RAM, the keyboard and the two joysticks.
   - The Odyssey² (NTSC), or the Videopac (the 8245, PAL: 50 frames a second and 313 lines) for a game
-    whose name says it's European only, or as Region says.
+    whose name says it's European only (and Philips' Service Test cartridge, whose timed screens are
+    the Videopac's), or as Region says.
   - Cartridges up to 8K, switched in 2K banks by P10 and P11; the board of two of Philips' games
     with a fixed program and its ROM read as data; the 16K board of four Videopac+ games (No-Intro's
     12K dumps of two of them included), with its bank latch, on which two of them play on the
     G7000 too; and the 12K homebrew board of 3K pages.
+  - Philips' Service Test cartridges (MAME's `testcart` and `testcartpl`): the Videopac's 7-segment
+    digit, latched from the BUS as P10 falls with its point on P11, and the Videopac+ one's two digits
+    on its 16K board, written with P11 low, drawn in the picture's top right corner (red where lit)
+    as the cartridge shows them.
   - The Voice, Magnavox's speech module, plugged in whenever MAME's `voice.zip` (or its two ROMs,
     `sp0256b-019.bin` and `spr128-003.bin`) is in the system folder: its SP0256B speaks for the ten
     games made for it, through the same chip as the Intellivoice's. The one game that speaks only
@@ -248,6 +253,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   - Cartridges of 8K to 128K, banked as MAME's list has them, with RAM where the cartridge has it, kept
     as the game's save on the three that held it on batteries; the European
     console's 50 frames a second.
+  - Started with no game (RetroArch's "Start Core"), the console with its slot empty, which shows its
+    own test picture, balloons drifting over a changing background.
 - Games inside `.zip` and `.7z` archives. RetroArch unpacks them, so achievements recognize the game;
   a frontend that hands over the archive itself has it opened by the core. An archive of MAME's that
   holds a cartridge's chips one to a file (`.u1`, `.u2`, or `.0`, `.1`) is put together as one.
@@ -585,6 +592,9 @@ says which files the table knows.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.
+- Intellivision: the ECS's music keyboard is plugged in only for the games known to want it (by CRC),
+  so a program built for it (jzIntv's `syn_test`) reads the typing keyboard instead.
+- Philips' Service Test cartridges: their LED digits are drawn over the picture's top right corner.
 - Odyssey²: the PAL console's character height and sound aren't checked against one; the Chess
   Module is known only from MAME's description of it. The Voice's speech isn't checked against a real
   module, only against MAME's.

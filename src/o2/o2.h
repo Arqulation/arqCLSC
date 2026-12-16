@@ -167,6 +167,13 @@ struct O2Tape {
 	bool changed;
 };
 
+// A Service Test cartridge's LEDs: each digit's segments (bit 0 a, the top, to bit 6 g, the middle;
+// bit 7 the point), and on the Videopac's what the BUS last held and P1 as last written
+struct O2Led {
+	uint8_t segments[2];
+	uint8_t bus, p1;
+};
+
 // What's saved: everything but the ROMs (and the Jopac's fraction of a dot and the C7420's, after)
 struct O2Machine {
 	struct Mcs48 cpu;
@@ -215,6 +222,10 @@ struct O2 {
 	uint8_t* computerRom;
 	struct O2Computer computer;
 	struct O2Tape tape;
+	// The Service Test cartridges' LEDs: how many 7-segment digits the cartridge has (0 for none, 1 on the
+	// Videopac's, 2 on the Videopac+'s), and what they show (saved after o2Machine with them)
+	uint8_t ledDigits;
+	struct O2Led led;
 	// The Videopac+ (set by o2PlugPlus) with the EF9340/41's character set (128 characters, then 128
 	// mosaics, of 10 rows); and the cartridge's B pin (set for the games made for the Videopac+), which
 	// keeps the 8245's colours to where the EF9340 shows a character
@@ -272,6 +283,9 @@ void o2ChessLoaded(struct O2*);
 // console it was made for (O2_CONSOLE_G7400, O2_CONSOLE_JOPAC for Brandt's, O2_CONSOLE_ODYSSEY3 for the
 // Odyssey³'s prototypes, as MAME's list has them)
 bool o2ForPlus(const uint8_t* cart, size_t size);
+// Whether a cartridge (by its ROM) was made only for the PAL Videopac without a name to tell it by: the
+// Service Test cartridge, whose timed screens are the G7000's
+bool o2ForPal(const uint8_t* cart, size_t size);
 int o2PlusConsole(const uint8_t* cart, size_t size);
 // Makes the console a Videopac+ (before o2Power, with console set to the Jopac or the Odyssey³ for one of
 // those, else the G7400; its BIOS in bios): the EF9340/41's 2.5K character set, and the cartridge's B pin

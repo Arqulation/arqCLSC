@@ -100,7 +100,8 @@ static uint8_t cartRead(struct Scv* o, uint16_t a) {
 		if (o->cart == SCV_CART_32K_RAM && a >= 0xE000) return m->cartRam[a - 0xE000];
 		if (o->cart == SCV_CART_128K_RAM && a >= 0xF000) return m->cartRam[a - 0xF000];
 	}
-	if (!o->rom) return 0;
+	// No cartridge: the bus floats high (see note 20)
+	if (!o->rom) return 0xFF;
 	uint32_t const window = o->romSize < 0x8000 ? o->romSize : 0x8000;
 	uint32_t const banks = o->romSize / window;
 	return o->rom[(m->bank & (banks - 1)) * 0x8000u + ((a - 0x8000u) & (window - 1))];
@@ -476,7 +477,17 @@ void scvRunFrame(struct Scv* o) {
 bool scvLoad(struct Scv* o, const uint8_t* rom, size_t size, const uint8_t* bios, const uint8_t* chr,
 	const uint8_t* soundProgram) {
 	scvUnload(o);
-	if (!rom || !size || size > 0x20000 || !bios || !chr || !soundProgram) return false;
+	if ((rom && !size) || size > 0x20000 || !bios || !chr || !soundProgram) return false;
+	memcpy(o->bios, bios, sizeof o->bios);
+	memcpy(o->chr, chr, sizeof o->chr);
+	for (unsigned i = 0; i < UPD1771_PROGRAM_WORDS; i++) {
+		o->soundProgram[i] = (uint16_t) (soundProgram[2 * i] | soundProgram[2 * i + 1] << 8);
+	}
+	if (!rom) {
+		o->cart = SCV_CART_NONE;
+		o->battery = false;
+		return true;
+	}
 	uint32_t romSize = 0x2000;
 	while (romSize < size) romSize *= 2;
 	o->rom = calloc(romSize, 1);
@@ -496,11 +507,6 @@ bool scvLoad(struct Scv* o, const uint8_t* rom, size_t size, const uint8_t* bios
 		: o->romSize == 0x2000 ? SCV_CART_8K : o->romSize == 0x4000 ? SCV_CART_16K : o->romSize == 0x8000 ? SCV_CART_32K
 		: o->romSize == 0x10000 ? SCV_CART_64K : SCV_CART_128K;
 	o->battery = IN_LIST(battery, crc);
-	memcpy(o->bios, bios, sizeof o->bios);
-	memcpy(o->chr, chr, sizeof o->chr);
-	for (unsigned i = 0; i < UPD1771_PROGRAM_WORDS; i++) {
-		o->soundProgram[i] = (uint16_t) (soundProgram[2 * i] | soundProgram[2 * i + 1] << 8);
-	}
 	return true;
 }
 
@@ -702,3 +708,5 @@ bool scvLoadState(struct Scv* o, const uint8_t* in, size_t size) {
 // 19. Not here: whatever else the cartridge port carries, any difference of the European console beyond
 //    its clock and lines, and the sound chip's instructions the console's program doesn't use (counted
 //    in its `unknown`; MAME stops on its timer and noise interrupts, which the program never turns on).
+// 20. With no cartridge the console's own program shows its test picture (balloons drifting about). What
+//    the empty slot reads isn't documented: here all 1s, as MAME's cartridge read gives without one.

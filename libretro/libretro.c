@@ -263,7 +263,7 @@ static bool showOptions(void) {
 
 void retro_set_environment(retro_environment_t cb) {
 	environ_cb = cb;
-	bool noGame = false;
+	bool noGame = true;
 	cb(RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME, &noGame);
 	static const struct retro_controller_description pads[] = {
 		{ "Hand Controller", RETRO_DEVICE_JOYPAD },
@@ -1308,6 +1308,28 @@ static void choosePrinterPath(const char* game) {
 
 static void keepTape(void);
 
+// A Service Test cartridge's LEDs, drawn in the picture's top right corner as the cartridge shows them:
+// each digit 9 by 15 dots, its segments red when lit and dark red when not, its point beside it
+static void drawO2Led(void) {
+	static const struct {
+		uint8_t x, y, w, h;
+	} segments[8] = {
+		{ 1, 0, 7, 1 }, { 8, 1, 1, 6 }, { 8, 8, 1, 6 }, { 1, 14, 7, 1 }, { 0, 8, 1, 6 }, { 0, 1, 1, 6 }, { 1, 7, 7, 1 },
+		{ 10, 14, 1, 1 },
+	};
+	for (unsigned d = 0; d < o2.ledDigits; d++) {
+		unsigned const left = O2_WIDTH - 8 - 13 * (o2.ledDigits - d), top = 6;
+		for (unsigned i = 0; i < 8; i++) {
+			uint16_t const color = o2.led.segments[d] >> i & 1 ? 0xF800 : 0x3000;
+			for (unsigned y = 0; y < segments[i].h; y++) {
+				for (unsigned x = 0; x < segments[i].w; x++) {
+					video[(top + segments[i].y + y) * O2_WIDTH + left + segments[i].x + x] = color;
+				}
+			}
+		}
+	}
+}
+
 static void runO2(void) {
 	uint8_t const first = readJoystick(0), second = readJoystick(1);
 	// Controller 1 is the joystick P20-P22 = 0 picks (the one 77 of the set's 132 games read, 12 the
@@ -1332,6 +1354,7 @@ static void runO2(void) {
 		return;
 	}
 	toRgb565(o2.picture, video, O2_WIDTH * O2_HEIGHT);
+	drawO2Led();
 	video_cb(video, O2_WIDTH, O2_HEIGHT, O2_WIDTH * sizeof(uint16_t));
 }
 
@@ -2502,20 +2525,25 @@ static uint8_t* ecsRom(void) {
 	if (ecs || !environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) || !system) {
 		return ecs;
 	}
-	char path[4096];
-	snprintf(path, sizeof(path), "%s/intv.zip", system);
+	// MAME's three pieces: in its split set the ECS device's own zip has them, in a non-merged one the
+	// ECS console's, and in a merged one the Intellivision's
+	static const char* const zips[] = { "intv_ecs.zip", "intvecs.zip", "intv.zip" };
 	static const char* const pieces[] = { "ecs_rom.20", "ecs_rom.70", "ecs_rom.e0" };
-	ecs = path_is_valid(path) ? malloc(INTV_ECS_SIZE) : NULL;
-	for (int k = 0; k < 3 && ecs; k++) {
-		size_t size = 0;
-		uint8_t* const piece = archiveRead(path, pieces[k], &size);
-		if (piece && size == INTV_ECS_SIZE / 3) {
-			memcpy(ecs + k * (INTV_ECS_SIZE / 3), piece, size);
-		} else {
-			free(ecs);
-			ecs = NULL;
+	for (size_t z = 0; z < sizeof(zips) / sizeof(*zips) && !ecs; z++) {
+		char path[4096];
+		snprintf(path, sizeof(path), "%s/%s", system, zips[z]);
+		ecs = path_is_valid(path) ? malloc(INTV_ECS_SIZE) : NULL;
+		for (int k = 0; k < 3 && ecs; k++) {
+			size_t size = 0;
+			uint8_t* const piece = archiveRead(path, pieces[k], &size);
+			if (piece && size == INTV_ECS_SIZE / 3) {
+				memcpy(ecs + k * (INTV_ECS_SIZE / 3), piece, size);
+			} else {
+				free(ecs);
+				ecs = NULL;
+			}
+			free(piece);
 		}
-		free(piece);
 	}
 	return ecs;
 }
@@ -2777,7 +2805,7 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 	free(charset);
 	// The region's read here, as the console's timing can't change while it runs
 	o2.pal = optionIs(environ_cb, "arq_clsc_o2_region", "PAL") ||
-		(!optionIs(environ_cb, "arq_clsc_o2_region", "NTSC") && europeanName(game->path));
+		(!optionIs(environ_cb, "arq_clsc_o2_region", "NTSC") && (europeanName(game->path) || o2ForPal(data, size)));
 	if (!o2Load(&o2, data, size)) {
 		return false;
 	}
@@ -3219,16 +3247,15 @@ static bool pvPath(const char* path) {
 bool retro_load_game(const struct retro_game_info* game) {
 	loaded = false;
 	machine = MACHINE_INTV;
-	if (!game || (!game->data && !game->path)) {
-		return false;
-	}
+	// Started with no game: the Super Cassette Vision with its slot empty, showing its own picture
+	bool const noGame = !game || (!game->data && !game->path);
 	enum retro_pixel_format format = RETRO_PIXEL_FORMAT_RGB565;
 	if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
 		return false;
 	}
 	const uint8_t* data = NULL;
 	size_t size = 0;
-	bool ok = unpack(game, &data, &size);
+	bool ok = !noGame && unpack(game, &data, &size);
 	// A cartridge for the Keyboard Component's 6502 goes to the Intellivision whatever else it might pass for
 	bool const kcCart = ok && intvKcCartridge(data, size);
 	// The Adventure Vision's games, by MAME's list or by a path that names it (its 4K would pass for the
@@ -3413,7 +3440,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return true;
 	}
 	// The Super Cassette Vision's, by MAME's list or by a path that names it
-	if (ok && !kcCart && (scvKnows(data, size) || (size >= 0x2000 && size <= 0x20000 && scvPath(game->path)))) {
+	if (noGame || (ok && !kcCart && (scvKnows(data, size) || (size >= 0x2000 && size <= 0x20000 && scvPath(game->path))))) {
 		machine = MACHINE_SCV;
 		uint8_t* const biosRom = biosIn("scv.zip", "upd7801g.s01", "upd7801g.s01", "upd7801g.s01", 0x1000);
 		uint8_t* const chr = biosIn("scv.zip", "epochtv.chr.s02", "epochtv.chr.s02", "epochtv.chr.s02", 0x400);
@@ -3440,7 +3467,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			scvColors[i] = (uint16_t) ((c >> 19 & 0x1F) << 11 | (c >> 10 & 0x3F) << 5 | (c >> 3 & 0x1F));
 		}
 		bool const pal = optionIs(environ_cb, "arq_clsc_scv_region", "PAL") ||
-			(!optionIs(environ_cb, "arq_clsc_scv_region", "NTSC") && europeanName(game->path));
+			(!optionIs(environ_cb, "arq_clsc_scv_region", "NTSC") && !noGame && europeanName(game->path));
 		scvPower(&scv, pal);
 		// Where achievements find the RAM: the CPU's 128 bytes at FF80, the video RAM at 2000 and a
 		// cartridge's own RAM where it's mapped

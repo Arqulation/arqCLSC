@@ -12,8 +12,8 @@
 #include <time.h>
 #include <zlib.h>
 
-// coretest <core.so> <rom>: loads the game through the libretro API, runs it, and checks that a
-// save state taken and loaded again replays the same picture and sound.
+// coretest <core.so> <rom>: loads the game through the libretro API (none for a rom of "-"), runs it,
+// and checks that a save state taken and loaded again replays the same picture and sound.
 
 // CORETEST_BENCH running: the callbacks do as little as a frontend would, so only the core is timed
 static bool benching;
@@ -137,8 +137,7 @@ static bool environment(unsigned cmd, void* data) {
 
 
 // CORETEST_PPM=<file>: the picture at frame 599 (or CORETEST_FRAME), for comparing cores by eye
-static void dumpFrame(const void* data, unsigned width, unsigned height, size_t pitch) {
-	const char* path = getenv("CORETEST_PPM");
+static void dumpFrame(const char* path, const void* data, unsigned width, unsigned height, size_t pitch) {
 	FILE* f = path ? fopen(path, "wb") : NULL;
 	if (!f) {
 		return;
@@ -172,7 +171,18 @@ static void video(const void* data, unsigned width, unsigned height, size_t pitc
 		dumpAt = getenv("CORETEST_FRAME") ? atoi(getenv("CORETEST_FRAME")) : 599;
 	}
 	if (frame == (unsigned) dumpAt && data) {
-		dumpFrame(data, width, height, pitch);
+		dumpFrame(getenv("CORETEST_PPM"), data, width, height, pitch);
+	}
+	// CORETEST_SHOTS="f1,f2,...": the pictures at those frames too, as <CORETEST_PPM less .ppm>-<frame>.ppm
+	const char* shots = getenv("CORETEST_SHOTS");
+	const char* ppm = getenv("CORETEST_PPM");
+	for (const char* s = shots; s && ppm && data; s = strchr(s, ',') ? strchr(s, ',') + 1 : NULL) {
+		if ((unsigned) atoi(s) == frame) {
+			char path[512];
+			size_t stem = strlen(ppm) > 4 && !strcmp(ppm + strlen(ppm) - 4, ".ppm") ? strlen(ppm) - 4 : strlen(ppm);
+			snprintf(path, sizeof(path), "%.*s-%u.ppm", (int) stem, ppm, frame);
+			dumpFrame(path, data, width, height, pitch);
+		}
 	}
 	frameWidth = width;
 	frameHeight = height;
@@ -218,14 +228,14 @@ static void inputPoll(void) {
 // CORETEST_AIM="x,y": a light gun held there (-32767 to 32767), trigger twice a second
 // CORETEST_MOUSE="n[,m]": the mouse moves n a frame, right for 2 seconds then left, and m down; left
 // button twice a second
-// CORETEST_HOLD="button,from,to[;...]": a button on controller 1, by libretro's number, held from
-// one frame to before the other
+// CORETEST_HOLD="button,from,to[,port][;...]": a button on controller 1 (or the port's, from 0), by
+// libretro's number, held from one frame to before the other
 // CORETEST_LEFT="x,y[,from,to]": the left stick held there, from one frame to before the other
 static int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id) {
 	const char* hold = benching ? benchHold : getenv("CORETEST_HOLD");
-	for (; hold && port == 0 && device == RETRO_DEVICE_JOYPAD; hold = strchr(hold, ';') ? strchr(hold, ';') + 1 : NULL) {
-		unsigned button = 0, from = 0, to = 0;
-		if (sscanf(hold, "%u,%u,%u", &button, &from, &to) == 3 && id == button && frame >= from && frame < to) {
+	for (; hold && device == RETRO_DEVICE_JOYPAD; hold = strchr(hold, ';') ? strchr(hold, ';') + 1 : NULL) {
+		unsigned button = 0, from = 0, to = 0, on = 0;
+		if (sscanf(hold, "%u,%u,%u,%u", &button, &from, &to, &on) >= 3 && on == port && id == button && frame >= from && frame < to) {
 			return 1;
 		}
 	}
@@ -277,11 +287,12 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 	if (getenv("CORETEST_STICK") && device == RETRO_DEVICE_JOYPAD && port == 0 && id == RETRO_DEVICE_ID_JOYPAD_R) {
 		return frame % 30 < 3;
 	}
-	// CORETEST_TYPE="text": typed from frame 300, a key every 10 frames; | is Return
+	// CORETEST_TYPE="text": typed from frame 300 (or CORETEST_TYPE_AT), a key every 10 frames; | is Return
 	if (device == RETRO_DEVICE_KEYBOARD && getenv("CORETEST_TYPE")) {
 		const char* text = getenv("CORETEST_TYPE");
-		unsigned i = (frame - 300) / 10;
-		if (frame < 300 || i >= strlen(text) || (frame - 300) % 10 >= 5) {
+		unsigned const at = getenv("CORETEST_TYPE_AT") ? (unsigned) atoi(getenv("CORETEST_TYPE_AT")) : 300;
+		unsigned i = (frame - at) / 10;
+		if (frame < at || i >= strlen(text) || (frame - at) % 10 >= 5) {
 			return 0;
 		}
 		char c = (char) tolower((unsigned char) text[i]);
@@ -349,20 +360,26 @@ int main(int argc, char** argv) {
 	p_retro_set_input_poll(inputPoll);
 	p_retro_set_input_state(inputState);
 
-	FILE* f = fopen(argv[2], "rb");
-	if (!f) {
+	// A rom of "-": the core started with no game, as a frontend's "Start Core" does
+	bool const noGame = !strcmp(argv[2], "-");
+	FILE* f = noGame ? NULL : fopen(argv[2], "rb");
+	if (!f && !noGame) {
 		return 2;
 	}
-	fseek(f, 0, SEEK_END);
-	size_t size = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	void* data = malloc(size);
-	if (fread(data, 1, size, f) != size) {
-		return 2;
+	size_t size = 0;
+	void* data = NULL;
+	if (f) {
+		fseek(f, 0, SEEK_END);
+		size = ftell(f);
+		fseek(f, 0, SEEK_SET);
+		data = malloc(size);
+		if (fread(data, 1, size, f) != size) {
+			return 2;
+		}
+		fclose(f);
 	}
-	fclose(f);
 	struct retro_game_info game = { argv[2], data, size, NULL };
-	if (!p_retro_load_game(&game)) {
+	if (!p_retro_load_game(noGame ? NULL : &game)) {
 		printf("LOAD FAILED\n");
 		return 3;
 	}

@@ -933,6 +933,15 @@ static void externalWrite(struct O2* o, unsigned a, uint8_t value) {
 	if (o->board == O2_BOARD_LATCH && !(p1 & 0x40) && !(p1 & 0x10) && (a & 0x80)) {
 		o->m.latch = value;
 	}
+	// The Videopac+'s Service Test cartridge: with P11 low, a write shows its two nibbles on the digits
+	// through 7448 decoders (whose 10 to 15 are odd shapes, 15 blank)
+	if (o->ledDigits == 2 && !(p1 & 0x40) && !(p1 & 0x02)) {
+		static const uint8_t decoded[16] = {
+			0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7C, 0x07, 0x7F, 0x67, 0x58, 0x4C, 0x62, 0x69, 0x78, 0x00,
+		};
+		o->led.segments[0] = decoded[value >> 4];
+		o->led.segments[1] = decoded[value & 0x0F];
+	}
 	if (o->chessRom && !(p1 & 0x40) && !(p1 & 0x11) && (a & 0x80)) {
 		o2ChessRun(o, o->m.dot);
 		o->m.chess.toModule = value;
@@ -988,6 +997,19 @@ static void portOut(struct O2* o, unsigned port, uint8_t value) {
 		o2ChessPort(o, value);
 		o2ComputerPort(o, value);
 	}
+	// The Videopac's Service Test cartridge: its digit latches the BUS, inverted, as P10 falls; P11 low
+	// lights its point
+	if (o->ledDigits == 1 && port == 0) {
+		o->led.bus = value;
+	}
+	if (o->ledDigits == 1 && port == 1) {
+		uint8_t segments = o->led.segments[0];
+		if (o->led.p1 & ~value & 1) {
+			segments = (uint8_t) ~o->led.bus;
+		}
+		o->led.segments[0] = (uint8_t) ((segments & 0x7F) | (~value & 2) << 6);
+		o->led.p1 = value;
+	}
 }
 
 // The Videopac+'s 8243: ports 4 and 5 the EF9340's colours that put CX high, 6 and 7 the 8245's that
@@ -1036,6 +1058,12 @@ bool o2Load(struct O2* o, const uint8_t* cart, size_t size) {
 	static const uint32_t latchBoard12K[] = { 0xD94D4109, 0xBE11157C };
 	uLong const crc = crc32(0, cart, (uInt) size);
 	o->board = size == 0x4000 ? O2_BOARD_LATCH : size % 0xC00 == 0 ? O2_BOARD_PAGES : O2_BOARD_ROM;
+	// The Service Test cartridges: the Videopac's, 2K with a digit; the Videopac+'s, 8K on the 16K
+	// board (so seen twice there) with two
+	o->ledDigits = size == 0x800 && crc == 0x3FB92BF1 ? 1 : size == 0x2000 && crc == 0xB72B1494 ? 2 : 0;
+	if (o->ledDigits == 2) {
+		o->board = O2_BOARD_LATCH;
+	}
 	for (size_t i = 0; size == 0x1000 && i < sizeof(dataBoard) / sizeof(*dataBoard); i++) {
 		if (crc == dataBoard[i]) {
 			o->board = O2_BOARD_DATA;
@@ -1055,6 +1083,9 @@ bool o2Load(struct O2* o, const uint8_t* cart, size_t size) {
 		// The 4K ROM at $0000 and again at $1000, the 8K one at $2000
 		memcpy(o->cart, cart, 0x1000);
 		memcpy(o->cart + 0x1000, cart, 0x3000);
+	} else if (o->board == O2_BOARD_LATCH && size == 0x2000) {
+		memcpy(o->cart, cart, 0x2000);
+		memcpy(o->cart + 0x2000, cart, 0x2000);
 	} else {
 		memcpy(o->cart, cart, size);
 	}
@@ -1091,6 +1122,7 @@ void o2Unload(struct O2* o) {
 	o2TapeEject(o);
 	o->plus = o->bPin = false;
 	o->console = O2_CONSOLE_ODYSSEY2;
+	o->ledDigits = 0;
 }
 
 bool o2PlugVoice(struct O2* o, const uint8_t* chip, const uint8_t* rom, const uint8_t* extra, size_t extraSize) {
@@ -1140,6 +1172,10 @@ bool o2ForPlus(const uint8_t* cart, size_t size) {
 	return false;
 }
 
+bool o2ForPal(const uint8_t* cart, size_t size) {
+	return size == 0x800 && crc32(0, cart, 0x800) == 0x3FB92BF1;
+}
+
 int o2PlusConsole(const uint8_t* cart, size_t size) {
 	// MAME's list (0.289): the Videopac+ games Brandt published, for its Jopac; and the Odyssey³'s
 	// prototypes, which "won't work properly on European VP+ consoles"
@@ -1180,6 +1216,7 @@ void o2Power(struct O2* o) {
 	// The 8243's ports start high
 	o->m.plus.mixPlus = o->m.plus.mix8245 = 0xFF;
 	o->dotFraction = 0;
+	memset(&o->led, 0, sizeof(o->led));
 	o2ChessPower(o);
 	o2ComputerPower(o);
 }
@@ -1269,7 +1306,7 @@ static const char stateMagic[8] = { 'A', 'R', 'Q', 'O', '2', 'S', 'T', '2' };
 // them (so the others' states are as they were)
 size_t o2StateSize(const struct O2* o) {
 	return sizeof(stateMagic) + sizeof(struct O2Machine) + (o->console == O2_CONSOLE_JOPAC ? sizeof(o->dotFraction) : 0) +
-		(o->computerRom ? sizeof(o->computer) : 0);
+		(o->computerRom ? sizeof(o->computer) : 0) + (o->ledDigits ? sizeof(o->led) : 0);
 }
 
 void o2SaveState(const struct O2* o, uint8_t* out) {
@@ -1282,6 +1319,10 @@ void o2SaveState(const struct O2* o, uint8_t* out) {
 	}
 	if (o->computerRom) {
 		memcpy(out, &o->computer, sizeof(o->computer));
+		out += sizeof(o->computer);
+	}
+	if (o->ledDigits) {
+		memcpy(out, &o->led, sizeof(o->led));
 	}
 }
 
@@ -1298,6 +1339,10 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 	}
 	if (o->computerRom) {
 		memcpy(&o->computer, more, sizeof(o->computer));
+		more += sizeof(o->computer);
+	}
+	if (o->ledDigits) {
+		memcpy(&o->led, more, sizeof(o->led));
 	}
 	o2CpuLoaded(&o->m.cpu);
 	o2VoiceLoaded(&o->m.voice.chip);
@@ -1344,6 +1389,12 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 // - The board of Videopac 31 and 40 (O2_BOARD_DATA) is known only from MAME's 4in1.cpp: no document
 //   or other source has it. So are the 16K board (rally.cpp), with how the 12K dumps sit on it (MAME's
 //   software list loads them at $0000 and again at $1000), and the 12K homebrew's (ktaa.cpp).
+// - The Service Test cartridges' LEDs are known only from MAME's test.cpp and rally.cpp: the
+//   Videopac's digit latches the inverted BUS as P10 falls, P11 low lighting its point; the
+//   Videopac+'s two sit on the 16K board and take a write's nibbles, through 7448 decoders, while P11
+//   is low. Which console the plain one is for isn't written down either: it's in MAME's Videopac
+//   (European) list, and its character screen, timed by the event counter, only holds together at the
+//   8245's line rate, so it runs on the Videopac.
 // - The C52, the Jopac and the Odyssey³: no Philips or Brandt document for them has been found. Their
 //   clocks, BIOSes and chips are MAME's odyssey2.cpp's: the C52 a Videopac whose 17.812 MHz crystal runs
 //   both the 8048 (over 3) and the 8245 (over 5), so 18 dots a cycle at a dot clock 0.44% faster; the

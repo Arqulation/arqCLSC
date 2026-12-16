@@ -41,9 +41,10 @@ enum { SCV_COLORS = 16 };
 enum { SCV_SOUND_MAX = 2 * SCV_PAL_LINES };
 // The cartridges, as MAME's list has them: ROM of 8K, 16K or 32K (repeated through 8000-FF7F); 32K with
 // 8K of RAM at E000-FF7F while PC5 is high; 64K or 128K in banks of 32K by PC5 (and PC6); 128K with 4K of
-// RAM at F000-FF7F while PC6 is high
+// RAM at F000-FF7F while PC6 is high; or none in the slot
 enum {
-	SCV_CART_8K, SCV_CART_16K, SCV_CART_32K, SCV_CART_32K_RAM, SCV_CART_64K, SCV_CART_128K, SCV_CART_128K_RAM
+	SCV_CART_8K, SCV_CART_16K, SCV_CART_32K, SCV_CART_32K_RAM, SCV_CART_64K, SCV_CART_128K, SCV_CART_128K_RAM,
+	SCV_CART_NONE
 };
 
 // What's saved: everything but the ROMs
@@ -125,7 +126,8 @@ bool scvKnows(const uint8_t* rom, size_t size);
 // False for a ROM that's empty or larger than 128K. A set in two parts is its files in name order, joined
 // with nothing between: two of 32K make 64K, as they're loaded; 32K and then 8K (40K) are laid out as MAME
 // does, the 8K at E000 in the second bank. The ROM, the BIOS (4K), the character ROM (1K) and the sound
-// chip's program (1K, little-endian words) are copied.
+// chip's program (1K, little-endian words) are copied. A NULL ROM (size 0) leaves the slot empty, so the
+// console shows its own picture.
 bool scvLoad(struct Scv*, const uint8_t* rom, size_t size, const uint8_t* bios, const uint8_t* chr,
 	const uint8_t* soundProgram);
 void scvUnload(struct Scv*);

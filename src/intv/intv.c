@@ -1417,8 +1417,9 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 // write $aaaa to $bbbb; [bankswitch] lines "$aaaa - $bbbb" bank-switch them, and read them. Numbers are
 // hex, and ";" starts a comment. jzIntv's additions: "PAGE n" after a mapping for ROM switched the ECS's
 // way, "RAM 8" or "RAM 16" for RAM's width, "WOM" for memory only written, and [vars] lines "name = value"
-// (decimal) for what the game needs: ecs (1 needs it) or ecs_compat (3 needs it), voice_compat (3 needs
-// the Intellivoice), jlp or jlp_accel (the JLP board's mode, 0-3) and jlp_flash (its sectors).
+// (decimal) for what the game needs: ecs (anything but 0 needs it, as as1600 reads it) or ecs_compat (3
+// needs it), voice_compat (3 needs the Intellivoice), jlp or jlp_accel (the JLP board's mode, 0-3) and
+// jlp_flash (its sectors).
 
 enum { CFG_NONE, CFG_MAPPING, CFG_PRELOAD, CFG_MEMATTR, CFG_BANKSWITCH, CFG_VARS };
 
@@ -1553,7 +1554,8 @@ bool intvLayoutFromCfg(const uint8_t* data, size_t size, const char* cfg, size_t
 					continue;
 				}
 				if (i == 0) {
-					layout->ecs = value == 1;
+					// as1600's ecs: 0 tolerates the ECS, anything else needs it
+					layout->ecs = value != 0;
 				} else if (i == 1) {
 					layout->ecs = value == 3;
 				} else if (i == 2) {
