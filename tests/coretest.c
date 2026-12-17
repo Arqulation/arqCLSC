@@ -338,6 +338,32 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 		(id == RETRO_DEVICE_ID_JOYPAD_RIGHT && frame % 240 < 120) || (id == RETRO_DEVICE_ID_JOYPAD_A && frame % 60 < 20));
 }
 
+// CORETEST_CHEAT="code|code": cheats set on, each at its index (from 0), before the first frame;
+// CORETEST_CHEAT_OFF=frame turns them off before that frame, CORETEST_CHEAT_RESET=frame resets them
+static void (*cheatSet)(unsigned, bool, const char*);
+static void (*cheatReset)(void);
+
+static void cheats(bool on) {
+	const char* list = getenv("CORETEST_CHEAT");
+	for (unsigned index = 0; list && *list; index++) {
+		const char* bar = strchr(list, '|');
+		size_t const length = bar ? (size_t) (bar - list) : strlen(list);
+		char code[1024];
+		snprintf(code, sizeof(code), "%.*s", (int) length, list);
+		cheatSet(index, on, code);
+		list = bar ? bar + 1 : NULL;
+	}
+}
+
+static void cheatsAt(unsigned at) {
+	if (getenv("CORETEST_CHEAT_OFF") && at == (unsigned) atoi(getenv("CORETEST_CHEAT_OFF"))) {
+		cheats(false);
+	}
+	if (getenv("CORETEST_CHEAT_RESET") && at == (unsigned) atoi(getenv("CORETEST_CHEAT_RESET"))) {
+		cheatReset();
+	}
+}
+
 #define SYM(name) typeof(&name) p_##name = (typeof(&name)) dlsym(core, #name)
 
 int main(int argc, char** argv) {
@@ -367,6 +393,10 @@ int main(int argc, char** argv) {
 	SYM(retro_deinit);
 	SYM(retro_set_controller_port_device);
 	SYM(retro_get_memory_data);
+	SYM(retro_cheat_set);
+	SYM(retro_cheat_reset);
+	cheatSet = p_retro_cheat_set;
+	cheatReset = p_retro_cheat_reset;
 	// Some cores set up in retro_init what the other callbacks use
 	p_retro_set_environment(environment);
 	p_retro_init();
@@ -414,6 +444,7 @@ int main(int argc, char** argv) {
 	}
 	struct retro_system_av_info av;
 	p_retro_get_system_av_info(&av);
+	cheats(true);
 	// CORETEST_BENCH=frames: just the time retro_run takes for that many frames (the picture and sound
 	// not hashed, the controller only as CORETEST_HOLD says)
 	if (getenv("CORETEST_BENCH")) {
@@ -423,6 +454,7 @@ int main(int argc, char** argv) {
 		struct timespec t0, t1;
 		clock_gettime(CLOCK_MONOTONIC, &t0);
 		for (frame = 0; frame < (unsigned) frames; frame++) {
+			cheatsAt(frame);
 			p_retro_run();
 		}
 		clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -445,6 +477,7 @@ int main(int argc, char** argv) {
 		} else if (diskAt && disk.set_eject_state && frame == diskAt + 60) {
 			disk.set_eject_state(false);
 		}
+		cheatsAt(frame);
 		p_retro_run();
 	}
 	dumpingSound = false;
@@ -464,6 +497,7 @@ int main(int argc, char** argv) {
 		static uint32_t frameHashes[120];
 		bool told = false;
 		for (frame = start; frame < start + 120; frame++) {
+			cheatsAt(frame);
 			p_retro_run();
 			// The first frame where the replay's picture differs, and where in it
 			uint32_t* h = &frameHashes[frame - start];

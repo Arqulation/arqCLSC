@@ -846,6 +846,13 @@ static uint8_t* expByte(struct Astro* o, uint16_t a, bool* guarded) {
 	}
 }
 
+// The expansion board's RAM byte at an address, NULL for none (for the frontend's cheats, which the
+// protect switch doesn't stop)
+uint8_t* astroExpRam(struct Astro* o, uint16_t a) {
+	bool guarded;
+	return a >= 0x5000 ? expByte(o, a, &guarded) : NULL;
+}
+
 static uint8_t expRead(struct Astro* o, uint16_t a) {
 	bool guarded;
 	uint8_t const* const p = expByte(o, a, &guarded);

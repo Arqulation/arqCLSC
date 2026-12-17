@@ -208,6 +208,8 @@ uint8_t astroWantsBoard(const uint8_t* rom, size_t size);
 // 256K and 512K; the cartridge may be left out (the BIOS's own games); both are copied
 bool astroLoad(struct Astro*, const uint8_t* bios, size_t biosSize, const uint8_t* rom, size_t romSize);
 void astroUnload(struct Astro*);
+// The expansion board's RAM byte at an address of 5000-FFFF, NULL for none
+uint8_t* astroExpRam(struct Astro*, uint16_t address);
 // The expansion board plugged in (ASTRO_EXP_*), before astroPower; false without the memory
 bool astroPlug(struct Astro*, uint8_t board);
 void astroPower(struct Astro*);

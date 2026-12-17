@@ -336,6 +336,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   Intellivision's and an Odyssey²'s.
 - Power-On Memory: RAM starts clear, or with Random as real RAM comes up, its contents undefined, for
   testing homebrew the way the hardware runs it (see below).
+- Cheats that write RAM, on every console: `AAAA:VV` at the CPU's address (`AAAA:VVVV` on the
+  Intellivision), several joined by `+` (see [Cheats](#cheats)).
 
 ## Controls
 
@@ -648,6 +650,46 @@ are coloured. It also lines up with the picture whatever the frontend's scaling,
 settings, needs no overlay configuration files for each game, and shows in screenshots, recordings and
 every frontend, the standalone app included.
 
+## Cheats
+
+The frontend's cheats (RetroArch's Cheats menu, a `.cht` file's codes for the core, its "Emulator"
+handler) write RAM before every frame. A code is `AAAA:VV`: VV (hex) written at address AAAA (hex),
+the address the console's own CPU writes that RAM at. On the Intellivision, with its 16-bit words,
+it's `AAAA:VVVV`. `AAAA VV`, `AAAA=VV` and the six digits `AAAAVV` alone (eight, `AAAAVVVV`, on the
+Intellivision) are read too, as arqMOS reads them, and several writes are joined by `+` (or put on
+lines of their own) in one code. A value wider than the RAM it goes to keeps its low bits (8 for the
+Intellivision's 8-bit RAM, as many as a cartridge's narrower RAM has). A code that isn't understood,
+or that writes where there's no RAM, is left out with a message saying so.
+
+Cheats are written at the same point of every frame, before the console runs it, so run-ahead,
+rewind and replays see the same; they aren't kept in save states (the frontend sets them again),
+and like any frontend's cheats they make a netplay session's machines differ unless every player has
+the same ones on. Turning one off stops its writes; RAM keeps what it last held until the game writes
+it again. Only RAM is written: there are no patches to a cartridge's ROM (Game Genie style codes).
+With no cheat on, the core does nothing for them each frame but test one flag.
+
+RetroArch's cheat search goes through the memory the core gives it (`retro_get_memory_data`, or
+the RAM marked as system RAM in its memory map), an offset into that, not always the CPU's address.
+What a code writes, and how to turn a search's offset into its address:
+
+| Console | Where codes write (CPU addresses) | Search offset to address |
+| --- | --- | --- |
+| Intellivision | $0100-$01EF (8-bit), $0200-$035F, a cartridge's RAM where it's mapped, the Intellicart's RAM pages, GRAM at $3800-$39FF (8-bit), the ECS's RAM at $4000-$47FF (8-bit), the JLP's RAM at $8040-$9F7F, the TutorVision's at $0360-$03FF | offset / 4 (each word at 4 times its address) |
+| Odyssey², Videopac+ | 00-3F: the 8048's own 64 bytes; 40-BF: the 128 bytes of RAM it reaches with MOVX (its 00-7F) | the same |
+| Adventure Vision | 00-3F: the 8048's own 64 bytes; 40-43F: the 1K (its 000-3FF) | the same |
+| Arcadia 2001 | 1800-18FF and 1A00-1AFF, and their mirrors | 1800 + offset (offsets 000-0FF and 200-2FF) |
+| VC 4000 | a cartridge's RAM at 1800-1BFF (1000 and up, mirrored), the PVI's bytes at 1F00-1FBF | 1800 + offset |
+| PV-1000 | B800-BFFF (and its mirrors from 8000) | B800 + offset |
+| Channel F | 00-3F: the F8's 64 bytes of scratchpad (its register numbers, beside the address space); a cartridge's RAM at 2800-2FFF | the same (the search sees the scratchpad) |
+| Astrocade | 4000-4FFF; an expansion board's RAM where it's mapped | 4000 + offset |
+| Studio II | 0800-09FF (the Visicom's 1000-10FF, and its colour planes at 1100 and 1300); the MPT-02's colour RAM at 0B00-0B3F (3 bits) | 0800 + offset (1000 + offset on the Visicom) |
+| Vectrex | C800-CFFF (the 1K twice); a cartridge's RAM where it has it | C800 + offset |
+| Super Cassette Vision | FF80-FFFF: the CPU's 128 bytes; the video RAM at 2000-33FF; a cartridge's RAM (E000 or F000 up) | FF80 + offset (the search sees the CPU's RAM) |
+| Cassette Vision | 00-7F: the chip's 128 RAM words (7 bits) | the same |
+
+The 8048's, the F8's and the uPD777's RAM are beside their CPUs' address spaces (reached by register
+or by their own instructions), so those consoles' codes number it as the search does.
+
 ## Building
 
     git submodule update --init
@@ -788,8 +830,11 @@ says which files the table knows.
   only with files jzIntv's converters made; scrambled ones aren't read.
 - The TutorVision follows jzIntv's notes alone (MAME doesn't have it), and wasn't checked with its ROMs,
   which weren't on hand. The PAL console's colours are jzIntv's, not measured from a console.
-- Of jzIntv's other features, its Emu-Link calls to the emulator, its cheats, its own palette files and
-  its PC adapters for real hand controllers aren't there.
+- Of jzIntv's other features, its Emu-Link calls to the emulator, its own palette files and its PC
+  adapters for real hand controllers aren't there. Its cheats are pokes on a key press; here a code
+  holds its value every frame (see [Cheats](#cheats)).
+- Cheats write RAM only, not a cartridge's ROM; the Keyboard Component's RAM, the LTO Flash's and the
+  Channel F's 2102 cartridges' bits (reached through ports) can't be written by a code.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.

@@ -2603,6 +2603,287 @@ static void runPv(void) {
 	video_cb(video, PV_WIDTH, PV_HEIGHT, PV_WIDTH * sizeof(uint16_t));
 }
 
+// --- Cheats: the frontend's codes, each AAAA:VV (AAAA:VVVV on the Intellivision), several joined by +
+// or new lines, written into RAM before every frame. AAAA is the address the console's CPU writes the
+// RAM at (on the 8048 consoles and the Channel F, whose RAM is beside the CPU's address space, its
+// place in the RAM retro_get_memory_data gives; the README's Cheats section has each console's).
+// They're kept by the frontend's index and parsed again when one changes, as arqGEN does (the format is
+// arqMOS's); save states don't hold them, and nothing else is changed by them. RetroArch's cheat search
+// reads the RAM retro_get_memory_data gives, or with a memory map only the parts marked system RAM (its
+// cheat_manager.c), so its offsets are these addresses only where that RAM is laid out as the CPU sees
+// it. jzIntv's cheats (its doc/jzintv/cheat.txt) are pokes of an address and data bound to a key; here
+// a code holds its value every frame instead.
+
+enum { CHEATS_MOST = 256, CHEAT_WRITES = 256 };
+static char* cheatText[CHEATS_MOST];
+static bool cheatOn[CHEATS_MOST];
+static struct {
+	uint16_t address, value;
+} cheatWrites[CHEAT_WRITES];
+static int cheatWriteCount;
+// Whether any cheat is on (the frame's one test), and whether they've changed since last parsed
+static bool cheatsOn, cheatsChanged;
+
+// Where a cheat at a CPU address writes: a byte or a word of RAM and the bits it has; false for an
+// address that isn't RAM. The Intellivision's 8-bit RAM is a byte, its narrower RAM a word with fewer
+// bits.
+struct CheatTarget {
+	uint8_t* byte;
+	uint16_t* word;
+	uint16_t mask;
+};
+
+static bool intvCheatTarget(unsigned a, struct CheatTarget* t) {
+	t->mask = 0xFFFF;
+	if (a >= 0x100 && a < 0x1F0) {
+		t->byte = &intv.m.ram8[a - 0x100];
+		return true;
+	}
+	if (a >= 0x200 && a < 0x360) {
+		t->word = &intv.m.ram16[a - 0x200];
+		return true;
+	}
+	if (a >= 0x360 && a < 0x400 && intv.lowRam) {
+		t->word = &intv.low[a - 0x360];
+		return true;
+	}
+	if (a >= intv.layout.ramAddress && intv.layout.ramBits && a - intv.layout.ramAddress < intv.layout.ramWords &&
+		a - intv.layout.ramAddress < intv.layout.ramSpan) {
+		t->word = &intv.m.cartRam[a - intv.layout.ramAddress];
+		t->mask = (uint16_t) ((1u << intv.layout.ramBits) - 1);
+		return true;
+	}
+	unsigned const page = a >> 8;
+	if (intv.icartSaved && (intv.layout.icartPage[page] & INTV_ICART_WRITE) && !(intv.layout.icartBanked >> (page >> 3) & 1)) {
+		t->word = &intv.icart[a];
+		t->mask = intv.layout.icartPage[page] & INTV_ICART_NARROW ? 0xFF : 0xFFFF;
+		return true;
+	}
+	if (a >= 0x3800 && a < 0x3A00 && intv.gram) {
+		t->byte = &intv.gram[a & intv.gramAddressMask];
+		return true;
+	}
+	if (a >= 0x4000 && a < 0x4800 && intv.ecs) {
+		t->byte = &intv.m.ecsRam[a - 0x4000];
+		return true;
+	}
+	if (a >= 0x8040 && a < 0x9F80 && intv.layout.jlp) {
+		t->word = &intv.m.jlp[a - 0x8000];
+		return true;
+	}
+	return false;
+}
+
+static bool cheatTarget(unsigned a, struct CheatTarget* t) {
+	t->byte = NULL;
+	t->word = NULL;
+	t->mask = 0xFF;
+	switch (machine) {
+	case MACHINE_INTV:
+		return intvCheatTarget(a, t);
+	case MACHINE_O2:
+		// The 8048's 64 bytes at 00-3F, then the 128 it reaches with MOVX at 40-BF
+		t->byte = a < 0x40 ? &o2.m.cpu.ram[a] : a < 0xC0 ? &o2.m.ram[a - 0x40] : NULL;
+		break;
+	case MACHINE_AV:
+		// The 8048's 64 bytes at 00-3F, then the 1K at 40-43F
+		t->byte = a < 0x40 ? &av.m.cpu.ram[a] : a < 0x440 ? &av.m.ram[a - 0x40] : NULL;
+		break;
+	case MACHINE_ARC: {
+		// The two 256-byte RAMs in the UVI's 1K (1800-18FF and 1A00-1AFF), wherever the 2650 sees it
+		bool uvi;
+		if (arc.model == ARC_PALLADIUM) {
+			uvi = (a & 0x7C00) == 0x1800;
+		} else {
+			unsigned const piece = (a & 0x3FFF) >> 12;
+			uvi = a < 0x8000 && (piece == 1 || (piece == 3 && arc.romSize <= 0x2000));
+		}
+		unsigned const which = a >> 8 & 3;
+		if (uvi && (which == 0 || which == 2)) {
+			t->byte = &arc.m.ram[(which ? 0x100 : 0) | (a & 0xFF)];
+		}
+		break;
+	}
+	case MACHINE_VC: {
+		// The PVI's bytes below its I/O ones (1F00-1FBF), and a cartridge's RAM, as the 2650 sees them
+		unsigned const b = a & 0x1FFF;
+		if (a >= 0x8000) {
+			break;
+		}
+		if ((b & 0x1700) == 0x1700) {
+			t->byte = (b & 0xFF) < 0xC0 ? &vc.m.pvi[b & 0xFF] : NULL;
+		} else if ((b & 0x1700) != 0x1600 && (vc.cart == VC_CART_CHESS ? b >= 0x1800 : vc.cart == VC_CART_RAM && b >= 0x1000)) {
+			t->byte = &vc.m.ram[b & 0x3FF];
+		}
+		break;
+	}
+	case MACHINE_PV:
+		t->byte = a >= 0x8000 && a < 0xC000 ? &pv.m.ram[a & 0x7FF] : NULL;
+		break;
+	case MACHINE_CHF:
+		// The scratchpad's 64 bytes at 00-3F (beside the F8's address space), and a cartridge's RAM at
+		// 2800-2FFF
+		if (a < 0x40) {
+			t->byte = &chf.m.cpu.r[a];
+		} else if (a >= 0x2800 && a < 0x3000 &&
+			(chf.cart == CHF_CART_RAM || chf.cart == CHF_CART_MULTI || chf.cart == CHF_CART_MULTI_OLD)) {
+			t->byte = &chf.m.ram[a & 0x7FF];
+		}
+		break;
+	case MACHINE_ASTRO:
+		t->byte = a >= 0x4000 && a < 0x5000 ? &astro.m.ram[a & 0xFFF] : astroExpRam(&astro, (uint16_t) a);
+		break;
+	case MACHINE_S2:
+		// The pages the 1802's writes reach, and the MPT-02's colour RAM (3 bits)
+		if (s2.writes[a >> 8 & 0xFF]) {
+			t->byte = &s2.writes[a >> 8 & 0xFF][a & 0xFF];
+		} else if (s2.model == S2_MPT02 && (a & 0xFC0) == 0xB00) {
+			t->byte = &s2.m.color[a & 0x3F];
+			t->mask = 7;
+		}
+		break;
+	case MACHINE_VX:
+		// The 1K at C800 (twice), and a cartridge's RAM where it has it
+		if (a >= 0xC800 && a < 0xD000) {
+			t->byte = &vx.m.ram[a & 0x3FF];
+		} else if (a < 0x8000 && a >= vx.ramFrom && a < vx.ramTo) {
+			t->byte = &vx.rom[a];
+		}
+		break;
+	case MACHINE_SCV:
+		// The CPU's 128 bytes at FF80, a cartridge's RAM, and the video chip's RAM (2000-33FF, repeated
+		// through 0000-7FFF above the BIOS)
+		if (a >= 0xFF80) {
+			t->byte = &scv.m.cpu.ram[a - 0xFF80];
+		} else if (a >= 0xE000 && scv.cart == SCV_CART_32K_RAM) {
+			t->byte = &scv.m.cartRam[a - 0xE000];
+		} else if (a >= 0xF000 && scv.cart == SCV_CART_128K_RAM) {
+			t->byte = &scv.m.cartRam[a - 0xF000];
+		} else if (a >= 0x1000 && a < 0x8000 && (a & 0x1FFF) < 0x1400) {
+			t->byte = &scv.m.vram[a & 0x1FFF];
+		}
+		break;
+	case MACHINE_CV:
+		// The chip's 128 words, a byte each with 7 bits
+		if (a < 0x80) {
+			t->byte = &cv.m.ram[a >> 2][a & 3];
+			t->mask = 0x7F;
+		}
+		break;
+	}
+	return t->byte != NULL;
+}
+
+// A code's writes into the list: false if it isn't understood (bad is then 1) or one isn't RAM (2)
+static bool cheatParse(const char* code, int* bad) {
+	unsigned const valueDigits = machine == MACHINE_INTV ? 4 : 2;
+	while (*code) {
+		while (*code == ' ' || *code == '\t' || *code == '+' || *code == '\n' || *code == '\r' || *code == ',' || *code == ';') {
+			code++;
+		}
+		if (!*code) {
+			break;
+		}
+		char* end;
+		unsigned long address = strtoul(code, &end, 16), value;
+		if ((size_t) (end - code) == 4 + valueDigits && !isspace((unsigned char) *code) && *code != '-') {
+			value = address & (valueDigits == 4 ? 0xFFFF : 0xFF);
+			address >>= 4 * valueDigits;
+		} else if (end - code >= 1 && end - code <= 4 && *code != '-' && (*end == ':' || *end == ' ' || *end == '=')) {
+			const char* digits = end + 1;
+			value = strtoul(digits, &end, 16);
+			if (end == digits || (size_t) (end - digits) > valueDigits || !isxdigit((unsigned char) *digits)) {
+				*bad = 1;
+				return false;
+			}
+		} else {
+			*bad = 1;
+			return false;
+		}
+		struct CheatTarget t;
+		if (!cheatTarget((unsigned) address, &t)) {
+			*bad = 2;
+			return false;
+		}
+		if (cheatWriteCount < CHEAT_WRITES) {
+			cheatWrites[cheatWriteCount].address = (uint16_t) address;
+			cheatWrites[cheatWriteCount++].value = (uint16_t) value;
+		}
+		code = end;
+		while (*code == ' ' || *code == '\t') {
+			code++;
+		}
+		if (*code && *code != '+' && *code != '\n' && *code != '\r' && *code != ',' && *code != ';') {
+			*bad = 1;
+			return false;
+		}
+	}
+	return true;
+}
+
+// Before a frame: the codes parsed again if they've changed, then written. A target is found each
+// frame, as an option's reset can move what's behind an address (an expansion board, a TutorVision).
+static void cheatsApply(void) {
+	if (cheatsChanged) {
+		cheatsChanged = false;
+		cheatWriteCount = 0;
+		int bad = 0;
+		for (int i = 0; i < CHEATS_MOST; i++) {
+			if (cheatOn[i] && cheatText[i]) {
+				int const before = cheatWriteCount;
+				if (!cheatParse(cheatText[i], &bad)) {
+					// A code with a part that's wrong is left out whole
+					cheatWriteCount = before;
+				}
+			}
+		}
+		if (bad) {
+			struct retro_message message = { bad == 2 ? "arqCLSC: a cheat's address isn't RAM on this console" : machine == MACHINE_INTV
+				? "arqCLSC: a cheat code wasn't understood (AAAA:VVVV writes VVVV to RAM at AAAA)"
+				: "arqCLSC: a cheat code wasn't understood (AAAA:VV writes VV to RAM at AAAA)", 240 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		}
+	}
+	for (int i = 0; i < cheatWriteCount; i++) {
+		struct CheatTarget t;
+		if (cheatTarget(cheatWrites[i].address, &t)) {
+			if (t.word) {
+				*t.word = (uint16_t) (cheatWrites[i].value & t.mask);
+			} else {
+				*t.byte = (uint8_t) (cheatWrites[i].value & t.mask);
+			}
+		}
+	}
+}
+
+static void cheatsForget(void) {
+	for (int i = 0; i < CHEATS_MOST; i++) {
+		free(cheatText[i]);
+		cheatText[i] = NULL;
+		cheatOn[i] = false;
+	}
+	cheatWriteCount = 0;
+	cheatsOn = cheatsChanged = false;
+}
+
+void retro_cheat_reset(void) {
+	cheatsForget();
+}
+
+void retro_cheat_set(unsigned index, bool enabled, const char* code) {
+	if (index >= CHEATS_MOST) {
+		return;
+	}
+	free(cheatText[index]);
+	cheatText[index] = code ? strdup(code) : NULL;
+	cheatOn[index] = enabled && cheatText[index] != NULL;
+	cheatsOn = false;
+	for (int i = 0; i < CHEATS_MOST; i++) {
+		cheatsOn |= cheatOn[i];
+	}
+	cheatsChanged = true;
+}
+
 void retro_run(void) {
 	input_poll_cb();
 	bool updated = false;
@@ -2610,6 +2891,9 @@ void retro_run(void) {
 		readOptions();
 	}
 	oskInput();
+	if (cheatsOn) {
+		cheatsApply();
+	}
 	if (machine == MACHINE_AV) {
 		runAv();
 		return;
@@ -4498,6 +4782,7 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 }
 
 void retro_unload_game(void) {
+	cheatsForget();
 	if (loaded && machine == MACHINE_O2) {
 		keepTape();
 		o2Unload(&o2);
@@ -4672,15 +4957,6 @@ static bool unserializeMachine(const void* data, size_t size) {
 	}
 	refreshAchievementMemory();
 	return true;
-}
-
-void retro_cheat_reset(void) {
-}
-
-void retro_cheat_set(unsigned index, bool enabled, const char* code) {
-	(void) index;
-	(void) enabled;
-	(void) code;
 }
 
 // The memory rcheevos reads, by the regions it knows an Intellivision's by (it has no memory map)
