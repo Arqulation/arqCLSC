@@ -335,6 +335,12 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_clsc_channel_intv_a", "Channel A", NULL, "The PSG's first channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_intv_b", "Channel B", NULL, "The PSG's second channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_intv_c", "Channel C", NULL, "The PSG's third channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_vx_a", "Channel A", NULL, "The PSG's first channel, its tone and the noise mixed into it.", NULL,
+		"advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_vx_b", "Channel B", NULL, "The PSG's second channel, its tone and the noise mixed into it.", NULL,
+		"advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_vx_c", "Channel C", NULL, "The PSG's third channel, its tone and the noise mixed into it.", NULL,
+		"advanced", CHANNEL_VALUES, "On" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 
@@ -354,10 +360,12 @@ static struct retro_core_options_v2 options = { categories, optionDefinitions };
 static bool showOptions(void) {
 	bool const channels = optionIs(environ_cb, "arq_clsc_channel_selection", "On");
 	for (const struct retro_core_option_v2_definition* d = optionDefinitions; d->key; d++) {
-		bool show = strncmp(d->key, "arq_clsc_channel_intv_", 22) || (channels && machine == MACHINE_INTV);
-		// The channel switches are the Intellivision's PSG's
-		bool const intvOnes = !strncmp(d->key, "arq_clsc_intv_", 14) || !strncmp(d->key, "arq_clsc_channel_", 17);
-		if (loaded && ((intvOnes && machine != MACHINE_INTV) || (!strncmp(d->key, "arq_clsc_o2_", 12) && machine != MACHINE_O2) ||
+		bool show = (strncmp(d->key, "arq_clsc_channel_intv_", 22) || (channels && machine == MACHINE_INTV)) &&
+			(strncmp(d->key, "arq_clsc_channel_vx_", 20) || (channels && machine == MACHINE_VX));
+		// The channel switches are the Intellivision's PSG's and the Vectrex's, Channel Selection for those two
+		bool const intvOnes = !strncmp(d->key, "arq_clsc_intv_", 14) || !strncmp(d->key, "arq_clsc_channel_intv_", 22);
+		if (loaded && ((intvOnes && machine != MACHINE_INTV) ||
+			(!strcmp(d->key, "arq_clsc_channel_selection") && machine != MACHINE_INTV && machine != MACHINE_VX) || (!strncmp(d->key, "arq_clsc_o2_", 12) && machine != MACHINE_O2) ||
 			(!strncmp(d->key, "arq_clsc_arc_", 13) && machine != MACHINE_ARC) ||
 			(!strncmp(d->key, "arq_clsc_chf_", 13) && machine != MACHINE_CHF) ||
 			(!strncmp(d->key, "arq_clsc_s2_", 12) && (machine != MACHINE_S2 || s2.model == S2_VISICOM)) ||
@@ -1230,6 +1238,15 @@ static void readOptions(void) {
 		}
 	}
 	intv.muted = muted;
+	muted = 0;
+	for (int i = 0; i < 3; i++) {
+		char key[40];
+		snprintf(key, sizeof(key), "arq_clsc_channel_vx_%s", channels[i]);
+		if (selecting && optionIs(environ_cb, key, "Off")) {
+			muted |= (uint8_t) (1u << i);
+		}
+	}
+	vx.muted = muted;
 	vc.halfBright = optionIs(environ_cb, "arq_clsc_vc_brightness", "half");
 	bool const fromFile = optionIs(environ_cb, "arq_clsc_palette", "file");
 	if (fromFile != paletteFromFile) {

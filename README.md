@@ -588,7 +588,7 @@ netplay see the same.
 | | Light Pen (Astrocade) | Off, Pointer, Light Gun (no cartridge is known to want one) |
 | | Light Pen Crosshair (Astrocade) | On, Off |
 | Media and Saves | Emu-Link (Intellivision) | Auto, On, Off (Auto: on for a program that makes Emu-Link's calls; Off: SIN does nothing, as on the console; applies on restart) |
-| Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels) |
+| Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels: the Intellivision's A, B and C; the Vectrex's A, B and C, each with the noise mixed into it) |
 
 3D Imager View starts as Left Eye: it shows the games' colours on any screen without glasses. The
 anaglyph gives the depth instead, as red-cyan glasses can't also show the games' colours. Overlay is on,

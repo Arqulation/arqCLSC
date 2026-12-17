@@ -477,8 +477,11 @@ static void fade(struct Vx* o) {
 
 // --- The sound
 
-static inline int32_t levelSum(const struct VxMachine* m, const uint8_t level[3]) {
-	return psgLevels[level[0]] + psgLevels[level[1]] + psgLevels[level[2]] + m->shAudio * DAC_LEVEL;
+// The PSG's channels heard (each its tone and noise) and the DAC's sound
+static inline int32_t levelSum(const struct Vx* o, const uint8_t level[3]) {
+	unsigned const muted = o->muted;
+	return (muted & 1 ? 0 : psgLevels[level[0]]) + (muted & 2 ? 0 : psgLevels[level[1]]) +
+		(muted & 4 ? 0 : psgLevels[level[2]]) + o->m.shAudio * DAC_LEVEL;
 }
 
 // The speech add-on's SP0256-AL2: its own ROM at speech address $1000, nothing else
@@ -562,12 +565,13 @@ static void soundRun(struct Vx* o, int32_t cycle) {
 	m->psgCycle += steps0 * VX_PSG_STEP;
 	uint8_t level[3];
 	vxPsgLevels(&m->psg, level);
-	int32_t sum = levelSum(m, level);
+	int32_t sum = levelSum(o, level);
+	unsigned const heard = ~o->muted & 7u;
 	while (steps) {
-		unsigned run = vxPsgSkip(&m->psg, steps, 7);
+		unsigned run = vxPsgSkip(&m->psg, steps, heard);
 		if (!run) {
 			vxPsgStep(&m->psg, level);
-			sum = levelSum(m, level);
+			sum = levelSum(o, level);
 			run = 1;
 		}
 		steps -= run;
@@ -1381,7 +1385,9 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 //     saturating and through a square root (brightness()); each frame the picture fades by a quarter, a
 //     phosphor's glow. At a larger scale see note 19.
 // 12. The DAC's sound and the PSG's three channels are mixed at fixed levels (the PSG's at half the
-//     Intellivision's scale, a DAC step at 64) through a DC blocker.
+//     Intellivision's scale, a DAC step at 64) through a DC blocker. Channel Selection's switches (muted)
+//     leave a channel, its tone and the noise mixed into it, out of the mix only: the PSG runs as ever
+//     and nothing saved changes.
 // 13. A cartridge whose header has "SRAM" at byte 6 (where the year goes) is RAM over $0000-$7FFF, loaded
 //     with its image and written by the 6809, as MAME's vec_sram slot has it (MAME writes into its image
 //     too, and notes that how much RAM such boards have isn't known); kept in states, not in a save file,

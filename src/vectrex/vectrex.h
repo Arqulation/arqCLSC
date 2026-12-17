@@ -169,6 +169,8 @@ struct Vx {
 	int32_t lineX, lineY, lineTicks;
 	// Whether the pen saw the beam since last asked
 	bool penSaw;
+	// The PSG's channels muted (bit n channel n), for listening to the others: only the sound, not saved
+	uint8_t muted;
 	// The speech add-on's SP0256-AL2 ROM, if given (without it the chip is silent, its handshake the same)
 	bool speechRomIn;
 	uint8_t speechRom[VX_SPEECH_ROM];
