@@ -1231,8 +1231,17 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 
 // Notes on the choices made where GCE published nothing and the data sheets don't reach, and where MAME's
 // vectrex driver (0.289) is followed or not:
-// 1. A frame is a fixed 30,000 cycles (1.5 MHz / 50), the period the executive ROM sets timer 2 to; the
-//    games' own refresh isn't followed (MAME's screen does follow T2's writes).
+// 1. The 6809, the VIA and the PSG run on through the frames without a break, as nothing in the console
+//    has a frame: the beam is drawn as the game moves it, and each game paces its own refresh, most with
+//    the executive's refresh wait (timer 2 at the period kept at $C83D, 30,000 cycles unless the game
+//    sets another; some set 45,000 or 49,152, some a shorter one than their drawing takes, and some
+//    don't wait at all). A frame is a fixed 30,000 cycles of that run (1.5 MHz / 50), the screen shown
+//    as it stands at its end: the beam's light in those cycles over what's left of the earlier light,
+//    faded a quarter a frame (note 11). So a game at another period runs at its own speed (vxrun's DUMP
+//    counts the executive's passes against the period set: 33.3 a second for 45,000, as set), its
+//    refresh drifting through the frames as it drifts past a camera's, and a frame may hold a part of
+//    two of its refreshes or of none (that frame then shows only the fading light, a flicker the screen
+//    has too). MAME instead sets its screen's refresh from timer 2's writes.
 // 2. The scale, the delay and the integrators follow MAME: a DAC step for a cycle moves the beam 550/65536
 //    of a pixel of a 400 by 300 screen; the DAC, the multiplexer's holds, RAMP and ZERO act 8.5 us late
 //    (51 crystal clocks), the blanking (CB2) at once; each integrator takes its input plus the zero

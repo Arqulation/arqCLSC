@@ -14,8 +14,11 @@
 // to each instruction whatever is plugged in (the picture must come out the same). EEPROM names a file
 // holding a cartridge EEPROM's 32 bytes, read first if it's there and written at the end. DUMP names a
 // file to get a line a frame: the frame's number, the 6809's PC, S and CC, the VIA's IFR, IER, ACR, PCR,
-// timer 1 and timer 2, port A and port B, the beam's X and Y, and the imager's disc speed (turns a
-// second) and angle (of 360). SHOTS=n keeps every nth frame's picture too, as picture.ppm.<frame>.
+// timer 1 and timer 2, port A and port B, the beam's X and Y, the imager's disc speed (turns a
+// second) and angle (of 360), the executive's loop count (its word at $C825, which each pass through
+// its refresh wait counts) and the refresh period it sets timer 2 to (cycles, from $C83D): the game's
+// own refresh rate, whatever the frame's. SHOTS=n keeps every nth frame's picture too, as
+// picture.ppm.<frame>.
 // REPLAY=f saves a state after frame f, and once the run ends loads it into a second machine, runs the
 // frames after f again with the same input, and checks each one's picture and sound against the first
 // run's (exit 3 if any differs). SCALE=n draws the picture n times as large (1 to VX_SCALES), LINE=n and
@@ -210,11 +213,12 @@ int main(int argc, char** argv) {
 		}
 		if (dump) {
 			const struct VxMachine* m = &vx.m;
-			fprintf(dump, "%d %04x %04x %02x %02x %02x %02x %02x %04x %04x %02x %02x %d %d %.3f %.1f\n", frame,
+			fprintf(dump, "%d %04x %04x %02x %02x %02x %02x %02x %04x %04x %02x %02x %d %d %.3f %.1f %u %u\n", frame,
 				m->cpu.pc, m->cpu.s, m->cpu.cc, m->via.ifr, m->via.ier, m->via.acr, m->via.pcr, m->via.t1, m->via.t2,
 				m->porta, m->portb, (int) m->beamX, (int) m->beamY,
 				(double) m->discSpeed * VX_HZ / 18446744073709551616.0,
-				(double) m->discAngle * 360.0 / 18446744073709551616.0);
+				(double) m->discAngle * 360.0 / 18446744073709551616.0, (unsigned) (m->ram[0x25] << 8 | m->ram[0x26]),
+				(unsigned) (m->ram[0x3E] << 8 | m->ram[0x3D]));
 		}
 		if (sound) {
 			fwrite(vx.samples, sizeof(int16_t) * 2, (size_t) vx.soundFrames, sound);

@@ -850,7 +850,7 @@ top of `tests/s2run.c`).
 `BIOS=<executive ROM> vxrun <game|-> <frames> [picture.ppm] [sound.raw]` runs the Vectrex the same way
 (`-` for the executive's own game; `INPUT=` lines for the buttons, the sticks and the light pen,
 `ACCESSORY=` for what's in the second port, `EEPROM=` a cartridge EEPROM's file, `DUMP=` a line a frame
-of the CPU's, the VIA's, the beam's and the 3D Imager's state, `SHOTS=n`, `REPLAY=f`, `FOLLOW=1`, `SCALE=n`,
+of the CPU's, the VIA's, the beam's and the 3D Imager's state and the game's refresh count and period, `SHOTS=n`, `REPLAY=f`, `FOLLOW=1`, `SCALE=n`,
 `LINE=n`, `GLOW=n` and `RESCALE=n` to replay a state at another scale; see the top of `tests/vxrun.c`).
 
 `cvrun <set> <frames> [picture.ppm] [sound.raw]` runs a Cassette Vision cartridge (the program and
@@ -988,8 +988,11 @@ says which files the table knows.
   controller's fourth button in the first port doesn't drive FIRQ, though the schematic wires it there,
   as no game here unmasks FIRQ but a prototype test cartridge. Whether a RAM cartridge
   kept its RAM with a battery isn't known, so it doesn't. No overlays come with the core: the picture
-  is white on black until one is given. The screen has no frame of its own, so a frame here is
-  a fixed 30,000 cycles, the time the executive ROM paces its refresh to. One prototype's dump calls into
+  is white on black until one is given. The screen has no frame of its own: the console runs on without
+  a break, each game pacing its refresh with the VIA's timer 2 at the period it sets (some set 45,000
+  or 49,152 cycles rather than the executive's 30,000, and run at that speed), and a frame here is the
+  screen as it stands after each 30,000 cycles, so a game at another period drifts through the frames
+  and may flicker as it does on the screen itself. One prototype's dump calls into
   the middle of an instruction and hangs after about 22 seconds of its attract mode; the other dump of
   the same game plays. A state keeps the picture at its Resolution, so it is larger above 1x (up to 16
   times the picture's 172 KB at 4x, six times that with the 3D Imager); one saved at any Resolution

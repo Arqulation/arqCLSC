@@ -20,9 +20,10 @@
 // GCE published no technical description. From Motorola's 6809 and Rockwell's 6522 data sheets and
 // General Instrument's for the AY-3-8912, with MAME's vectrex driver (BSD-3-Clause, Mathis Rosenhauer)
 // read for how the rest behaves, never for code. Time is counted in cycles of the 6809's E clock, its
-// 6 MHz crystal over 4: 1.5 MHz, the VIA's and the PSG's clock too. The screen has no frame of its own
-// (the executive ROM paces its refresh with the VIA's timer 2, 30,000 cycles); a frame here is a fixed
-// 30,000 cycles, 50 a second.
+// 6 MHz crystal over 4: 1.5 MHz, the VIA's and the PSG's clock too. The screen has no frame of its own:
+// the 6809 and the VIA run on without a break, each game pacing its refresh itself (with timer 2, set by
+// the executive ROM to the period the game asks, 30,000 cycles unless it asks another). A frame here is
+// only what's shown: the screen as it stands after each 30,000 cycles of that run, 50 a second.
 enum { VX_CRYSTAL = 6000000, VX_CPU = 4, VX_HZ = VX_CRYSTAL / VX_CPU, VX_FRAME = VX_HZ / 50 };
 // The beam's time is counted in quarter cycles (crystal clocks), and its analog signals follow the VIA's
 // outputs 51 of them (8.5 us) late
