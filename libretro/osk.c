@@ -232,7 +232,8 @@ void oskUse(const struct OskPage* const* given, unsigned count) {
 		unsigned const next = firstKey[i] + pages[i]->count;
 		firstKey[i + 1] = next > KEYS_MOST ? KEYS_MOST : next;
 	}
-	if (!same) {
+	// A console without pages is closed too, so its state reads as it does after a load
+	if (!same || !count) {
 		closed();
 	}
 }

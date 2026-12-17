@@ -580,7 +580,8 @@ bool arcLoadState(struct Arc* o, const uint8_t* in, size_t size) {
 	// Keep a crafted state's counts in range
 	if (m->pck < 0 || m->pck >= arcLines(o) * ARC_LINE_PCK) m->pck = 0;
 	if (m->row < -1 || m->row > 26) m->row = 26;
-	if (m->rowHeight != 8 && m->rowHeight != 16) m->rowHeight = 16;
+	// 0 is a frame's own value before its first row
+	if (m->rowHeight != 0 && m->rowHeight != 8 && m->rowHeight != 16) m->rowHeight = 16;
 	if (m->rowLine < 0) m->rowLine = INT32_MAX;
 	m->potSel &= 1;
 	m->noise &= 0x1FF;

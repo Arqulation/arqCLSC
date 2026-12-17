@@ -474,7 +474,11 @@ void scvRunFrame(struct Scv* o) {
 	int64_t const frame = (int64_t) lines * 2 * HALF_LINE;
 	m->cpuTime -= frame;
 	m->soundTime -= frame;
+	// Between frames, the values a state's load resets are as it leaves them, so a state saved after a
+	// load is the same as one saved without (a waiting PA write's time is the only one kept)
 	if (m->paPending) m->paTime -= frame;
+	else m->paTime = 0;
+	m->waits = 0;
 	m->frame++;
 }
 
