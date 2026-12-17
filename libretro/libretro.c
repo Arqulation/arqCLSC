@@ -94,11 +94,9 @@ static struct Chf chf;
 static struct Astro astro;
 static struct S2 s2;
 static struct Vx vx;
-// The Vectrex's grey levels as RGB565
-static uint16_t vxGrey[256];
-// The Vectrex's overlay (what each pixel lets through, red, green and blue), and whether it's shown; the
-// 3D imager's picture as shown (VX_VIEW_*); the light pen on the light gun rather than the pointer, and
-// its crosshair shown, where it was last pointed (the picture's pixels, -1 off the screen)
+// The Vectrex's overlay (what each pixel lets through, as red, green and blue planes), and whether it's
+// shown; the 3D imager's picture as shown (VX_VIEW_*); the light pen on the light gun rather than the
+// pointer, and its crosshair shown, where it was last pointed (the picture's pixels, -1 off the screen)
 static uint8_t* vxOverlay;
 static bool vxOverlayOn = true;
 static enum { VX_VIEW_LEFT, VX_VIEW_RIGHT, VX_VIEW_ANAGLYPH, VX_VIEW_SIDE } vxView;
@@ -107,6 +105,11 @@ static int vxAimX = -1, vxAimY = -1;
 // The Vectrex's picture as shown when it's drawn larger than 1x (allocated for its scale: at 1x it's
 // video), the game's path (for its overlay, made again at another scale), and the scale chosen
 static uint16_t* vxFrame;
+// The tiles of the Vectrex's picture as last shown dark all through (each eye's, the imager's two side by
+// side), and whether that's known: not after its buffer is made anew, a view changes or the cross is drawn
+static uint8_t vxShownDark[2][VX_TILES_MOST];
+static bool vxShownKnown;
+
 static char* vxGamePath;
 static unsigned vxScale = 1;
 // The Astrocade's light pen: whether one is in its socket and on what (the pointer or the light gun), whether
@@ -1249,6 +1252,7 @@ static uint8_t* vxOverlayFor(const char* path);
 // The Vectrex's picture drawn at the scale chosen (or the largest there's memory for), its frame and its
 // overlay made for that size
 static void vxUseScale(void) {
+	vxShownKnown = false;
 	unsigned scale = vxScale;
 	while (scale > 1 && !vxSetScale(&vx, scale)) {
 		scale--;
@@ -1263,6 +1267,18 @@ static void vxUseScale(void) {
 	}
 	free(vxOverlay);
 	vxOverlay = vxOverlayFor(vxGamePath);
+	// Kept as three planes (red, green, blue) rather than in pixels, so the picture goes through it in
+	// whole vectors
+	uint8_t* const planes = vxOverlay ? malloc(3 * vx.plane) : NULL;
+	if (planes) {
+		for (size_t i = 0; i < vx.plane; i++) {
+			planes[i] = vxOverlay[3 * i];
+			planes[vx.plane + i] = vxOverlay[3 * i + 1];
+			planes[2 * vx.plane + i] = vxOverlay[3 * i + 2];
+		}
+	}
+	free(vxOverlay);
+	vxOverlay = planes;
 }
 
 static bool paletteFromFile;
@@ -1357,6 +1373,9 @@ static void readOptions(void) {
 		: optionIs(environ_cb, "arq_clsc_vx_3d_view", "anaglyph") ? VX_VIEW_ANAGLYPH
 		: optionIs(environ_cb, "arq_clsc_vx_3d_view", "side") ? VX_VIEW_SIDE : VX_VIEW_LEFT;
 	bool const reshaped = (view == VX_VIEW_SIDE) != (vxView == VX_VIEW_SIDE);
+	if (view != vxView) {
+		vxShownKnown = false;
+	}
 	vxView = view;
 	if (loaded && machine == MACHINE_VX && vx.eyes && reshaped) {
 		struct retro_system_av_info info;
@@ -2614,56 +2633,97 @@ static void readPen(void) {
 	}
 }
 
-// The Vectrex's picture to show, at its scale, into out: the grey one (through the overlay when there is
-// one), or the imager's
-static void vxVideo(uint16_t* restrict out) {
-	size_t const width = (size_t) vx.width, height = (size_t) vx.height, n = width * height;
-	// Through locals the compiler knows don't overlap the frame, and with size_t indices it knows don't
-	// wrap, so the loops vectorise as they did when the size was a constant
-	const uint8_t* restrict const picture = vx.picture;
+// One line of a tile of the Vectrex's picture (count pixels from picture index i) into out: grey, through
+// the overlay, one eye of the imager's, or the two as an anaglyph
+enum { VX_SHOW_GREY, VX_SHOW_OVERLAY, VX_SHOW_EYE, VX_SHOW_ANAGLYPH };
+
+static void vxShowSpan(int how, uint16_t* restrict out, size_t i, size_t count, const uint8_t* restrict p) {
+	size_t const n = vx.plane;
 	const uint8_t* restrict const overlay = vxOverlay;
-	if (vx.eyes) {
-		const uint8_t* restrict const left = vx.eyes;
-		const uint8_t* restrict const right = vx.eyes + 3 * n;
-		if (vxView == VX_VIEW_ANAGLYPH) {
-			// The left eye's light in red, the right's in green and blue
-			for (size_t i = 0; i < n; i++) {
-				uint8_t const l = MOST(MOST(left[i], left[n + i]), left[2 * n + i]);
-				uint8_t const r = MOST(MOST(right[i], right[n + i]), right[2 * n + i]);
-				out[i] = (uint16_t) ((l >> 3) << 11 | (r >> 2) << 5 | r >> 3);
-			}
-			return;
+	switch (how) {
+	case VX_SHOW_OVERLAY:
+		// The beam's light through the overlay's colour (x / 255 for x up to 255 * 255 as
+		// (x + 1 + (x >> 8)) >> 8, exactly, so it runs in 16-bit lanes)
+		for (size_t k = 0; k < count; k++) {
+			uint16_t const g = p[i + k];
+			uint16_t const xr = (uint16_t) (g * overlay[i + k]), xg = (uint16_t) (g * overlay[n + i + k]),
+				xb = (uint16_t) (g * overlay[2 * n + i + k]);
+			uint16_t const r = (uint16_t) ((xr + 1 + (xr >> 8)) >> 8), gr = (uint16_t) ((xg + 1 + (xg >> 8)) >> 8),
+				b = (uint16_t) ((xb + 1 + (xb >> 8)) >> 8);
+			out[k] = (uint16_t) ((r >> 3) << 11 | (gr >> 2) << 5 | b >> 3);
 		}
-		size_t const wide = vxView == VX_VIEW_SIDE ? 2 : 1;
-		for (unsigned eye = 0; eye < 2; eye++) {
-			if (wide == 1 && eye != (vxView == VX_VIEW_RIGHT)) {
+		break;
+	case VX_SHOW_EYE:
+		for (size_t k = 0; k < count; k++) {
+			out[k] = (uint16_t) ((p[i + k] >> 3) << 11 | (p[n + i + k] >> 2) << 5 | p[2 * n + i + k] >> 3);
+		}
+		break;
+	case VX_SHOW_ANAGLYPH: {
+		// The left eye's light in red, the right's in green and blue
+		const uint8_t* restrict const right = p + 3 * n;
+		for (size_t k = 0; k < count; k++) {
+			uint8_t const l = MOST(MOST(p[i + k], p[n + i + k]), p[2 * n + i + k]);
+			uint8_t const r = MOST(MOST(right[i + k], right[n + i + k]), right[2 * n + i + k]);
+			out[k] = (uint16_t) ((l >> 3) << 11 | (r >> 2) << 5 | r >> 3);
+		}
+		break;
+	}
+	default:
+		// The grey worked out rather than looked up, so the loop runs 8 or 16 pixels at a time
+		for (size_t k = 0; k < count; k++) {
+			unsigned const g = p[i + k];
+			out[k] = (uint16_t) ((g >> 3) << 11 | (g >> 2) << 5 | g >> 3);
+		}
+		break;
+	}
+}
+
+// The Vectrex's picture to show, at its scale, into out: the grey one (through the overlay when there is
+// one), or the imager's. Only the tiles that may hold light are worked out; a dark one is made black once
+// and then left alone. A row of tiles at a time, line by line, each run of tiles side by side that need
+// the same done at once, so the memory goes by in long straight runs.
+static void vxVideo(uint16_t* restrict out) {
+	size_t const width = (size_t) vx.width, tileWidth = (size_t) vx.tileWidth;
+	int const how = !vx.eyes ? (vxOverlay && vxOverlayOn ? VX_SHOW_OVERLAY : VX_SHOW_GREY)
+		: vxView == VX_VIEW_ANAGLYPH ? VX_SHOW_ANAGLYPH : VX_SHOW_EYE;
+	size_t const wide = vx.eyes && vxView == VX_VIEW_SIDE ? 2 : 1;
+	for (unsigned eye = 0; eye < wide; eye++) {
+		// The eye shown (one view, or each side by side), its planes, its tiles' marks and where its picture
+		// goes in out
+		unsigned const which = wide == 2 ? eye : vx.eyes && vxView == VX_VIEW_RIGHT ? 1 : 0;
+		const uint8_t* const p = vx.eyes ? vx.eyes + which * 3 * vx.plane : vx.picture;
+		size_t const offset = wide == 2 ? eye * width : 0;
+		for (size_t row = 0; row * VX_TILE_COLUMNS < vx.tiles; row++) {
+			// What each tile of the row needs: 2 worked out, 1 made black, 0 nothing
+			uint8_t need[VX_TILE_COLUMNS];
+			bool some = false;
+			for (unsigned c = 0; c < VX_TILE_COLUMNS; c++) {
+				size_t const t = row * VX_TILE_COLUMNS + c;
+				bool const lit = vx.lit[which][t] || (how == VX_SHOW_ANAGLYPH && vx.lit[1][t]);
+				need[c] = lit ? 2 : vxShownKnown && vxShownDark[eye][t] ? 0 : 1;
+				vxShownDark[eye][t] = !lit;
+				some = some || need[c];
+			}
+			if (!some) {
 				continue;
 			}
-			const uint8_t* restrict const p = eye ? right : left;
-			size_t const offset = wide == 2 ? eye * width : 0;
-			for (size_t y = 0; y < height; y++) {
-				uint16_t* const row = out + y * wide * width + offset;
-				for (size_t x = 0; x < width; x++) {
-					size_t const i = y * width + x;
-					row[x] = (uint16_t) ((p[i] >> 3) << 11 | (p[n + i] >> 2) << 5 | p[2 * n + i] >> 3);
+			for (size_t y = row * VX_TILE_LINES; y < (row + 1) * VX_TILE_LINES; y++) {
+				uint16_t* const line = out + y * wide * width + offset;
+				for (unsigned c = 0; c < VX_TILE_COLUMNS;) {
+					unsigned end = c + 1;
+					while (end < VX_TILE_COLUMNS && need[end] == need[c]) end++;
+					size_t const left = c * tileWidth, count = (end - c) * tileWidth;
+					if (need[c] == 2) {
+						vxShowSpan(how, line + left, y * width + left, count, p);
+					} else if (need[c] == 1) {
+						memset(line + left, 0, count * sizeof(uint16_t));
+					}
+					c = end;
 				}
 			}
 		}
-		return;
 	}
-	if (vxOverlay && vxOverlayOn) {
-		// The beam's light through the overlay's colour
-		for (size_t i = 0; i < n; i++) {
-			unsigned const g = picture[i];
-			const uint8_t* const t = overlay + 3 * i;
-			unsigned const r = g * t[0] / 255, gr = g * t[1] / 255, b = g * t[2] / 255;
-			out[i] = (uint16_t) ((r >> 3) << 11 | (gr >> 2) << 5 | b >> 3);
-		}
-		return;
-	}
-	for (size_t i = 0; i < n; i++) {
-		out[i] = vxGrey[picture[i]];
-	}
+	vxShownKnown = true;
 }
 
 // The light pen's cross, where it points on the picture at 1x (as the game sees it), drawn at the
@@ -2672,6 +2732,10 @@ static void vxDrawCrosshair(uint16_t* out) {
 	if ((vx.port2 == VX_LIGHT_PEN || vx.port1 == VX_LIGHT_PEN) && vxCrosshair) {
 		int const wide = vx.eyes && vxView == VX_VIEW_SIDE ? 2 : 1;
 		drawCrosshairIn(out, wide * vx.width, wide * VX_WIDTH, VX_HEIGHT, vx.scale, vxAimX, vxAimY, vx.penDown);
+		// The cross is over the picture now, so next frame's dark tiles can't be taken as shown
+		if (vxAimX >= 0) {
+			vxShownKnown = false;
+		}
 	}
 }
 
@@ -5076,9 +5140,6 @@ bool retro_load_game(const struct retro_game_info* game) {
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 			machine = MACHINE_INTV;
 			return false;
-		}
-		for (unsigned i = 0; i < 256; i++) {
-			vxGrey[i] = (uint16_t) ((i >> 3) << 11 | (i >> 2) << 5 | i >> 3);
 		}
 		vxPlug(&vx, port2, disc);
 		// The speech add-on's SP0256-AL2 ROM, from MAME's zips of the machines that have the chip (or loose)

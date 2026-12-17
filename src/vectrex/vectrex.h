@@ -54,6 +54,10 @@ enum { VX_SPEECH_ROM = 0x800, VX_SPEECH_SAMPLE = 150, VX_SPEECH_BIT8 = 1250 };
 enum { VX_DISC_EVEN, VX_DISC_NARROW_RED };
 // The imager's picture: an eye's red, green and blue, the left eye's then the right's
 enum { VX_EYE_PLANES = 6 };
+// The picture in tiles for skipping its dark parts: VX_TILE_COLUMNS across (each width / that pixels) and
+// VX_TILE_LINES lines down
+enum { VX_TILE_COLUMNS = 9, VX_TILE_LINES = 8 };
+enum { VX_TILES_MOST = VX_TILE_COLUMNS * (VX_HEIGHT * VX_SCALES / VX_TILE_LINES) };
 
 struct VxEvent {
 	int32_t tick;
@@ -139,6 +143,12 @@ struct Vx {
 	int32_t width, height, centreX, centreY, beamScale;
 	// width times height, for the imager's planes
 	size_t plane;
+	// Which tiles may hold light (one set for the grey picture or the imager's left eye, one for its right):
+	// a tile not marked is dark all through, so the fade and the frontend pass it by. Not saved (set again
+	// whenever the picture is put in from elsewhere); a tile's width and how many tiles there are
+	uint8_t lit[2][VX_TILES_MOST];
+	int32_t tileWidth;
+	size_t tiles;
 	uint8_t scale, lineWidth, glow;
 	int16_t samples[VX_SOUND_MAX * 2];
 	int soundFrames;

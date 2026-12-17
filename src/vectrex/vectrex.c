@@ -164,10 +164,16 @@ static uint8_t brightness(int32_t energy) {
 	return (uint8_t) r;
 }
 
+// The tile a pixel is in
+static inline size_t tileOf(const struct Vx* o, int32_t x, int32_t y) {
+	return (size_t) (y / VX_TILE_LINES) * VX_TILE_COLUMNS + (size_t) (x / o->tileWidth);
+}
+
 static inline void plot(struct Vx* o, int32_t x, int32_t y, uint8_t b) {
 	if ((uint32_t) x < (uint32_t) o->width && (uint32_t) y < (uint32_t) o->height) {
 		uint8_t* const p = &o->picture[y * o->width + x];
 		if (*p < b) *p = b;
+		o->lit[0][tileOf(o, x, y)] = 1;
 	}
 }
 
@@ -183,6 +189,7 @@ static inline void plotInk(struct Vx* o, int32_t x, int32_t y, uint8_t b, unsign
 			uint8_t const v = (uint8_t) (b * filter[c] / 255);
 			if (p[c * plane] < v) p[c * plane] = v;
 		}
+		o->lit[eye][tileOf(o, x, y)] = 1;
 	}
 }
 
@@ -462,17 +469,56 @@ static void enqueue(struct Vx* o, int32_t tick, unsigned kind, int value) {
 	m->eventCount++;
 }
 
-// Each frame the glow fades by a quarter (rounded up, so the faintest go out)
-static void fadePlane(uint8_t* p, int n) {
-	for (int i = 0; i < n; i++) {
-		p[i] = (uint8_t) (p[i] - ((p[i] + 3) >> 2));
+// Each frame the glow fades by a quarter (rounded up, so the faintest go out): (v + 3) >> 2 worked out in
+// bytes as v >> 2 plus one if v & 3, so it runs 16 pixels at a time
+// The lit tiles of `planes` planes (`plane` apart, from base) faded, a tile that goes dark all through
+// no longer marked (lit). A row of tiles at a time, line by line along each run of lit tiles side by side,
+// so the memory is read in long straight runs.
+static void fadeTiles(struct Vx* o, uint8_t* base, size_t plane, unsigned planes, uint8_t* lit) {
+	size_t const width = (size_t) o->width, tileWidth = (size_t) o->tileWidth;
+	for (size_t row = 0; row * VX_TILE_COLUMNS < o->tiles; row++) {
+		uint8_t* const marks = lit + row * VX_TILE_COLUMNS;
+		uint8_t any[VX_TILE_COLUMNS] = { 0 };
+		bool some = false;
+		for (unsigned c = 0; c < VX_TILE_COLUMNS; c++) some = some || marks[c];
+		if (!some) continue;
+		for (unsigned k = 0; k < planes; k++) {
+			for (size_t y = row * VX_TILE_LINES; y < (row + 1) * VX_TILE_LINES; y++) {
+				uint8_t* const line = base + k * plane + y * width;
+				for (unsigned c = 0; c < VX_TILE_COLUMNS; c++) {
+					if (!marks[c]) continue;
+					uint8_t* restrict const p = line + c * tileWidth;
+					uint8_t seen = 0;
+					for (size_t i = 0; i < tileWidth; i++) {
+						uint8_t const v = p[i];
+						uint8_t const faded = (uint8_t) (v - (v >> 2) - ((v & 3) != 0));
+						p[i] = faded;
+						seen |= faded;
+					}
+					any[c] |= seen;
+				}
+			}
+		}
+		for (unsigned c = 0; c < VX_TILE_COLUMNS; c++) {
+			if (!any[c]) marks[c] = 0;
+		}
 	}
 }
 
+// Only the tiles that may hold light: the rest are dark already
 static void fade(struct Vx* o) {
-	int const plane = o->width * o->height;
-	if (o->eyes) fadePlane(o->eyes, VX_EYE_PLANES * plane);
-	else fadePlane(o->picture, plane);
+	if (o->eyes) {
+		for (unsigned eye = 0; eye < 2; eye++) {
+			fadeTiles(o, o->eyes + eye * 3 * o->plane, o->plane, 3, o->lit[eye]);
+		}
+	} else {
+		fadeTiles(o, o->picture, o->plane, 1, o->lit[0]);
+	}
+}
+
+// Every tile marked, for a picture put in whole (a state, another scale)
+static void litAll(struct Vx* o) {
+	memset(o->lit, 1, sizeof(o->lit));
 }
 
 // --- The sound
@@ -1073,6 +1119,7 @@ bool vxPlug(struct Vx* o, unsigned port2, unsigned disc) {
 	o->disc = (uint8_t) (disc <= VX_DISC_NARROW_RED ? disc : VX_DISC_EVEN);
 	if (o->port2 == VX_IMAGER) {
 		o->eyes = calloc(VX_EYE_PLANES, (size_t) o->width * o->height);
+		litAll(o);
 		if (!o->eyes) {
 			o->port2 = VX_CONTROLLER;
 			return false;
@@ -1099,6 +1146,9 @@ static void setSize(struct Vx* o, unsigned scale) {
 	o->width = VX_WIDTH * (int32_t) scale;
 	o->height = VX_HEIGHT * (int32_t) scale;
 	o->plane = (size_t) o->width * (size_t) o->height;
+	o->tileWidth = o->width / VX_TILE_COLUMNS;
+	o->tiles = (size_t) VX_TILE_COLUMNS * (size_t) (o->height / VX_TILE_LINES);
+	litAll(o);
 	o->centreX = CENTRE_X * (int32_t) scale;
 	o->centreY = CENTRE_Y * (int32_t) scale;
 	o->beamScale = BEAM_SCALE * (int32_t) scale;
@@ -1294,6 +1344,7 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 			rescale(picture + i * from, saved, (o->eyes ? o->eyes : o->picture) + i * to, o->scale);
 		}
 	}
+	litAll(o);
 	if (o->ramTo) {
 		memcpy(o->rom + o->ramFrom, picture + pictureBytes, (size_t) (o->ramTo - o->ramFrom));
 	}
