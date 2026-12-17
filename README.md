@@ -224,7 +224,9 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     picture's line count, with the beeper's decay; the hand controllers' eight ways and the console's
     four buttons.
   - Cartridges of 2K to 6K, the 2102 RAM on two of them, the 2K of RAM at 2800 that the chess cartridge
-    and homebrew games have, and the multicart's banks. NTSC (60 frames a second) or PAL (50), by the
+    and homebrew games have, and the multicart's banks; the 3853 SMI on the cartridges that carry one
+    (the 4K ones, those with RAM, and homebrew), with its timer and interrupt, and XDC as the parts
+    have it (the 3853's two data counters swapped, the PSUs' one kept). NTSC (60 frames a second) or PAL (50), by the
     cartridge, its name or the option.
 - Astrocade games (`.bin`, known by the CRCs of MAME's list, or by a folder or name that says
   `astrocade`, `astrocde` or `bally`), and the BIOS's own four; its BIOS goes in the system folder:
@@ -951,8 +953,11 @@ says which files the table knows.
   Brightness's Half dims the screen and the bars by half, a guess at the amount. The Elektor TV Games
   Computer, the VC 4000's kin with a monitor and a cassette, isn't there (see the comparison's notes).
 - Channel F: a write to the video RAM takes effect at once (a real console needs a short wait after
-  each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' and the 3853's
-  timers and interrupts aren't there (no known game uses them). The tones' decay is MAME's
+  each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' timers and
+  interrupts aren't there (their vectors are mask options nobody has published; no known game uses
+  them). The 3853's timer and interrupt follow Fairchild's User's Guide, but no known game uses them
+  to check against; what the 3853 holds at power is a choice. One 2K cartridge is taken to carry a
+  3853 too, as its program needs XDC to swap (see the notes in `src/channelf/channelf.c`). The tones' decay is MAME's
   measurement and the beeper's least sounding time its estimate. Achievements see the F8's 64 bytes
   of scratchpad and a cartridge's RAM (its 2K, or a 2102's bits) at RetroAchievements' addresses, but
   not the video RAM.

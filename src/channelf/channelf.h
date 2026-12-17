@@ -42,8 +42,11 @@ enum { CHF_SOUND_MAX = CHF_PAL_LINES };
 // The cartridges: ROM alone; ROM with a 2102 (1K by 1 bit of RAM) on its PSU's ports 24 and 25, or 20
 // and 21; ROM with a 3853 and 2K of RAM at 2800; the multicarts' banks of 8K (or 4K) chosen by a write
 // to 3000-3FFF, with the same RAM. A cartridge that isn't known gets the RAM at 2800 too, as homebrew
-// games expect, unless its ROM reaches there.
+// games expect, unless its ROM reaches there. The 4K cartridges, those with RAM at 2800 and those not
+// known carry a 3853 SMI, with its timer and interrupt (ports 0C-0F) and its own data counters.
 enum { CHF_CART_ROM, CHF_CART_2102_24, CHF_CART_2102_20, CHF_CART_RAM, CHF_CART_MULTI, CHF_CART_MULTI_OLD };
+// The 3853 SMI's ports: its interrupt vector's upper and lower bytes, its interrupt control and its timer
+enum { CHF_SMI_VECTOR_HIGH = 0x0C, CHF_SMI_VECTOR_LOW = 0x0D, CHF_SMI_CONTROL = 0x0E, CHF_SMI_TIMER = 0x0F };
 
 // What's saved: everything but the cartridge and the BIOS
 struct ChfMachine {
@@ -70,6 +73,12 @@ struct ChfMachine {
 	uint8_t tone;
 	int32_t envelope;
 	int32_t held;
+	// The cartridge's 3853 SMI: its interrupt vector, its interrupt control (bits 1 and 0), its timer (an
+	// 8-bit shift register), the timer's prescaler (Φ periods counted to 31), its timer interrupt flip-flop,
+	// and two bytes always 0 (so the struct has no padding)
+	uint16_t smiVector;
+	uint8_t smiControl, smiTimer, smiPrescale, smiTimerInt;
+	uint8_t zero[2];
 };
 
 struct Chf {
@@ -81,6 +90,8 @@ struct Chf {
 	uint8_t* rom;
 	uint32_t romSize;
 	int cart;
+	// Whether the cartridge carries a 3853 SMI (see the notes at the end of channelf.c)
+	bool smi;
 	// Whether it's a European console (2 MHz, 312 lines)
 	bool pal;
 	// The hand controllers (CHF_*: 0 the right one, which is player 1's, and 1 the left) and the console's
