@@ -932,6 +932,8 @@ static void pioWrite(struct Astro* o, unsigned r, uint8_t v) {
 static uint8_t busRead(struct Astro* o, uint16_t a, int32_t back) {
 	if (a < 0x2000) return o->bios[a];
 	if (a < 0x4000) {
+		// The board's 6000-7FFF here instead with its range switch at 2K (note 28)
+		if (o->range2k && o->board) return expRead(o, (uint16_t) (a + 0x4000));
 		uint32_t const offset = a - 0x2000u;
 		return offset < o->romWindow ? o->rom[offset] : cartRead(o, offset);
 	}
@@ -939,7 +941,7 @@ static uint8_t busRead(struct Astro* o, uint16_t a, int32_t back) {
 		ramWait(&o->m, o->m.clock - back);
 		return o->m.ram[a & 0xFFF];
 	}
-	return o->board ? expRead(o, a) : 0xFF;
+	return o->board && !(o->range2k && (a & 0xE000) == 0x6000) ? expRead(o, a) : 0xFF;
 }
 
 // A write to magic memory (0000-0FFF): the byte is changed by the magic register's functions, in the
@@ -1006,8 +1008,10 @@ static void busWrite(struct Astro* o, uint16_t a, uint8_t v) {
 	} else if (a >= 0x4000 && a < 0x5000) {
 		ramWait(m, m->clock - 1);
 		m->ram[a & 0xFFF] = v;
-	} else if (a >= 0x5000 && o->board) {
+	} else if (a >= 0x5000 && o->board && !(o->range2k && (a & 0xE000) == 0x6000)) {
 		expWrite(o, a, v);
+	} else if (a >= 0x2000 && a < 0x4000 && o->range2k && o->board) {
+		expWrite(o, (uint16_t) (a + 0x4000), v);
 	}
 }
 
@@ -1457,8 +1461,15 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 // 28. The expansion boards are MAME's, from Paul Thacker's notes in its source: where each one's RAM is,
 //     the Lil' WHITE RAM's mirror, and the RAM protect switch. The Blue RAM's INS8154 has its 128 bytes
 //     right after the board's RAM, as those notes say (MAME leaves them out), and the switch doesn't
-//     guard them. The boards' range switch, the VIPER's keyboard and the R&L board's switches for each
-//     2K aren't here (nor in MAME). The VIPER's keyboard isn't here either: no document of the VIPER
+//     guard them. The range switch is from the same notes (MAME leaves it out): at 6K, where the board
+//     puts its RAM; at 2K, "the expanded memory starting at $6000" answers at the cartridge's 2000
+//     instead, so a program loaded there runs as a cartridge. They say no more, so: the board's 6000-
+//     7FFF (whatever it has there: the 4K Blue RAM's I/O chip's bytes come to 3000) moves to 2000-3FFF,
+//     and 6000-7FFF then answers nothing; the rest of the board stays where it was; the board wins over
+//     a cartridge left in (on the console both would answer; a cartridge is always in the core, so its
+//     ROM, bank switching and tape interface go quiet). It's a switch, moved any time, kept out of the
+//     state as RAM Protect is. The R&L board's switches for each 2K aren't here (nor in MAME), nor
+//     their settings known. The VIPER's keyboard isn't here either: no document of the VIPER
 //     System 1 (manual, schematic) was at hand, so its keys, their layout and codes aren't known. Its
 //     BASIC's routine (at 3BD6 in the cartridge's image) shows only how it's read: I/O 48H's bit 6 set
 //     while a key is waiting; then nine reads of 4AH, each giving one bit in bit 0, the first eight a
@@ -1473,9 +1484,12 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 //     pointer (the call's return goes to FFFF).
 // 29. The INS8154, as MAME has it where no data sheet was at hand: registers 00-0F read a line in bit 7
 //     (port B's from 08) and written clear its output latch, 10-1F set it, 20 and 21 the ports, 22 and 23
-//     their directions (1 an output), 24 the mode (kept; the strobed modes aren't here). A port reads its
-//     outputs where it drives them (MAME reads 0 there). On the Blue RAM, port B's line 0 is the
-//     recorder's input and output (MAME's wiring); every other input reads 0. It's reset with the console.
+//     their directions (1 an output), 24 the mode (kept). The strobed modes aren't here: no data sheet
+//     of National's was at hand to give their lines, flags and timing, and none of the Blue RAM's known
+//     uses (the recorder's line) needs one.
+//     A port reads its outputs where it drives them (MAME reads 0 there). On the Blue RAM, port B's line
+//     0 is the recorder's input and output (MAME's wiring); every other input reads 0. It's reset with
+//     the console.
 // 30. The tape interfaces: the 2000-baud BASIC's in its cartridge (MAME's map: a read of 3800-3BFF puts
 //     the output high, of 3C00-3FFF low, and gives the tape's level inverted in bit 0); the Blue RAM's
 //     (note 29); and the first BASIC's 300-baud box, in hand controller port 3 and the light pen's socket

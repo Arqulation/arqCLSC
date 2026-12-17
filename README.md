@@ -243,7 +243,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   - The expansion port's RAM boards, as Expansion Port picks them (Auto gives the BASICs that need one
     their board): the Blue RAM (4K, 16K or 32K from 6000, with its INS8154's 128 bytes and two ports),
     the VIPER System 1 (16K from 6000), the Lil' WHITE RAM (32K from 5000, its first 12K again at D000)
-    and the R&L 64K board (44K, 5000-FFFF), each with its RAM Protect switch.
+    and the R&L 64K board (44K, 5000-FFFF), each with its RAM Protect and Range switches (the range
+    switch at 2K moves the board's 6000-7FFF to the cartridge's 2000-3FFF, in place of the cartridge).
   - The tape recorder, for the BASICs that use tapes: the later BASIC cartridge's own 2000-baud
     interface, the Blue RAM's (its INS8154's port B), and the 300-baud box in hand controller port 3
     and the light pen's socket for the first BASIC and the VIPER's (`:PRINT; LIST` saves the listing,
@@ -564,6 +565,7 @@ netplay see the same.
 | | Region (Super Cassette Vision) | Auto, NTSC, PAL (Auto: the European console for a game whose name says Europe or France and not Japan; applies on restart) |
 | | Expansion Port (Astrocade) | Auto, None, Blue RAM 4K, Blue RAM 16K, Blue RAM 32K, VIPER System 1 (16K), Lil' WHITE RAM (32K), R&L 64K RAM (44K) (Auto: the 32K Blue RAM for the Blue RAM's BASICs, the VIPER for its BASIC, the R&L board for the two games that need RAM at FFFF, else none; applies on restart) |
 | | RAM Protect (Astrocade) | Off, On (the board's write protect switch; shown with a board) |
+| | Range Switch (Astrocade) | 6K, 2K (the board's range switch: at 2K its 6000-7FFF answers at the cartridge's 2000-3FFF instead, to run a program loaded there as a cartridge; shown with a board) |
 | | Power-On Memory | Zeroed, Random (every console's RAM clear at power on, or with the undefined contents real RAM comes up with; applies on restart) |
 | Video | Resolution (Vectrex) | 1x, 2x, 3x, 4x (360 by 480 times that, the lines drawn at that size; the game runs the same at each; every netplay player needs the same; applies on restart) |
 | | Palette | Built-in, File (the console's colours from its palette file in the system folder, see [Palette files](#palette-files); not shown for the Adventure Vision and Vectrex) |
@@ -963,10 +965,12 @@ says which files the table knows.
   just as the decoder's counter would reach the middle of a bit, the counter's reset is taken to win
   the race. No tape of any of the BASICs was at hand, so the
   interfaces were checked by saving a program and loading it back (the box also with a tape made for
-  the test). The boards' range switch (moving 6000-7FFF to the
-  cartridge's 2000) and the VIPER's keyboard aren't there (nor in MAME: the VIPER's BASIC runs from the
-  keypad; no VIPER manual or schematic was found to give its keys and their codes); the R&L board
-  is its full 44K, and the Blue RAM's utility, which drives something unknown on
+  the test). The boards' range switch follows the one paragraph known of it (Paul Thacker's notes in
+  MAME's source): what happens to a cartridge left in at 2K isn't known, so the board takes its place.
+  The VIPER's keyboard isn't there (nor in MAME: the VIPER's BASIC runs from the keypad; no VIPER
+  manual or schematic was found to give its keys and their codes); the R&L board is its full 44K (its
+  switches for each 2K aren't there), the Blue RAM's I/O chip has no strobed modes (no data sheet was
+  found), and the Blue RAM's utility, which drives something unknown on
   its I/O chip, doesn't start. The sound's noise and vibrato are MAME's, and the palette is MAME's.
   Achievements see the 4K of screen RAM, not a board's.
 - Studio II: the beeper's tone is MAME's 300 Hz (no schematic or measurement was found). The 1861's

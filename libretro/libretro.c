@@ -237,6 +237,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"The board's write protect switch: On makes its RAM read only, as for a program kept in it; the BASICs "
 		"that run from it need it Off.",
 		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_clsc_astro_range", "Range Switch", NULL,
+		"The board's range switch. 6K: its RAM where the board puts it. 2K: its RAM at 6000-7FFF answers at "
+		"the cartridge's 2000-3FFF instead, in place of the cartridge, to run a program loaded there as a "
+		"cartridge (with RAM Protect On, then Reset).",
+		NULL, "system", { { "6k", "6K" }, { "2k", "2K" }, { NULL, NULL } }, "6k" },
 	{ "arq_clsc_ram_init", "Power-On Memory", NULL,
 		"Zeroed: every RAM starts clear. Random: RAM starts with the undefined contents real chips come up "
 		"with (the same each time, so netplay and replays agree), to test homebrew the way the real "
@@ -389,8 +394,9 @@ static bool showOptions(void) {
 		if (loaded && !strcmp(d->key, "arq_clsc_o2_computer_ram") && machine == MACHINE_O2 && !o2.computerRom) {
 			show = false;
 		}
-		// The Astrocade's RAM protect switch only with a board
-		if (loaded && !strcmp(d->key, "arq_clsc_astro_ram_protect") && machine == MACHINE_ASTRO && !astro.board) {
+		// The Astrocade's RAM protect and range switches only with a board
+		if (loaded && (!strcmp(d->key, "arq_clsc_astro_ram_protect") || !strcmp(d->key, "arq_clsc_astro_range")) &&
+			machine == MACHINE_ASTRO && !astro.board) {
 			show = false;
 		}
 		// The Astrocade's crosshair only with its light pen
@@ -1264,6 +1270,7 @@ static void readOptions(void) {
 	bool const pen = astroPenGun || optionIs(environ_cb, "arq_clsc_astro_pen", "pointer");
 	astroCrosshair = !optionIs(environ_cb, "arq_clsc_astro_crosshair", "disabled");
 	astro.protect = optionIs(environ_cb, "arq_clsc_astro_ram_protect", "enabled");
+	astro.range2k = optionIs(environ_cb, "arq_clsc_astro_range", "2k");
 	if (pen != astroPen) {
 		astroPen = pen;
 		astroAimX = astroAimY = -1;

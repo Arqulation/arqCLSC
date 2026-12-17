@@ -163,6 +163,8 @@ struct Astro {
 	// time), and where the recorder is plugged in (set by astroPower)
 	uint8_t board;
 	bool protect;
+	// Its range switch at 2K (any time): its 6000-7FFF answers at 2000-3FFF instead
+	bool range2k;
 	// The sound's channels muted (any time; bits 0-2 the tones A-C, bit 3 the noise), and what's heard
 	// with them muted: its sum over the sample being made and its filter (none of it saved)
 	uint8_t muted, mutedWas;
