@@ -341,7 +341,12 @@ static void sticWrite(struct IntvMachine* m, unsigned r, uint16_t v) {
 // program has written $4A5A to $8033 (or from reset in its "on" modes), until it writes $6A7A to $8034.
 // RAM at $8040-$9F7F; multiplies and divides at $9F80-$9F8F, each pair's second write giving the result
 // at $9F8E (low or quotient) and $9F8F (high or remainder); a CRC-16 at $9FFC (a word in) and $9FFD
-// (the CRC so far, polynomial $AD52 shifting right); random numbers at $9FFE; $9FFF reads 0. Its flash
+// (the CRC so far, polynomial $AD52 shifting right); random numbers at $9FFE; $9FFF reads 0. Its 16
+// X-registers at $9F90-$9F9F are read and written as words: they're the registers of the extended
+// instructions Left Turn Only gave the CPU in its boards (jzIntv's src/cp1600/op_exec_ext.c), which
+// a program reaches here as well. Those instructions aren't modelled (no document of them on hand and
+// no program known to use them), so here the X-registers hold what's written, 0 from power on as
+// jzIntv's CPU starts them, and nothing else changes them (note 10). Its flash
 // holds rows of 96 words, 8 to a sector: $8023 and $8024 give the first and last rows a program may
 // use, $8025 the RAM address and $8026 the row a command acts on; writing $C0DE to $802D copies the 96
 // words of RAM to an erased row, $DEC0 to $802E copies a row to RAM, $BEEF to $802F erases the sector
@@ -409,7 +414,7 @@ static void jlpWrite(struct Intv* v, uint16_t a, uint16_t value) {
 		}
 		r[0x1F8E] = (uint16_t) product;
 		r[0x1F8F] = (uint16_t) (product >> 16);
-	} else if (i == 0x25 || i == 0x26) {
+	} else if ((i >= 0x1F90 && i < 0x1FA0) || i == 0x25 || i == 0x26) {
 		r[i] = value;
 	} else if (i == 0x2D && value == 0xC0DE && jlpRowOk(v, true)) {
 		uint8_t* const row = v->flash + (r[0x26] - r[0x23]) * (size_t) JLP_ROW_BYTES;
@@ -441,12 +446,12 @@ static void jlpWrite(struct Intv* v, uint16_t a, uint16_t value) {
 	}
 }
 
-// The board's words at power-on: RAM clear, the rest $FFFF but for its flash's rows, the commands
-// (reading 0) and $9FFF (0)
+// The board's words at power-on: RAM and the X-registers clear, the rest $FFFF but for its flash's
+// rows, the commands (reading 0) and $9FFF (0)
 static void jlpPower(struct Intv* v) {
 	uint16_t* const r = v->m.jlp;
 	for (int i = 0; i < 0x2000; i++) {
-		r[i] = i >= 0x40 && i < 0x1F90 ? 0 : 0xFFFF;
+		r[i] = i >= 0x40 && i < 0x1FA0 ? 0 : 0xFFFF;
 	}
 	r[0x1FFF] = 0;
 	r[0x23] = v->flash ? JLP_FIRST_ROW : 0;
@@ -2689,3 +2694,10 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 // 9. A palette file (the Palette option, libretro.c) replaces the 16 colours drawn, not the machine's:
 //    its format is jzIntv's (src/gfx/palette.c: #rrggbb or three numbers a line, ; comments), which
 //    the core's other consoles share.
+// 10. The JLP board's X-registers ($9F90-$9F9F) are from jzIntv 20200712 (src/jlp/jlp.c, which reads
+//    and writes them as the CPU's extended registers, src/cp1600/op_exec_ext.c), with no Left Turn
+//    Only document on hand. The extended instructions that use them (decoded by jzIntv from MVOI's
+//    opcode with bits set above it, when a JLP board or the LTO Flash's mapper is in) aren't modelled:
+//    MVOI's opcode stays MVOI here. So the X-registers are 16 words a program writes and reads back,
+//    0 from power on, kept by a reset (as the CPU's registers they're not the board's RAM, so Power-On
+//    Memory leaves them), answering only while the board does, and saved in states with its words.

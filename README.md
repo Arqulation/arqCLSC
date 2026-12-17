@@ -80,8 +80,9 @@ Cassette Vision (with its European version); more consoles of its time are to fo
       `sp0256-012.bin` in MAME's `intv.zip`, or No-Intro's `[BIOS] Intellivoice (USA, Europe).bin`):
       its SP0256 speech processor (Arqulators' shared `snd/sp0256`) and the SPB640 buffer in front of
       it, mixed with the PSG.
-    - The JLP board of later cartridges: its RAM, multiplier and divider, CRC and random numbers, and
-      its flash, kept as the game's save RAM.
+    - The JLP board of later cartridges: its RAM, multiplier and divider, CRC and random numbers, its
+      X-registers (16 words read back as written; jzIntv's extended instructions that use them aren't
+      modelled), and its flash, kept as the game's save RAM.
   - The Keyboard Component, Mattel's unreleased computer the console sits in, with MAME's
     `intvkbd.zip` in the system folder: for a cartridge made for its own 6502 (its BASIC,
     found by its 6502 vectors, which point into the Keyboard Component's ROM), or for every game with
@@ -808,7 +809,7 @@ keyboard, `KCTEXT=` writes its text out at the end (and every `KCTEXTS=n` frames
 names its cassette, read first if it's there (blank if not) and written at the end or when it's ejected. `STATE=n` saves a state before frame n and
 replays the frames after it. `coretest <core> <game>` drives any libretro core and checks that a save
 state taken and loaded again replays the same picture and sound; its variables are listed at the top of
-`tests/coretest.c`.
+`tests/coretest.c`. `intvtest` (no ROMs) checks the JLP board's X-registers through the CPU's bus.
 
 `o2run <bios> <charset> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Odyssey²:
 `INPUT=<file>` holds lines "frame joy n bits" or "frame key n 1|0", `PAL=1` runs the Videopac,
