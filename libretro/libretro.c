@@ -3633,11 +3633,12 @@ static uint8_t* besideGame(const char* path, const char* name, size_t wanted) {
 
 // The recorder of the Home Computer Module or of the Astrocade, or the Keyboard Component's tape drive,
 // through the frontend's disk control: the recorders' tapes are WAV files, the drive's its own (.kct, as
-// kc.c's notes have it). The first is the game's own in the save folder (a blank one until it's recorded
-// on); the others are files added. A recording is written back into the tape's file (in its own format)
-// when the motor stops (on the Astrocade, whose interfaces have no motor line, when the recorder stops
-// after the save), the tape's taken out or the game's closed, or if the file can't take it, beside it as
-// "<tape> (recorded).wav" (or .kct).
+// kc.c's notes have it, or a WAV file for its audio tracks alone, kept as a .kct beside it). The first
+// is the game's own in the save folder (a blank one until it's recorded on); the others are files added.
+// A recording is written back into the tape's file (in its own format) when the motor stops (on the
+// Astrocade, whose interfaces have no motor line, when the recorder stops after the save), the tape's
+// taken out or the game's closed, or if the file can't take it, beside it as "<tape> (recorded).wav"
+// (or .kct).
 enum { TAPES_MOST = 16 };
 static char tapePaths[TAPES_MOST][4096];
 static unsigned tapeCount, tapeIndex;
@@ -3790,6 +3791,9 @@ static void keepKcTape(void) {
 		uint8_t* const old = tapeFromFile ? readFile(path, &oldSize) : NULL;
 		if (tapeFromFile && (!old || oldSize != tapeFileSize || crc32(0, old, (uInt) oldSize) != tapeFileCrc)) {
 			reason = "its file has changed since the tape went in";
+		} else if (tapeFromFile && (oldSize < 8 || memcmp(old, "ARQKCTAP", 8))) {
+			// A WAV file holds the audio tracks alone: the tape goes beside it as a .kct
+			reason = "its WAV file holds only the audio tracks";
 		} else if (tape && writeWhole(path, tape, size)) {
 			tapeFileSize = size;
 			tapeFileCrc = crc32(0, tape, (uInt) size);
@@ -3861,7 +3865,8 @@ static void insertTape(void) {
 		tapeOut = true;
 		if (tapeIndex < tapeCount) {
 			struct retro_message message = { machine == MACHINE_INTV ? "arqCLSC: the Keyboard Component's drive takes arqCLSC's own "
-				"tapes (.kct); that file isn't one" : "arqCLSC: the recorder plays WAV files of 8-bit or 16-bit PCM; that tape isn't one", 300 };
+				"tapes (.kct), or WAV files of 8-bit or 16-bit PCM for the audio tracks; that file isn't one"
+				: "arqCLSC: the recorder plays WAV files of 8-bit or 16-bit PCM; that tape isn't one", 300 };
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 		}
 	}

@@ -26,8 +26,9 @@
 // --- The tape drive ---
 //
 // A cassette's two data tracks as cells of 1/3000 second at play speed, each holding a bit or no signal
-// (unrecorded, erased, or the clear leader past either end); the audio tracks aren't kept (they play
-// silence). The drive's clock ticks each 1/3000 second while the tape moves. Playing, a cell passes the
+// (unrecorded, erased, or the clear leader past either end); its two audio tracks, where it has them, as
+// KC_TAPE_AUDIO samples a cell, played into the console's sound (note 14). The drive's clock ticks each
+// 1/3000 second while the tape moves. Playing, a cell passes the
 // heads each tick and the drive interrupts the 6502 with the bit it read (and whether there was any
 // signal); recording, it puts the bit last written to $4040 in the cell. Winding, the tape moves
 // TAPE_WIND times as fast and nothing is read but the gaps. The tape takes time to get up to speed and to
@@ -40,8 +41,9 @@ enum { TAPE_NONE = 0, TAPE_ZERO = 2, TAPE_ONE = 3 };
 // Cells a second at play speed; how many times as fast it winds; the clear leader at each end, in cells;
 // the speed's units (a cell a tick, play speed, being TAPE_SPEED) and how much it changes a tick
 enum { TAPE_RATE = 3000, TAPE_WIND = 20, TAPE_LEADER = 2 * TAPE_RATE, TAPE_SPEED = 1000, TAPE_PULL = 50 };
-// The file: "ARQKCTAP", its version, the cell rate, then the cells on each track and the two tracks
-enum { TAPE_HEAD = 20, TAPE_VERSION = 1, TAPE_MOST = 60 * 60 * TAPE_RATE };
+// The file: "ARQKCTAP", its version, the cell rate, then the cells on each track and the two tracks;
+// from version 2, the audio tracks' samples a cell before them and the audio tracks after them
+enum { TAPE_HEAD = 20, TAPE_HEAD_AUDIO = 24, TAPE_VERSION = 1, TAPE_VERSION_AUDIO = 2, TAPE_MOST = 60 * 60 * TAPE_RATE };
 
 static size_t trackBytes(uint32_t cells) {
 	return (cells + 3u) / 4;
@@ -130,6 +132,75 @@ static void tapeTime(struct IntvKc* k) {
 
 static void kcIrq(struct IntvKc* k);
 
+// --- The audio tracks ---
+//
+// Heard while the tape plays (the motor on, forward, not winding), each but where its mute is set; their
+// samples go into the console's sound at the frame's end, each of the sound's samples taking the tape
+// where the frame's marks put it then (between two, from the first's place and speed), between the
+// track's two samples either side. Recording with the mode bit set (track B's audio, from the
+// microphone, which isn't here) records silence on track B's audio.
+
+// Where a mark has the tape a number of cycles after it, in thousandths of a cell (a tick being
+// 3579545 / 12000 cycles)
+static int64_t markAt(const struct IntvKcMark* m, int32_t cycle) {
+	return m->at + (int64_t) m->speed * (cycle - m->cycle) * 12000 / 3579545;
+}
+
+static uint8_t tapeHeard(const struct IntvKc* k) {
+	if (!k->audio || !tapeIn(k) || k->s.motor != (MOTOR_ON | MOTOR_FORWARD)) {
+		return 0;
+	}
+	return (uint8_t) ((k->s.muteA ? 0 : 1) | (k->s.muteB ? 0 : 2));
+}
+
+// A mark at a cycle: at a tick, where the tape is; at a change, where the last mark has it then
+static void tapeMark(struct IntvKc* k, int32_t cycle, bool tick) {
+	if (!k->audio) {
+		return;
+	}
+	struct IntvKcMark m;
+	m.cycle = cycle;
+	m.speed = k->s.tapeSpeed;
+	m.at = tick || !k->marks ? (int64_t) k->s.tapePosition * TAPE_SPEED + k->s.tapeTravel : markAt(&k->mark[k->marks - 1], cycle);
+	m.heard = tapeHeard(k);
+	k->mark[k->marks < KC_MARKS ? k->marks++ : KC_MARKS - 1] = m;
+}
+
+// Each track's full scale in the sound: about the PSG's channels' together at their loudest
+enum { TAPE_AUDIO_GAIN = 128 };
+
+static __attribute__((noinline)) void tapeAudioMix(struct Intv* v) {
+	struct IntvKc* const k = v->kc;
+	int64_t const samples = (int64_t) k->tapeCells * KC_TAPE_AUDIO;
+	const int8_t* const track[2] = { k->audio, k->audio + samples };
+	unsigned n = 0;
+	for (int i = 0; i < v->soundFrames; i++) {
+		int32_t const cycle = i * INTV_SOUND_DIVIDER + INTV_SOUND_DIVIDER / 2;
+		while (n + 1 < k->marks && k->mark[n + 1].cycle <= cycle) {
+			n++;
+		}
+		const struct IntvKcMark* const m = &k->mark[n];
+		if (!m->heard) {
+			continue;
+		}
+		int64_t const at = markAt(m, cycle) * KC_TAPE_AUDIO;
+		int64_t const sample = at / TAPE_SPEED;
+		int32_t const part = (int32_t) (at % TAPE_SPEED);
+		if (at < 0 || sample + 1 >= samples) {
+			continue;
+		}
+		int32_t out = v->sound[i * 2];
+		for (unsigned t = 0; t < 2; t++) {
+			if (m->heard >> t & 1) {
+				int32_t const a = track[t][sample], b = track[t][sample + 1];
+				out += (a * TAPE_SPEED + (b - a) * part) * TAPE_AUDIO_GAIN / TAPE_SPEED;
+			}
+		}
+		out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
+		v->sound[i * 2] = v->sound[i * 2 + 1] = (int16_t) out;
+	}
+}
+
 // A tick: the speed nearer the motor's, and the tape on (to the leader's end at most, where it stops).
 // Playing, each cell leaving the heads recorded or erased (the other track, B: recording with the mode bit
 // 0, or the erase head on) and read, and if any did, the drive interrupting the 6502 if it's let.
@@ -153,12 +224,21 @@ __attribute__((noinline)) static void tapeCell(struct IntvKc* k) {
 	} else {
 		uint8_t* const b = k->tape + trackBytes(k->tapeCells);
 		bool const writing = (k->s.record && !k->s.mode) || k->s.erase;
+		int8_t* const audioB = k->audio && k->s.record && k->s.mode ? k->audio + (size_t) k->tapeCells * KC_TAPE_AUDIO : NULL;
 		unsigned const value = k->s.record && !k->s.mode ? TAPE_ZERO | k->s.writeData : TAPE_NONE;
 		unsigned cell = TAPE_NONE;
 		for (; cells; cells--, at++) {
 			if (writing && at >= 0 && (uint32_t) at < k->tapeCells && cellAt(b, (uint32_t) at) != value) {
 				cellSet(b, (uint32_t) at, value);
 				k->tapeChanged = true;
+			}
+			if (audioB && at >= 0 && (uint32_t) at < k->tapeCells) {
+				for (unsigned j = 0; j < KC_TAPE_AUDIO; j++) {
+					if (audioB[(size_t) at * KC_TAPE_AUDIO + j]) {
+						audioB[(size_t) at * KC_TAPE_AUDIO + j] = 0;
+						k->tapeChanged = true;
+					}
+				}
 			}
 			k->s.tapePosition = at;
 			cell = cellUnder(k);
@@ -171,6 +251,7 @@ __attribute__((noinline)) static void tapeCell(struct IntvKc* k) {
 			kcIrq(k);
 		}
 	}
+	tapeMark(k, k->s.tapeAt, true);
 	if (tapeMoving(k)) {
 		tapeNext(k);
 	} else {
@@ -180,8 +261,11 @@ __attribute__((noinline)) static void tapeCell(struct IntvKc* k) {
 
 // --- The 6502's I/O ---
 
+// The IRQ line: the clock's interrupt, the tape's (enabled by $4041) and the external one (from the
+// expansion ports, unless $4042 masks it; note 9)
 static void kcIrq(struct IntvKc* k) {
-	k->s.cpu.irq = (uint8_t) ((k->s.clockWaiting ? 1 : 0) | (k->s.tapeWaiting && k->s.tapeEnabled ? 2 : 0));
+	k->s.cpu.irq = (uint8_t) ((k->s.clockWaiting ? 1 : 0) | (k->s.tapeWaiting && k->s.tapeEnabled ? 2 : 0) |
+		(k->external && !k->s.externalMasked ? 4 : 0));
 }
 
 static uint8_t ioRead(struct Intv* v, unsigned r) {
@@ -220,10 +304,17 @@ static void ioWrite(struct Intv* v, unsigned r, uint8_t value) {
 			k->tapeEjected = true;
 		}
 		tapeTime(k);
+		tapeMark(k, k->s.cycle, false);
 		break;
 	case 0x23: k->s.record = bit; break;
-	case 0x24: k->s.muteB = bit; break;
-	case 0x25: k->s.muteA = bit; break;
+	case 0x24:
+		k->s.muteB = bit;
+		tapeMark(k, k->s.cycle, false);
+		break;
+	case 0x25:
+		k->s.muteA = bit;
+		tapeMark(k, k->s.cycle, false);
+		break;
 	case 0x26: k->s.mode = bit; break;
 	case 0x27: k->s.erase = bit; break;
 	case 0x40: k->s.writeData = bit; break;
@@ -231,7 +322,10 @@ static void ioWrite(struct Intv* v, unsigned r, uint8_t value) {
 		k->s.tapeEnabled = bit;
 		kcIrq(k);
 		break;
-	case 0x42: k->s.externalMasked = bit; break;
+	case 0x42:
+		k->s.externalMasked = bit;
+		kcIrq(k);
+		break;
 	case 0x43: k->s.textOn = bit; break;
 	case 0x44: case 0x45: case 0x46: case 0x47:
 		k->s.column = (uint8_t) ((k->s.column & ~(1u << (r - 0x44))) | (unsigned) bit << (r - 0x44));
@@ -394,10 +488,14 @@ __attribute__((noinline)) void kcRun(struct Intv* v, int32_t until) {
 	}
 }
 
-// The STIC's SR1 at VBLANK sets the clock's interrupt, held until the 6502 clears it
+// The STIC's SR1 at VBLANK sets the clock's interrupt, held until the 6502 clears it. The frame's tape
+// marks start from the last tick before it.
 __attribute__((noinline)) void kcVblank(struct Intv* v) {
-	v->kc->s.clockWaiting = 1;
-	kcIrq(v->kc);
+	struct IntvKc* const k = v->kc;
+	k->s.clockWaiting = 1;
+	kcIrq(k);
+	k->marks = 0;
+	tapeMark(k, k->s.tapeAt != INT32_MAX ? k->s.tapeAt - 298 : k->s.cycle, true);
 }
 
 // The picture twice as wide, and the text over it: each character 8 pixels of the 320 across the STIC's
@@ -439,6 +537,9 @@ static void kcDraw(struct Intv* v) {
 
 __attribute__((noinline)) void kcFrameEnd(struct Intv* v, int32_t frame) {
 	kcRun(v, frame);
+	if (v->kc->audio && v->kc->marks) {
+		tapeAudioMix(v);
+	}
 	v->kc->s.cycle -= frame;
 	if (v->kc->s.tapeAt != INT32_MAX) {
 		v->kc->s.tapeAt -= frame;
@@ -596,8 +697,109 @@ static uint32_t blankTrack(uint8_t* track) {
 static void tapeFree(struct IntvKc* k) {
 	free(k->tape);
 	k->tape = NULL;
+	free(k->audio);
+	k->audio = NULL;
+	k->marks = 0;
 	k->tapeCells = 0;
 	k->tapeChanged = k->tapeEjected = false;
+}
+
+static uint16_t get16(const uint8_t* p) {
+	return (uint16_t) (p[0] | p[1] << 8);
+}
+
+// A WAV file as a cassette's audio tracks: RIFF WAVE, its fmt chunk PCM (or the extensible form of it),
+// 8 or 16 bits, its first channel track A and its second (if it has one) track B, from the tape's start,
+// at KC_TAPE_AUDIO samples a cell (each the average of the file's samples over its time, or between the
+// two either side where the file has fewer); its data tracks blank. False if it isn't one.
+static bool wavTape(const uint8_t* wav, size_t size, uint8_t** tape, int8_t** audio, uint32_t* cells) {
+	if (size < 12 || memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVE", 4)) {
+		return false;
+	}
+	unsigned channels = 0, bits = 0;
+	uint32_t rate = 0;
+	const uint8_t* data = NULL;
+	size_t dataSize = 0;
+	for (size_t at = 12; at + 8 <= size;) {
+		size_t const length = get32(wav + at + 4);
+		const uint8_t* const body = wav + at + 8;
+		size_t const room = size - at - 8;
+		if (!memcmp(wav + at, "fmt ", 4) && length >= 16 && length <= room) {
+			unsigned const format = get16(body);
+			channels = get16(body + 2);
+			rate = get32(body + 4);
+			bits = get16(body + 14);
+			if (format == 0xFFFE && length >= 26) {
+				// The extensible form: its sub-format's first two bytes say PCM
+				if (get16(body + 24) != 1) {
+					return false;
+				}
+			} else if (format != 1) {
+				return false;
+			}
+		} else if (!memcmp(wav + at, "data", 4)) {
+			data = body;
+			dataSize = length < room ? length : room;
+			break;
+		}
+		if (length > room) {
+			return false;
+		}
+		at += 8 + length + (length & 1);
+	}
+	unsigned const bytes = bits / 8;
+	if (!data || !channels || !rate || rate > 1000000 || (bits != 8 && bits != 16)) {
+		return false;
+	}
+	size_t const frames = dataSize / (bytes * channels);
+	uint64_t const wanted = ((uint64_t) frames * TAPE_RATE + rate - 1) / rate;
+	if (!frames || wanted > TAPE_MOST) {
+		return false;
+	}
+	*cells = (uint32_t) wanted;
+	size_t const samples = (size_t) *cells * KC_TAPE_AUDIO;
+	*tape = calloc(2, trackBytes(*cells));
+	*audio = calloc(2, samples);
+	if (!*tape || !*audio) {
+		free(*tape);
+		free(*audio);
+		return false;
+	}
+	uint32_t const out = TAPE_RATE * KC_TAPE_AUDIO;
+	for (unsigned t = 0; t < 2 && t < channels; t++) {
+		int8_t* const track = *audio + t * samples;
+		for (size_t j = 0; j < samples; j++) {
+			// The file's frames this sample covers, in its 1/out-second steps
+			uint64_t const from = (uint64_t) j * rate, to = from + rate;
+			size_t first = (size_t) (from / out), last = (size_t) ((to + out - 1) / out);
+			if (last > frames) {
+				last = frames;
+			}
+			if (first >= frames) {
+				break;
+			}
+			int32_t sum = 0;
+			unsigned count = 0;
+			if (rate < out) {
+				// Fewer in the file: between the two either side
+				size_t const next = first + 1 < frames ? first + 1 : first;
+				uint32_t const part = (uint32_t) (from % out);
+				const uint8_t* const p = data + (first * channels + t) * bytes, * const q = data + (next * channels + t) * bytes;
+				int32_t const a = bytes == 1 ? (p[0] - 128) * 256 : (int16_t) get16(p);
+				int32_t const b = bytes == 1 ? (q[0] - 128) * 256 : (int16_t) get16(q);
+				sum = (int32_t) (a + (int64_t) (b - a) * part / out);
+				count = 1;
+			} else {
+				for (size_t i = first; i < last; i++) {
+					const uint8_t* const p = data + (i * channels + t) * bytes;
+					sum += bytes == 1 ? (p[0] - 128) * 256 : (int16_t) get16(p);
+					count++;
+				}
+			}
+			track[j] = (int8_t) ((sum / (int32_t) (count ? count : 1)) >> 8);
+		}
+	}
+	return true;
 }
 
 bool intvKcTapeInsert(struct Intv* v, const uint8_t* file, size_t size) {
@@ -606,26 +808,54 @@ bool intvKcTapeInsert(struct Intv* v, const uint8_t* file, size_t size) {
 		return false;
 	}
 	uint32_t cells = 0;
-	if (file) {
-		cells = size >= TAPE_HEAD ? get32(file + 16) : 0;
-		if (size < TAPE_HEAD || memcmp(file, "ARQKCTAP", 8) || get32(file + 8) != TAPE_VERSION || get32(file + 12) != TAPE_RATE ||
-			!cells || cells > TAPE_MOST || size != TAPE_HEAD + 2 * trackBytes(cells)) {
+	uint8_t* tape = NULL;
+	int8_t* audio = NULL;
+	if (file && size >= 12 && !memcmp(file, "RIFF", 4)) {
+		if (!wavTape(file, size, &tape, &audio, &cells)) {
 			return false;
 		}
 	} else {
-		cells = blankTrack(NULL);
-	}
-	uint8_t* const tape = calloc(2, trackBytes(cells));
-	if (!tape) {
-		return false;
-	}
-	if (file) {
-		memcpy(tape, file + TAPE_HEAD, 2 * trackBytes(cells));
-	} else {
-		blankTrack(tape);
+		bool hasAudio = false;
+		size_t head = TAPE_HEAD;
+		if (file) {
+			uint32_t const version = size >= TAPE_HEAD ? get32(file + 8) : 0;
+			cells = size >= TAPE_HEAD ? get32(file + 16) : 0;
+			if (version == TAPE_VERSION_AUDIO && size >= TAPE_HEAD_AUDIO) {
+				uint32_t const perCell = get32(file + 20);
+				if (perCell && perCell != KC_TAPE_AUDIO) {
+					return false;
+				}
+				hasAudio = perCell != 0;
+				head = TAPE_HEAD_AUDIO;
+			} else if (version != TAPE_VERSION) {
+				return false;
+			}
+			if (memcmp(file, "ARQKCTAP", 8) || get32(file + 12) != TAPE_RATE || !cells || cells > TAPE_MOST ||
+				size != head + 2 * trackBytes(cells) + (hasAudio ? 2 * (size_t) cells * KC_TAPE_AUDIO : 0)) {
+				return false;
+			}
+		} else {
+			cells = blankTrack(NULL);
+		}
+		tape = calloc(2, trackBytes(cells));
+		audio = hasAudio ? malloc(2 * (size_t) cells * KC_TAPE_AUDIO) : NULL;
+		if (!tape || (hasAudio && !audio)) {
+			free(tape);
+			free(audio);
+			return false;
+		}
+		if (file) {
+			memcpy(tape, file + head, 2 * trackBytes(cells));
+			if (audio) {
+				memcpy(audio, file + head + 2 * trackBytes(cells), 2 * (size_t) cells * KC_TAPE_AUDIO);
+			}
+		} else {
+			blankTrack(tape);
+		}
 	}
 	tapeFree(k);
 	k->tape = tape;
+	k->audio = audio;
 	k->tapeCells = cells;
 	k->s.tapePosition = -TAPE_LEADER;
 	k->s.tapeSpeed = k->s.tapeTravel = 0;
@@ -647,15 +877,22 @@ uint8_t* intvKcTapeFile(const struct Intv* v, size_t* size) {
 	if (!k || !k->tape) {
 		return NULL;
 	}
+	// Version 1 without audio tracks (as before there were any), 2 with them
 	size_t const bytes = 2 * trackBytes(k->tapeCells);
-	uint8_t* const file = malloc(TAPE_HEAD + bytes);
+	size_t const head = k->audio ? TAPE_HEAD_AUDIO : TAPE_HEAD;
+	size_t const audioBytes = k->audio ? 2 * (size_t) k->tapeCells * KC_TAPE_AUDIO : 0;
+	uint8_t* const file = malloc(head + bytes + audioBytes);
 	if (file) {
 		memcpy(file, "ARQKCTAP", 8);
-		put32(file + 8, TAPE_VERSION);
+		put32(file + 8, k->audio ? TAPE_VERSION_AUDIO : TAPE_VERSION);
 		put32(file + 12, TAPE_RATE);
 		put32(file + 16, k->tapeCells);
-		memcpy(file + TAPE_HEAD, k->tape, bytes);
-		*size = TAPE_HEAD + bytes;
+		if (k->audio) {
+			put32(file + 20, KC_TAPE_AUDIO);
+			memcpy(file + head + bytes, k->audio, audioBytes);
+		}
+		memcpy(file + head, k->tape, bytes);
+		*size = head + bytes + audioBytes;
 	}
 	return file;
 }
@@ -708,9 +945,9 @@ bool intvLoadKc(struct Intv* v, const uint8_t* roms, const uint8_t* cart, size_t
 	v->layout.jlp = INTV_JLP_NONE;
 	v->m.jlpOn = 0;
 	v->ecs = false;
-	// The STIC's and GRAM's aliases aren't put in the console's map here: unchecked with the Keyboard
-	// Component, whose RAM fills $8000-$BFFF (MAME, which this follows, has none of them)
-	v->sticAliases = v->gramAliases = false;
+	// The STIC's and GRAM's aliases stay as the console has them (note 15): the CP1610's writes to its
+	// RAM at $8000-$803F and $B800-$BFFF reach them too while they're open
+	v->gramAliases = v->sticAliases;
 	// Its RAM written the slow way (the CP1610 reads it straight from rom)
 	v->cartSlow = (v->cartSlow & ~0xC000u) | 0xFF0000u;
 	memcpy(k->rom, roms + 0x2000, sizeof(k->rom));
@@ -772,8 +1009,16 @@ bool intvLoadKc(struct Intv* v, const uint8_t* roms, const uint8_t* cart, size_t
 //    processor self-load does until Start.
 // 9. The clock interrupt: SR1 (VBLANK) sets it and it holds the 6502's IRQ low until the 6502 reads or
 //    writes $40A0, as the ROM's handler does first thing. MAME pulses the IRQ for 100 cycles instead.
-//    The tape's interrupt, enabled by $4041, works the same way with $4080; the external one ($4042)
-//    has no source here, nothing being known of what drives it.
+//    The tape's interrupt, enabled by $4041, works the same way with $4080. The external one comes
+//    from the expansion ports: MAME names $4042 "NOT External Interrupt Enable" for the cartridge
+//    bus's interrupts, and the owner's book gives the Keyboard Component two parallel I/O expansion
+//    ports for memory and peripherals (a printer, a modem and a voice synthesizer were planned). The
+//    ROM's IRQ handler ($C009) takes an interrupt that's neither the tape's ($4007) nor the clock's
+//    ($4006) as that one: it masks it ($4042 = 1), counts it ($03D5) and runs the routine at $0400 in
+//    the shared RAM (a JMP to its own return at $C071 until a peripheral's program puts its own
+//    there), which unmasks it as it returns. So it's the expansion ports' line, masked by $4042, on
+//    the IRQ with the other two; no peripheral that raises it is modelled (BASIC's cartridge is ROM
+//    alone), so it never comes.
 // 10. The tape drive. Nothing of Mattel's on it is on hand but the owner's book, and none of its tapes
 //     has been published, so it's built as the 6502's ROM drives and reads it.
 //     - The controls are $4020-$4027 as the ROM's table of motor bytes uses them ($D2F4): on, winding,
@@ -811,12 +1056,33 @@ bool intvLoadKc(struct Intv* v, const uint8_t* roms, const uint8_t* cart, size_t
 //     - The TAPE command with it: the monitor loads record 1's first block and starts what that put in
 //       memory, which on a data cassette isn't a program, so the console stops answering until it's
 //       reset. What Mattel's own data cassettes held for TAPE isn't known.
-//     - The file (.kct): "ARQKCTAP", then 32-bit little-endian numbers: the version (1), the cells a
-//       second (3000) and the cells on a track; then track A's cells and track B's, four to a byte from
-//       the low bits, 0 no signal, 2 a 0 bit, 3 a 1 bit. The audio tracks aren't kept and play silence.
+//     - The file (.kct): "ARQKCTAP", then 32-bit little-endian numbers: the version (1, or 2 with audio
+//       tracks), the cells a second (3000), the cells on a track and, in version 2, the audio tracks'
+//       samples a cell (4, or 0 for none); then track A's cells and track B's, four to a byte from the
+//       low bits, 0 no signal, 2 a 0 bit, 3 a 1 bit; then in version 2 with audio, audio track A's
+//       samples and audio track B's, signed 8-bit, 4 a cell (12,000 a second at play speed). A tape
+//       without audio tracks is written as version 1, as before there were any. A WAV file goes in as
+//       a cassette with its audio tracks alone (note 14).
 // 11. The printer port at $B7F8-$B7FF: bit 5 written to $B7FE has bit 7 of reading it say the printer
 //     is ready; a byte to $B7FF prints it, and the printer is busy until the status is next read (as
 //     MAME has it). It never runs out of paper. What's printed goes where the ECS's printing goes.
 // 12. Always NTSC: the ROM programs the CRT controller for 262 lines, and only NTSC units were made.
 // 13. The ECS, the JLP board and a cartridge's own memory at $7000-$BFFF can't be used with it (they
 //     would answer where it does); the Intellicart's pages there are left out.
+// 14. The audio tracks. The owner's book has the drive record and play two digital and two audio
+//     tracks, and its programs record the player's voice from the microphone to play it back; MAME
+//     names $4024 and $4025 the mutes of audio tracks B and A and the mode bit (1) "Record Channel B
+//     Audio". None of Mattel's tapes has been published, so how loud they were against the console's
+//     sound and what the drive did with them while winding isn't known; chosen: a track's full scale
+//     is about the PSG's three channels at their loudest, heard while the tape plays (and as it gets
+//     to speed or stops, at the pitch it moves at) and not while it winds. They're kept at 12,000
+//     samples a second of tape (4 a cell), enough for a cassette's narrow tracks. A WAV file (8 or 16
+//     bits, any rate) goes in as a cassette whose audio tracks are its first and second channels
+//     (one channel: track A), from the start of the tape, with its data tracks blank; recorded on, it's
+//     kept as a .kct beside it. The microphone isn't here: recording track B's audio records silence.
+// 15. The STIC's and GRAM's aliases ($4000, $8000 and $C000 for the STIC; $7800, $B800 and $F800 for
+//     GRAM; note 2 of intv.c) are kept with it: jzIntv's notes have them made by the console's own
+//     system RAM forwarding those addresses to the STIC, so the Keyboard Component, in the cartridge
+//     slot, can't take them away. Its RAM at $8000-$803F and $B800-$BFFF then also writes the STIC's
+//     registers and GRAM while they're open, which jzIntv's notes warn cartridges of. MAME has no
+//     aliases on any console.

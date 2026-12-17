@@ -2636,7 +2636,7 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 //    the first for GRAM, not with the ECS) and GRAM answering through $3800-$3FFF are jzIntv's
 //    (doc/programming/memory_map.txt, src/cfg/cfg.c): writes reach them while they're open, reads of
 //    the mode register's aliases select colour stack mode, and what an alias reads is the cartridge's.
-//    MAME has none of them; they're left out with the Keyboard Component, which follows MAME.
+//    MAME has none of them; they're kept with the Keyboard Component too (kc.c's note 15).
 // 3. GRAM of 128 or 256 cards is jzIntv's --gramsize, a change some have made to their consoles: a card
 //    number then reaches that many cards (in colour stack mode and for MOBs; background cards in
 //    foreground/background mode still reach only 64).
