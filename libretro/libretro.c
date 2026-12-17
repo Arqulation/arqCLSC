@@ -237,6 +237,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"The board's write protect switch: On makes its RAM read only, as for a program kept in it; the BASICs "
 		"that run from it need it Off.",
 		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_clsc_astro_range", "Range Switch", NULL,
+		"The board's range switch. 6K: its RAM where the board puts it. 2K: its RAM at 6000-7FFF answers at "
+		"the cartridge's 2000-3FFF instead, in place of the cartridge, to run a program loaded there as a "
+		"cartridge (with RAM Protect On, then Reset).",
+		NULL, "system", { { "6k", "6K" }, { "2k", "2K" }, { NULL, NULL } }, "6k" },
 	{ "arq_clsc_ram_init", "Power-On Memory", NULL,
 		"Zeroed: every RAM starts clear. Random: RAM starts with the undefined contents real chips come up "
 		"with (the same each time, so netplay and replays agree), to test homebrew the way the real "
@@ -345,6 +350,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_vx_c", "Channel C", NULL, "The PSG's third channel, its tone and the noise mixed into it.", NULL,
 		"advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_astro_a", "Tone A", NULL, "The I/O chip's first tone.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_astro_b", "Tone B", NULL, "The I/O chip's second tone.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_astro_c", "Tone C", NULL, "The I/O chip's third tone.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_astro_noise", "Noise", NULL, "The I/O chip's noise.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 
@@ -365,11 +374,14 @@ static bool showOptions(void) {
 	bool const channels = optionIs(environ_cb, "arq_clsc_channel_selection", "On");
 	for (const struct retro_core_option_v2_definition* d = optionDefinitions; d->key; d++) {
 		bool show = (strncmp(d->key, "arq_clsc_channel_intv_", 22) || (channels && machine == MACHINE_INTV)) &&
-			(strncmp(d->key, "arq_clsc_channel_vx_", 20) || (channels && machine == MACHINE_VX));
-		// The channel switches are the Intellivision's PSG's and the Vectrex's, Channel Selection for those two
+			(strncmp(d->key, "arq_clsc_channel_vx_", 20) || (channels && machine == MACHINE_VX)) &&
+			(strncmp(d->key, "arq_clsc_channel_astro_", 23) || (channels && machine == MACHINE_ASTRO));
+		// The channel switches are the Intellivision's PSGs' and Intellivoice's, the Vectrex's PSG's and the
+		// Astrocade's I/O chip's; Channel Selection for those three
 		bool const intvOnes = !strncmp(d->key, "arq_clsc_intv_", 14) || !strncmp(d->key, "arq_clsc_channel_intv_", 22);
 		if (loaded && ((intvOnes && machine != MACHINE_INTV) ||
-			(!strcmp(d->key, "arq_clsc_channel_selection") && machine != MACHINE_INTV && machine != MACHINE_VX) || (!strncmp(d->key, "arq_clsc_o2_", 12) && machine != MACHINE_O2) ||
+			(!strcmp(d->key, "arq_clsc_channel_selection") && machine != MACHINE_INTV && machine != MACHINE_VX &&
+				machine != MACHINE_ASTRO) || (!strncmp(d->key, "arq_clsc_o2_", 12) && machine != MACHINE_O2) ||
 			(!strncmp(d->key, "arq_clsc_arc_", 13) && machine != MACHINE_ARC) ||
 			(!strncmp(d->key, "arq_clsc_chf_", 13) && machine != MACHINE_CHF) ||
 			(!strncmp(d->key, "arq_clsc_s2_", 12) && (machine != MACHINE_S2 || s2.model == S2_VISICOM)) ||
@@ -401,8 +413,9 @@ static bool showOptions(void) {
 		if (loaded && !strcmp(d->key, "arq_clsc_o2_computer_ram") && machine == MACHINE_O2 && !o2.computerRom) {
 			show = false;
 		}
-		// The Astrocade's RAM protect switch only with a board
-		if (loaded && !strcmp(d->key, "arq_clsc_astro_ram_protect") && machine == MACHINE_ASTRO && !astro.board) {
+		// The Astrocade's RAM protect and range switches only with a board
+		if (loaded && (!strcmp(d->key, "arq_clsc_astro_ram_protect") || !strcmp(d->key, "arq_clsc_astro_range")) &&
+			machine == MACHINE_ASTRO && !astro.board) {
 			show = false;
 		}
 		// The Astrocade's crosshair only with its light pen
@@ -1257,6 +1270,16 @@ static void readOptions(void) {
 		}
 	}
 	vx.muted = muted;
+	static const char* const astroChannels[4] = { "a", "b", "c", "noise" };
+	muted = 0;
+	for (int i = 0; i < 4; i++) {
+		char key[40];
+		snprintf(key, sizeof(key), "arq_clsc_channel_astro_%s", astroChannels[i]);
+		if (selecting && optionIs(environ_cb, key, "Off")) {
+			muted |= (uint8_t) (1u << i);
+		}
+	}
+	astro.muted = muted;
 	vc.halfBright = optionIs(environ_cb, "arq_clsc_vc_brightness", "half");
 	bool const fromFile = optionIs(environ_cb, "arq_clsc_palette", "file");
 	if (fromFile != paletteFromFile) {
@@ -1276,6 +1299,7 @@ static void readOptions(void) {
 	bool const pen = astroPenGun || optionIs(environ_cb, "arq_clsc_astro_pen", "pointer");
 	astroCrosshair = !optionIs(environ_cb, "arq_clsc_astro_crosshair", "disabled");
 	astro.protect = optionIs(environ_cb, "arq_clsc_astro_ram_protect", "enabled");
+	astro.range2k = optionIs(environ_cb, "arq_clsc_astro_range", "2k");
 	if (pen != astroPen) {
 		astroPen = pen;
 		astroAimX = astroAimY = -1;

@@ -703,13 +703,14 @@ static int32_t sampleEnd(int32_t n) {
 	return (n >> 1) * ASTRO_LINE + ((n & 1) ? ASTRO_LINE : ASTRO_LINE / 2);
 }
 
-// The output: the three tones at their volumes, and the noise at its own if its AM is on
-static int32_t soundLevel(const struct AstroMachine* m) {
+// The output: the three tones at their volumes, and the noise at its own if its AM is on; those not
+// muted (bits 0-2 tones A-C, bit 3 the noise)
+static int32_t soundLevel(const struct AstroMachine* m, unsigned muted) {
 	int32_t level = 0;
-	if (m->tone[0]) level += m->sound[6] & 0x0F;
-	if (m->tone[1]) level += m->sound[6] >> 4;
-	if (m->tone[2]) level += m->sound[5] & 0x0F;
-	if ((m->sound[5] & 0x20) && (m->noise & 0x4000)) level += m->sound[7] >> 4;
+	if (m->tone[0] && !(muted & 1)) level += m->sound[6] & 0x0F;
+	if (m->tone[1] && !(muted & 2)) level += m->sound[6] >> 4;
+	if (m->tone[2] && !(muted & 4)) level += m->sound[5] & 0x0F;
+	if ((m->sound[5] & 0x20) && (m->noise & 0x4000) && !(muted & 8)) level += m->sound[7] >> 4;
 	return level;
 }
 
@@ -741,15 +742,29 @@ static void masterPulse(struct AstroMachine* m) {
 	}
 }
 
-// A sample finished: the output's mean over it, less its constant part
+// A sample finished: the output's mean over it, less its constant part. With channels muted, what's
+// heard goes through a filter of its own, kept out of the state (the machine's own always takes every
+// channel, so a state is the same whatever is muted); it starts from its first sample, without a click.
 static void putSample(struct Astro* o, int32_t cycles) {
 	struct AstroMachine* const m = &o->m;
 	int32_t const in = m->sum * SOUND_SCALE / cycles;
 	m->filterOut = (int32_t) ((int64_t) m->filterOut * FILTER_POLE / 4096) + in - m->filterIn;
 	m->filterIn = in;
 	m->sum = 0;
+	int32_t s = m->filterOut;
+	if (o->muted) {
+		int32_t const heard = o->heardSum * SOUND_SCALE / cycles;
+		if (o->muted != o->mutedWas) {
+			o->heardIn = heard;
+			o->heardOut = 0;
+		}
+		o->heardOut = (int32_t) ((int64_t) o->heardOut * FILTER_POLE / 4096) + heard - o->heardIn;
+		o->heardIn = heard;
+		s = o->heardOut;
+	}
+	o->mutedWas = o->muted;
+	o->heardSum = 0;
 	if (o->soundFrames >= ASTRO_SOUND_MAX) return;
-	int32_t const s = m->filterOut;
 	int16_t const v = (int16_t) (s > INT16_MAX ? INT16_MAX : s < INT16_MIN ? INT16_MIN : s);
 	o->samples[o->soundFrames * 2] = o->samples[o->soundFrames * 2 + 1] = v;
 	o->soundFrames++;
@@ -765,7 +780,8 @@ static void runSound(struct Astro* o, int32_t to) {
 		if (end - m->soundAt < step) step = end - m->soundAt;
 		if (m->masterLeft < step) step = m->masterLeft;
 		if (m->noiseLeft < step) step = m->noiseLeft;
-		m->sum += soundLevel(m) * step;
+		m->sum += soundLevel(m, 0) * step;
+		if (o->muted) o->heardSum += soundLevel(m, o->muted) * step;
 		m->soundAt += step;
 		m->masterLeft -= step;
 		m->noiseLeft -= step;
@@ -916,6 +932,8 @@ static void pioWrite(struct Astro* o, unsigned r, uint8_t v) {
 static uint8_t busRead(struct Astro* o, uint16_t a, int32_t back) {
 	if (a < 0x2000) return o->bios[a];
 	if (a < 0x4000) {
+		// The board's 6000-7FFF here instead with its range switch at 2K (note 28)
+		if (o->range2k && o->board) return expRead(o, (uint16_t) (a + 0x4000));
 		uint32_t const offset = a - 0x2000u;
 		return offset < o->romWindow ? o->rom[offset] : cartRead(o, offset);
 	}
@@ -923,7 +941,7 @@ static uint8_t busRead(struct Astro* o, uint16_t a, int32_t back) {
 		ramWait(&o->m, o->m.clock - back);
 		return o->m.ram[a & 0xFFF];
 	}
-	return o->board ? expRead(o, a) : 0xFF;
+	return o->board && !(o->range2k && (a & 0xE000) == 0x6000) ? expRead(o, a) : 0xFF;
 }
 
 // A write to magic memory (0000-0FFF): the byte is changed by the magic register's functions, in the
@@ -990,8 +1008,10 @@ static void busWrite(struct Astro* o, uint16_t a, uint8_t v) {
 	} else if (a >= 0x4000 && a < 0x5000) {
 		ramWait(m, m->clock - 1);
 		m->ram[a & 0xFFF] = v;
-	} else if (a >= 0x5000 && o->board) {
+	} else if (a >= 0x5000 && o->board && !(o->range2k && (a & 0xE000) == 0x6000)) {
 		expWrite(o, a, v);
+	} else if (a >= 0x2000 && a < 0x4000 && o->range2k && o->board) {
+		expWrite(o, (uint16_t) (a + 0x4000), v);
 	}
 }
 
@@ -1019,7 +1039,7 @@ static uint8_t portRead(struct Astro* o, uint16_t port) {
 	case 0x14: case 0x15: case 0x16: case 0x17: return (uint8_t) (o->keypad >> (6 * (p - 0x14)) & 0x3F);
 	case 0x1C: case 0x1D: case 0x1E: case 0x1F: return o->knob[p - 0x1C];
 	case 0x48: case 0x49: case 0x4A:
-		// The VIPER's keyboard (not here) as if no key were pressed
+		// The VIPER's keyboard (not here, note 28) as if no key were pressed
 		return o->board == ASTRO_EXP_VIPER ? 0 : 0xFF;
 	default: return p >= 0x80 && blueRam(o) ? pioRead(o, p & 0x7F) : 0xFF;
 	}
@@ -1427,7 +1447,9 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 //     noise modulation is the register's bits 14-7 reversed, ANDed with port 17H; the noise's own output
 //     is bit 14, at port 17H's top four bits, while port 15H's bit 5 is set.
 // 24. The sound out is the four voices' volumes summed (0-60), averaged over two samples a line (31469
-//     Hz), with an 11 Hz high-pass taking out the constant part; the same in both channels.
+//     Hz), with an 11 Hz high-pass taking out the constant part; the same in both channels. Channel
+//     Selection's switches (tones A-C, the noise) mute only what's heard: the machine's sum and filter,
+//     in its state, take every voice, and what's heard has a filter of its own, so states don't change.
 // 25. The palette is MAME's (above).
 // 26. Not here: the commercial machine, which is the handbook's high-resolution system (16K of screen
 //     RAM, 320 pixels a line): Midway's arcade boards, MAME's arcade driver, not a console.
@@ -1439,18 +1461,35 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 // 28. The expansion boards are MAME's, from Paul Thacker's notes in its source: where each one's RAM is,
 //     the Lil' WHITE RAM's mirror, and the RAM protect switch. The Blue RAM's INS8154 has its 128 bytes
 //     right after the board's RAM, as those notes say (MAME leaves them out), and the switch doesn't
-//     guard them. The boards' range switch, the VIPER's keyboard and the R&L board's switches for each
-//     2K aren't here (nor in MAME). The VIPER's BASIC reads its keyboard at I/O 48H (bit 6 a key
-//     waiting) and 4AH (its bits, one a read, in bit 0): those read 0 with the VIPER in, no key waiting,
-//     as MAME's unmapped ports read; else the BASIC waits for ever for a key that isn't let go. Which
+//     guard them. The range switch is from the same notes (MAME leaves it out): at 6K, where the board
+//     puts its RAM; at 2K, "the expanded memory starting at $6000" answers at the cartridge's 2000
+//     instead, so a program loaded there runs as a cartridge. They say no more, so: the board's 6000-
+//     7FFF (whatever it has there: the 4K Blue RAM's I/O chip's bytes come to 3000) moves to 2000-3FFF,
+//     and 6000-7FFF then answers nothing; the rest of the board stays where it was; the board wins over
+//     a cartridge left in (on the console both would answer; a cartridge is always in the core, so its
+//     ROM, bank switching and tape interface go quiet). It's a switch, moved any time, kept out of the
+//     state as RAM Protect is. The R&L board's switches for each 2K aren't here (nor in MAME), nor
+//     their settings known. The VIPER's keyboard isn't here either: no document of the VIPER
+//     System 1 (manual, schematic) was at hand, so its keys, their layout and codes aren't known. Its
+//     BASIC's routine (at 3BD6 in the cartridge's image) shows only how it's read: I/O 48H's bit 6 set
+//     while a key is waiting; then nine reads of 4AH, each giving one bit in bit 0, the first eight a
+//     code from its lowest bit and the ninth a flag kept with it; a write to C0H after (and after the
+//     bit falls again) to let it go. The code looks like ASCII (20H and over taken as typed; under 20H
+//     through a table, which keeps 0DH and turns 08H into 1FH). That isn't enough to say which keys
+//     there are, what each sends or what the ninth bit is, so 48H-4AH read 0 with the
+//     VIPER in, no key waiting, as MAME's unmapped ports read; else the BASIC waits for ever for a key
+//     that isn't let go. Its BASIC is typed on the keypad, as the other BASICs are. Which
 //     board Auto gives a cartridge is a choice: the 32K Blue RAM for the Blue RAM's BASICs, the VIPER
 //     for its BASIC, the R&L board for the two games that call the BIOS before setting their stack
 //     pointer (the call's return goes to FFFF).
 // 29. The INS8154, as MAME has it where no data sheet was at hand: registers 00-0F read a line in bit 7
 //     (port B's from 08) and written clear its output latch, 10-1F set it, 20 and 21 the ports, 22 and 23
-//     their directions (1 an output), 24 the mode (kept; the strobed modes aren't here). A port reads its
-//     outputs where it drives them (MAME reads 0 there). On the Blue RAM, port B's line 0 is the
-//     recorder's input and output (MAME's wiring); every other input reads 0. It's reset with the console.
+//     their directions (1 an output), 24 the mode (kept). The strobed modes aren't here: no data sheet
+//     of National's was at hand to give their lines, flags and timing, and none of the Blue RAM's known
+//     uses (the recorder's line) needs one.
+//     A port reads its outputs where it drives them (MAME reads 0 there). On the Blue RAM, port B's line
+//     0 is the recorder's input and output (MAME's wiring); every other input reads 0. It's reset with
+//     the console.
 // 30. The tape interfaces: the 2000-baud BASIC's in its cartridge (MAME's map: a read of 3800-3BFF puts
 //     the output high, of 3C00-3FFF low, and gives the tape's level inverted in bit 0); the Blue RAM's
 //     (note 29); and the first BASIC's 300-baud box, in hand controller port 3 and the light pen's socket
