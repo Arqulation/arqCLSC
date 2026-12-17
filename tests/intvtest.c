@@ -190,6 +190,33 @@ int main(void) {
 		}
 		check(mutes[i].what, energy > 0, mutes[i].heard);
 	}
+	// The switches don't touch the state: frames run with everything muted leave the same bytes as
+	// the same frames with nothing muted
+	{
+		size_t const size = intvStateSize(v);
+		uint8_t* const start = malloc(size), * const muted = malloc(size), * const heard = malloc(size);
+		intvSave(v, start);
+		v->muted = 0x7F;
+		runFrames(v, 4, 0);
+		intvSave(v, muted);
+		intvLoadState(v, start, size);
+		v->muted = 0;
+		runFrames(v, 4, 0);
+		intvSave(v, heard);
+		check("a state's bytes with everything muted", !memcmp(muted, heard, size), true);
+		// And muted, what's heard after a state's saved is heard again after it's loaded (the frontend
+		// starting the muted sound's DC level again from the machine's after saving, as loading does)
+		v->muted = 7;
+		runFrames(v, 2, 0);
+		intvSave(v, start);
+		intvMutedFrom(v);
+		uint32_t const first = runFrames(v, 4, 4).crc;
+		intvLoadState(v, start, size);
+		check("muted sound replayed from a state", runFrames(v, 4, 4).crc, first);
+		free(start);
+		free(muted);
+		free(heard);
+	}
 	intvUnload(v);
 	free(v);
 	// The Keyboard Component's tape's audio tracks: a WAV file's square on track A, heard once the tape

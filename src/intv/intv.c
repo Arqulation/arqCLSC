@@ -157,8 +157,13 @@ static const int16_t levels[16] = {
 	0, 102, 145, 205, 290, 410, 580, 820, 1159, 1639, 2318, 3278, 4636, 6556, 9272, 13112,
 };
 
-// The output of the channels heard at these levels (the PSG's muted bits from first, intv.h's muted)
-static int32_t levelSum(const struct Intv* v, const uint8_t level[3], unsigned first) {
+// The output of the three channels at these levels: all of them (the machine's), or those heard (the
+// PSG's muted bits from first, intv.h's muted)
+static int32_t levelSum(const uint8_t level[3]) {
+	return levels[level[0]] + levels[level[1]] + levels[level[2]];
+}
+
+static int32_t heardSum(const struct Intv* v, const uint8_t level[3], unsigned first) {
 	int32_t sum = 0;
 	for (unsigned n = 0; n < 3; n++) {
 		if (!(v->muted >> (first + n) & 1)) {
@@ -168,13 +173,16 @@ static int32_t levelSum(const struct Intv* v, const uint8_t level[3], unsigned f
 	return sum;
 }
 
-// A run of PSG steps at one output level, added to the samples it falls in
-static void soundOut(struct Intv* v, int32_t sum, unsigned run) {
+// A run of PSG steps at one output level, added to the samples it falls in: the machine's sum of every
+// channel and its DC level (saved), and with channels muted, the sum heard through a DC level of its own
+// (kept out of states, so the switches never change a state's bytes), which is then what's heard
+static void soundOut(struct Intv* v, int32_t sum, int32_t heard, unsigned run) {
 	struct IntvMachine* m = &v->m;
 	while (run) {
 		unsigned const room = INTV_SOUND_DIVIDER / 4 - m->soundSteps;
 		unsigned const take = run < room ? run : room;
 		m->soundSum += sum * (int32_t) take;
+		v->heardSum += heard * (int32_t) take;
 		m->soundSteps = (uint8_t) (m->soundSteps + take);
 		run -= take;
 		if (m->soundSteps == INTV_SOUND_DIVIDER / 4) {
@@ -184,6 +192,15 @@ static void soundOut(struct Intv* v, int32_t sum, unsigned run) {
 			// The DC level follows the output slowly (a high-pass at about 20 Hz), and is taken away
 			m->dcLevel += ((sample << 8) - m->dcLevel) >> 9;
 			int32_t out = sample - (m->dcLevel >> 8);
+			if (v->muted & INTV_MUTE_PSGS) {
+				int32_t const quiet = v->heardSum / (INTV_SOUND_DIVIDER / 4);
+				v->heardDcLevel += ((quiet << 8) - v->heardDcLevel) >> 9;
+				out = quiet - (v->heardDcLevel >> 8);
+			} else {
+				// Ready to follow from here when a channel is muted
+				v->heardDcLevel = m->dcLevel;
+			}
+			v->heardSum = 0;
 			out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
 			if (v->soundFrames < INTV_SOUND_MAX) {
 				v->sound[v->soundFrames * 2] = v->sound[v->soundFrames * 2 + 1] = (int16_t) out;
@@ -230,34 +247,38 @@ static void soundRun(struct Intv* v) {
 		return;
 	}
 	int const from = v->soundFrames;
-	unsigned const heard = ~v->muted & 7u, ecsHeard = ~v->muted >> 3 & 7u;
+	// The machine's runs end wherever any channel's level changes, muted or not
+	bool const muting = v->muted & INTV_MUTE_PSGS;
 	uint8_t level[3], ecsLevel[3] = { 0, 0, 0 };
 	intvPsgLevels(&m->psg, level);
 	if (v->ecs) {
 		intvEcsPsgLevels(&m->ecsPsg, ecsLevel);
 	}
-	int32_t sum = levelSum(v, level, 0), ecsSum = v->ecs ? levelSum(v, ecsLevel, 3) : 0;
+	int32_t sum = levelSum(level), ecsSum = v->ecs ? levelSum(ecsLevel) : 0;
+	int32_t heard = muting ? heardSum(v, level, 0) : 0, ecsHeard = muting && v->ecs ? heardSum(v, ecsLevel, 3) : 0;
 	while (steps) {
-		unsigned run = intvPsgSkip(&m->psg, steps, heard);
+		unsigned run = intvPsgSkip(&m->psg, steps, 7);
 		if (!run) {
 			intvPsgStep(&m->psg, level);
-			sum = levelSum(v, level, 0);
+			sum = levelSum(level);
+			heard = muting ? heardSum(v, level, 0) : 0;
 			run = 1;
 		}
 		steps -= run;
 		if (!v->ecs) {
-			soundOut(v, sum, run);
+			soundOut(v, sum, heard, run);
 			continue;
 		}
 		while (run) {
-			unsigned part = intvEcsPsgSkip(&m->ecsPsg, run, ecsHeard);
+			unsigned part = intvEcsPsgSkip(&m->ecsPsg, run, 7);
 			if (!part) {
 				intvEcsPsgStep(&m->ecsPsg, ecsLevel);
-				ecsSum = levelSum(v, ecsLevel, 3);
+				ecsSum = levelSum(ecsLevel);
+				ecsHeard = muting ? heardSum(v, ecsLevel, 3) : 0;
 				part = 1;
 			}
 			run -= part;
-			soundOut(v, sum + ecsSum, part);
+			soundOut(v, sum + ecsSum, heard + ecsHeard, part);
 		}
 	}
 	if (v->voice) {
@@ -2616,7 +2637,13 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 		m->jlp[0x23] = v->flash ? JLP_FIRST_ROW : 0;
 		m->jlp[0x24] = v->flash ? (uint16_t) (JLP_FIRST_ROW + v->layout.jlpFlash * 8 - 1) : 0;
 	}
+	intvMutedFrom(v);
 	return true;
+}
+
+void intvMutedFrom(struct Intv* v) {
+	v->heardSum = 0;
+	v->heardDcLevel = v->m.dcLevel;
 }
 
 // --- Notes ---
@@ -2705,3 +2732,9 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 //    MVOI's opcode stays MVOI here. So the X-registers are 16 words a program writes and reads back,
 //    0 from power on, kept by a reset (as the CPU's registers they're not the board's RAM, so Power-On
 //    Memory leaves them), answering only while the board does, and saved in states with its words.
+// 11. Channel Selection's switches (the PSG's channels, the ECS's PSG's, the Intellivoice) mute only
+//    what's heard: the machine's sum and DC level, in its state, always take every channel, and what's
+//    heard with any muted is summed and has its DC level followed apart, out of the state, so a state's
+//    bytes are the same whatever is muted (netplay between players with different switches stays in
+//    step). The muted sound's DC level starts again from the machine's when a state is saved or
+//    loaded, so a replay from a state sounds the same; the Intellivoice runs on while muted.

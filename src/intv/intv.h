@@ -256,7 +256,7 @@ struct IntvMachine {
 enum { INTV_UART_IDLE, INTV_UART_SAVING, INTV_UART_LOADING, INTV_UART_PRINTING };
 #define INTV_NO_RECORD 0xFFFFFFFFu
 
-enum { INTV_MUTE_VOICE = 1 << 6 };
+enum { INTV_MUTE_PSGS = 0x3F, INTV_MUTE_VOICE = 1 << 6 };
 struct Intv {
 	struct IntvMachine m;
 	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
@@ -289,8 +289,10 @@ struct Intv {
 	int16_t sound[INTV_SOUND_MAX * 2];
 	int soundFrames;
 	// Sound muted (INTV_MUTE_*: the PSG's channel n bit n, the ECS's PSG's bit 3 + n, the
-	// Intellivoice bit 6), the sound alone: the machine runs the same
+	// Intellivoice bit 6), the sound alone: the machine runs the same and its state's bytes stay the
+	// same, what's heard summed and its DC level followed apart (heardSum, heardDcLevel; not saved)
 	uint8_t muted;
+	int32_t heardSum, heardDcLevel;
 	// The CPU cycles the PSG has still to step through: it catches up when it's written and at the
 	// frame's end, so none between frames
 	int32_t psgPending;
@@ -390,6 +392,11 @@ void intvRunFrame(struct Intv*);
 size_t intvStateSize(const struct Intv*);
 void intvSave(const struct Intv*, void* data);
 bool intvLoadState(struct Intv*, const void* data, size_t size);
+// The muted sound's own DC level (and the sample it's making) started again from the machine's, as a
+// state's loading does: the frontend calls it after saving one too, so what's heard after a state's
+// saved and after it's loaded again is the same with channels muted (a frame's run-ahead or netplay,
+// saving each frame, so has it follow the machine's DC level from each frame's start)
+void intvMutedFrom(struct Intv*);
 
 // A cartridge's layout from its file: a .rom (Intellicart format) holds its own, and any tags after it
 // say whether it needs the JLP board; a LUIGI file (the LTO Flash's) holds its memory and map whole; for

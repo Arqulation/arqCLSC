@@ -5325,6 +5325,7 @@ bool retro_serialize(void* data, size_t size) {
 		o2SaveState(&o2, data);
 	} else {
 		intvSave(&intv, data);
+		intvMutedFrom(&intv);
 	}
 	oskSave((uint8_t*) data + machineStateSize());
 	return true;
