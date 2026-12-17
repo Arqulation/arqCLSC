@@ -4,8 +4,9 @@
 
 // The Intellivision's add-ons through the CPU's bus, as a program reaches them: the JLP board's
 // X-registers at $9F90-$9F9F (written and read back, clear from power on, kept by a reset, answering
-// only while the board does, saved in a state) beside its RAM and multiplier. No ROMs needed: the EXEC
-// and GROM are blank, and the cartridge is the board alone. Prints what's wrong; exits 1 if anything is.
+// only while the board does, saved in a state) beside its RAM and multiplier; and the ECS's PSG's
+// channels muted apart from the console's. No ROMs needed: the EXEC, GROM and ECS ROM are blank (the
+// CPU halts at once) and the cartridge is the board alone. Prints what's wrong; exits 1 if anything is.
 #include "intv/emulink.h"
 #include "intv/intv.h"
 
@@ -80,6 +81,44 @@ int main(void) {
 	intvBusWrite(v, 0x8033, 0x4A5A);
 	check("X15 after a reset", intvBusRead(v, 0x9F9F), (uint16_t) (0xA5C3 ^ 15 * 0x1111));
 	free(state);
+	intvUnload(v);
+	free(v);
+	// The ECS's PSG muted apart from the console's (intv.h's muted): a tone on its channel A not heard
+	// with its bit set (first, before the DC blocker has anything to let go of), then heard, the
+	// console's PSG's bits and the Intellivoice's not muting it
+	static uint8_t ecsRom[INTV_ECS_SIZE];
+	memset(&layout, 0, sizeof(layout));
+	layout.ecs = true;
+	v = calloc(1, sizeof(*v));
+	if (!v || !intvLoad(v, exec, grom, rom, 0, &layout, ecsRom, NULL) || !v->ecs) {
+		printf("FAIL loading with the ECS\n");
+		return 1;
+	}
+	intvBusWrite(v, 0x00F0, 0x80);
+	intvBusWrite(v, 0x00F4, 0x00);
+	intvBusWrite(v, 0x00F8, 0x3E);
+	intvBusWrite(v, 0x00FB, 0x0F);
+	static const struct {
+		const char* what;
+		uint8_t muted;
+		bool heard;
+	} mutes[] = {
+		{ "ECS tone, the ECS's channel A muted", 1 << 3, false },
+		{ "ECS tone, nothing muted", 0, true },
+		{ "ECS tone, the console's channels muted", 7, true },
+		{ "ECS tone, the Intellivoice muted", INTV_MUTE_VOICE, true },
+	};
+	for (unsigned i = 0; i < sizeof(mutes) / sizeof(*mutes); i++) {
+		v->muted = mutes[i].muted;
+		long energy = 0;
+		for (int frame = 0; frame < 4; frame++) {
+			intvRunFrame(v);
+			for (int n = 0; n < v->soundFrames; n++) {
+				energy += labs(v->sound[n * 2]);
+			}
+		}
+		check(mutes[i].what, energy > 0, mutes[i].heard);
+	}
 	intvUnload(v);
 	free(v);
 	printf("intvtest: %d checks, %d failed\n", checks, failures);

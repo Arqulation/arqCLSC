@@ -334,6 +334,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_clsc_channel_intv_a", "Channel A", NULL, "The PSG's first channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_intv_b", "Channel B", NULL, "The PSG's second channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_intv_c", "Channel C", NULL, "The PSG's third channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_intv_ecs_a", "ECS Channel A", NULL, "The ECS's PSG's first channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_intv_ecs_b", "ECS Channel B", NULL, "The ECS's PSG's second channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_intv_ecs_c", "ECS Channel C", NULL, "The ECS's PSG's third channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_intv_voice", "Intellivoice", NULL, "The Intellivoice's speech.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 
@@ -377,6 +381,11 @@ static bool showOptions(void) {
 		}
 		// The ECS's keyboard only with the ECS
 		if (loaded && !strcmp(d->key, "arq_clsc_intv_ecs_keyboard") && machine == MACHINE_INTV && !intv.ecs) {
+			show = false;
+		}
+		// The ECS's PSG's switches only with the ECS, the Intellivoice's only with it
+		if (loaded && machine == MACHINE_INTV && ((!strncmp(d->key, "arq_clsc_channel_intv_ecs_", 26) && !intv.ecs) ||
+			(!strcmp(d->key, "arq_clsc_channel_intv_voice") && !intv.voice))) {
 			show = false;
 		}
 		// The module's RAM only with the module
@@ -1218,10 +1227,11 @@ static void readOptions(void) {
 		keypadStick = stick;
 		giveDescriptors();
 	}
-	static const char* const channels[3] = { "a", "b", "c" };
+	// The PSG's channels (bits 0-2), the ECS's PSG's (3-5) and the Intellivoice (6), as intv.h has them
+	static const char* const channels[7] = { "a", "b", "c", "ecs_a", "ecs_b", "ecs_c", "voice" };
 	bool const selecting = optionIs(environ_cb, "arq_clsc_channel_selection", "On");
 	uint8_t muted = 0;
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 7; i++) {
 		char key[40];
 		snprintf(key, sizeof(key), "arq_clsc_channel_intv_%s", channels[i]);
 		if (selecting && optionIs(environ_cb, key, "Off")) {

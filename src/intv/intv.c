@@ -157,11 +157,11 @@ static const int16_t levels[16] = {
 	0, 102, 145, 205, 290, 410, 580, 820, 1159, 1639, 2318, 3278, 4636, 6556, 9272, 13112,
 };
 
-// The output of the channels heard at these levels
-static int32_t levelSum(const struct Intv* v, const uint8_t level[3]) {
+// The output of the channels heard at these levels (the PSG's muted bits from first, intv.h's muted)
+static int32_t levelSum(const struct Intv* v, const uint8_t level[3], unsigned first) {
 	int32_t sum = 0;
-	for (int n = 0; n < 3; n++) {
-		if (!(v->muted >> n & 1)) {
+	for (unsigned n = 0; n < 3; n++) {
+		if (!(v->muted >> (first + n) & 1)) {
 			sum += levels[level[n]];
 		}
 	}
@@ -209,6 +209,10 @@ static __attribute__((noinline)) void voiceMix(struct Intv* v, int from) {
 			m->voiceLast = m->voiceNow;
 			m->voiceNow = sample;
 		}
+		if (v->muted & INTV_MUTE_VOICE) {
+			// Muted: still run, so it's the same afterwards, but not heard
+			continue;
+		}
 		int32_t out = v->sound[i * 2] + m->voiceLast + (m->voiceNow - m->voiceLast) * (int32_t) (m->voicePhase >> 17) / 32768;
 		out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
 		v->sound[i * 2] = v->sound[i * 2 + 1] = (int16_t) out;
@@ -226,18 +230,18 @@ static void soundRun(struct Intv* v) {
 		return;
 	}
 	int const from = v->soundFrames;
-	unsigned const heard = ~v->muted & 7u;
+	unsigned const heard = ~v->muted & 7u, ecsHeard = ~v->muted >> 3 & 7u;
 	uint8_t level[3], ecsLevel[3] = { 0, 0, 0 };
 	intvPsgLevels(&m->psg, level);
 	if (v->ecs) {
 		intvEcsPsgLevels(&m->ecsPsg, ecsLevel);
 	}
-	int32_t sum = levelSum(v, level), ecsSum = v->ecs ? levelSum(v, ecsLevel) : 0;
+	int32_t sum = levelSum(v, level, 0), ecsSum = v->ecs ? levelSum(v, ecsLevel, 3) : 0;
 	while (steps) {
 		unsigned run = intvPsgSkip(&m->psg, steps, heard);
 		if (!run) {
 			intvPsgStep(&m->psg, level);
-			sum = levelSum(v, level);
+			sum = levelSum(v, level, 0);
 			run = 1;
 		}
 		steps -= run;
@@ -246,10 +250,10 @@ static void soundRun(struct Intv* v) {
 			continue;
 		}
 		while (run) {
-			unsigned part = intvEcsPsgSkip(&m->ecsPsg, run, heard);
+			unsigned part = intvEcsPsgSkip(&m->ecsPsg, run, ecsHeard);
 			if (!part) {
 				intvEcsPsgStep(&m->ecsPsg, ecsLevel);
-				ecsSum = levelSum(v, ecsLevel);
+				ecsSum = levelSum(v, ecsLevel, 3);
 				part = 1;
 			}
 			run -= part;

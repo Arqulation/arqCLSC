@@ -585,6 +585,7 @@ netplay see the same.
 | | Light Pen Crosshair (Astrocade) | On, Off |
 | Media and Saves | Emu-Link (Intellivision) | Auto, On, Off (Auto: on for a program that makes Emu-Link's calls; Off: SIN does nothing, as on the console; applies on restart) |
 | Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels) |
+| | ECS Channel A, B, C and Intellivoice (Intellivision) | On, Off (switches under Channel Selection: the ECS's PSG's channels with the ECS in, the Intellivoice's speech with it in) |
 
 3D Imager View starts as Left Eye: it shows the games' colours on any screen without glasses. The
 anaglyph gives the depth instead, as red-cyan glasses can't also show the games' colours. Overlay is on,
@@ -809,7 +810,8 @@ keyboard, `KCTEXT=` writes its text out at the end (and every `KCTEXTS=n` frames
 names its cassette, read first if it's there (blank if not) and written at the end or when it's ejected. `STATE=n` saves a state before frame n and
 replays the frames after it. `coretest <core> <game>` drives any libretro core and checks that a save
 state taken and loaded again replays the same picture and sound; its variables are listed at the top of
-`tests/coretest.c`. `intvtest` (no ROMs) checks the JLP board's X-registers through the CPU's bus.
+`tests/coretest.c`. `intvtest` (no ROMs) checks the JLP board's X-registers through the CPU's bus,
+and the ECS's channel muting.
 
 `o2run <bios> <charset> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Odyssey²:
 `INPUT=<file>` holds lines "frame joy n bits" or "frame key n 1|0", `PAL=1` runs the Videopac,

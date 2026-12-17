@@ -256,6 +256,7 @@ struct IntvMachine {
 enum { INTV_UART_IDLE, INTV_UART_SAVING, INTV_UART_LOADING, INTV_UART_PRINTING };
 #define INTV_NO_RECORD 0xFFFFFFFFu
 
+enum { INTV_MUTE_VOICE = 1 << 6 };
 struct Intv {
 	struct IntvMachine m;
 	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
@@ -287,7 +288,8 @@ struct Intv {
 	// The frame's sound, stereo pairs (both sides the same)
 	int16_t sound[INTV_SOUND_MAX * 2];
 	int soundFrames;
-	// Channels muted (bit n channel n)
+	// Sound muted (INTV_MUTE_*: the PSG's channel n bit n, the ECS's PSG's bit 3 + n, the
+	// Intellivoice bit 6), the sound alone: the machine runs the same
 	uint8_t muted;
 	// The CPU cycles the PSG has still to step through: it catches up when it's written and at the
 	// frame's end, so none between frames
