@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "vectrex.h"
+#include "ramfill.h"
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
@@ -1104,9 +1105,16 @@ void vxPower(struct Vx* o) {
 	o->linePending = o->penSaw = false;
 	o->ink = 0;
 	if (o->eyes) memset(o->eyes, 0, (size_t) VX_EYE_PLANES * o->width * o->height);
-	// The RAM starts clear but for the executive's random seed, which mustn't be 0
-	m->ram[0x7E] = 0x5B;
-	m->ram[0x7F] = 0xA7;
+	// The RAM starts clear but for the executive's random seed, which mustn't be 0; or undefined, as it
+	// comes up (and a cartridge's 2K with it, which is otherwise cleared once, when it's loaded)
+	if (o->randomRam) {
+		ramFillBytes(m->ram, sizeof m->ram, 0xFF, RAMFILL_MAIN);
+		size_t const cartRam = (size_t) (o->ramTo - o->ramFrom);
+		if (o->ramFrom) ramFillBytes(o->rom + o->ramFrom, cartRam, 0xFF, RAMFILL_CART);
+	} else {
+		m->ram[0x7E] = 0x5B;
+		m->ram[0x7F] = 0xA7;
+	}
 	vxViaPower(&m->via);
 	vxPsgPower(&m->psg);
 	m->porta = vxViaOutA(&m->via);
@@ -1321,3 +1329,7 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 //     on the 1x picture's pixels at every scale, so a game sees the same pen at each; a state keeps the
 //     picture at its scale (its magic says which), and one at another is redrawn on loading, each pixel
 //     the brightest of those it covers.
+// 20. Power-On Memory's Random (ramfill.h) fills the 1K of RAM and a cartridge's 2K at $2000 at power on;
+//    the reset button keeps them, as it did. Zeroed keeps the clear RAM with a seed for the executive's
+//    random numbers. MAME's driver sets only that seed at random, saying that filling all the RAM at
+//    random upsets one game; real RAM comes up undefined all the same, so Random is the console's way.

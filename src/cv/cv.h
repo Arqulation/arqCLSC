@@ -76,6 +76,8 @@ struct CvMachine {
 
 struct Cv {
 	struct CvMachine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	// The program (12-bit words by address, pages 0-14) and the patterns' rows (128 patterns of 7)
 	uint16_t program[0x780];
 	uint8_t patterns[128][7];

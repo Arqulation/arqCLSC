@@ -334,6 +334,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   for where each loads, `.50`, `.d0`) is put together as one.
 - Save states, run-ahead and netplay; achievements, with memory laid out as RetroAchievements reads an
   Intellivision's and an Odyssey²'s.
+- Power-On Memory: RAM starts clear, or with Random as real RAM comes up, its contents undefined, for
+  testing homebrew the way the hardware runs it (see below).
 
 ## Controls
 
@@ -557,6 +559,7 @@ netplay see the same.
 | | Region (Super Cassette Vision) | Auto, NTSC, PAL (Auto: the European console for a game whose name says Europe or France and not Japan; applies on restart) |
 | | Expansion Port (Astrocade) | Auto, None, Blue RAM 4K, Blue RAM 16K, Blue RAM 32K, VIPER System 1 (16K), Lil' WHITE RAM (32K), R&L 64K RAM (44K) (Auto: the 32K Blue RAM for the Blue RAM's BASICs, the VIPER for its BASIC, the R&L board for the two games that need RAM at FFFF, else none; applies on restart) |
 | | RAM Protect (Astrocade) | Off, On (the board's write protect switch; shown with a board) |
+| | Power-On Memory | Zeroed, Random (every console's RAM clear at power on, or with the undefined contents real RAM comes up with; applies on restart) |
 | Video | Resolution (Vectrex) | 1x, 2x, 3x, 4x (360 by 480 times that, the lines drawn at that size; the game runs the same at each) |
 | | Background Brightness (VC 4000) | Full, Half (the screen and the bars as bright as the objects, or at half brightness as on the Interton itself) |
 | | 3D Imager View (Vectrex) | Left Eye, Right Eye, Red-Cyan Anaglyph, Side by Side (one eye's picture in the disc's colours; both in depth through red-cyan glasses, without the colours; both in colour side by side, for a stereo viewer) |
@@ -586,6 +589,46 @@ The overlay is made again from its PNG at that size (averaged where the PNG is l
 enlarged where it's smaller), and the light pen and its crosshair stay where they were: the pen is
 placed to a pixel of the 1x picture, so the game sees it as it would at 1x. 4x takes about 8 MB more
 memory than 1x (17 MB with an overlay, 30 MB with the 3D Imager).
+
+### Power-On Memory
+
+A RAM chip comes up holding whatever its cells settle to as the power comes on: no data sheet for these
+consoles' RAMs promises anything, and a program that reads RAM before writing it sees what the chips
+came up with. Power-On Memory at Random starts every RAM a console has that way, to test homebrew as the
+hardware runs it:
+
+- Intellivision: the scratchpad, the system RAM, GRAM (every card), a cartridge's RAM, the ECS's RAM,
+  the JLP board's RAM, the TutorVision's RAM, the Intellicart's memory where the game isn't loaded, and
+  the Keyboard Component's shared and text RAM.
+- Odyssey² and Videopac+: the 8048's 64 bytes and the 128-byte RAM; the Videopac+'s two 1K RAMs and
+  its extended characters' RAM; the Chess Module's and the Home Computer Module's RAM.
+- Adventure Vision: the 8048's 64 bytes, the 1K of RAM and the COP411L's 32 digits.
+- Arcadia 2001: the UVI's 512 bytes and its eight programmable characters.
+- VC 4000: the PVI's objects and background, and a cartridge's RAM.
+- PV-1000: its 2K. Channel F: the CPU's scratchpad, the video RAM and a cartridge's RAM.
+- Astrocade: the 4K, an expansion board's RAM and the Blue RAM's I/O chip's 128 bytes.
+- Studio II: the 512 bytes (the Visicom's 256) and the MPT-02's and the Visicom's colour RAM.
+- Vectrex: the 1K and a cartridge's 2K. Cassette Vision: the chip's RAM.
+- Super Cassette Vision: the CPU's 128 bytes, the video RAM, the sound chip's 64 bytes and a
+  cartridge's RAM, but not one kept on batteries.
+
+What a game saves to (a cartridge's battery-backed RAM, the Vectrex's EEPROM, the JLP board's flash)
+and the chips' registers are left as they were. No console here has a documented pattern for its RAM at
+power on, so the bytes are pseudo-random from a fixed seed: the same each time and on every machine, so
+netplay, run-ahead, rewind and replays agree, as one console's chips largely come up the same way every
+time. Save states hold the RAM, so loading one is unaffected; the console's reset button keeps the RAM
+as it is, as on the hardware. It costs nothing while the game runs. Zeroed starts as the core always has.
+
+Most games clear what they use and run the same either way, or differ only where they take their random
+numbers from RAM. Of 775 cartridges run with each (every set on hand for each console), these read RAM
+they never wrote, as they would on a console whose chips came up that way:
+
+- Super Cassette Vision, CRC F6395385 (its two ROMs joined): stays on a black screen. It reads two
+  places in the video RAM (in 1045-1080) before writing them, and goes on only with some of their
+  values.
+- Studio II, CRCs AE24D29F and 911154C0: their score digits show garbage; 90CCCB05 leaves stray dots at the screen's sides, where its picture's RAM is never cleared.
+- PV-1000, CRC 48C78955: its scores and its stage start from what RAM held (stage 30 here).
+- Astrocade, CRC 2CC8CC3C: the cross it shows isn't drawn; 4DA03DFE shows another screen.
 
 ### Vectrex overlays
 
@@ -745,8 +788,8 @@ says which files the table knows.
   only with files jzIntv's converters made; scrambled ones aren't read.
 - The TutorVision follows jzIntv's notes alone (MAME doesn't have it), and wasn't checked with its ROMs,
   which weren't on hand. The PAL console's colours are jzIntv's, not measured from a console.
-- Of jzIntv's other features, its Emu-Link calls to the emulator, its random memory at power on, its
-  cheats, its own palette files and its PC adapters for real hand controllers aren't there.
+- Of jzIntv's other features, its Emu-Link calls to the emulator, its cheats, its own palette files and
+  its PC adapters for real hand controllers aren't there.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
 - The app's netplay connects only to another arq_clsc, not to RetroArch.

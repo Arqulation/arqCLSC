@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "arcadia.h"
+#include "ramfill.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -543,6 +544,11 @@ void arcReset(struct Arc* o) {
 void arcPower(struct Arc* o) {
 	struct ArcMachine* const m = &o->m;
 	memset(m, 0, sizeof *m);
+	if (o->randomRam) {
+		// The UVI's 512 bytes and its eight programmable characters (its registers it keeps as they are)
+		ramFillBytes(m->ram, sizeof m->ram, 0xFF, RAMFILL_MAIN);
+		ramFillBytes(m->uvi, 0x40, 0xFF, RAMFILL_GRAPHICS);
+	}
 	m->collideChar = 0x0F;
 	m->collideObject = 0x3F;
 	m->noise = NOISE_START;
@@ -589,3 +595,7 @@ bool arcLoadState(struct Arc* o, const uint8_t* in, size_t size) {
 //   third 4K at 3000, the guide at 4000: the dictionary's program reads its second word list at 4000
 //   (with it at 3000 that list's name comes out garbled), so the guide's order is taken. Which
 //   cartridges are the Palladium's own (the dictionary) is MAME's list's.
+// - Power-On Memory's Random (ramfill.h) fills the UVI's 512 bytes of RAM (with the objects' places and
+//   the sound's bytes at 18F0-18FF, which are RAM too) and its eight programmable characters at
+//   1980-19BF. The registers from 19C0 on are left clear: the specification doesn't say what they hold
+//   at power on. The reset button keeps them all.

@@ -74,6 +74,8 @@ struct ChfMachine {
 
 struct Chf {
 	struct ChfMachine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	// The BIOS (two PSUs: 0000-07FF) and the cartridge (from 0800)
 	uint8_t bios[0x800];
 	uint8_t* rom;

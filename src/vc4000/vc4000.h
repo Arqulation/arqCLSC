@@ -76,6 +76,8 @@ struct VcMachine {
 
 struct Vc {
 	struct VcMachine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	// The cartridge: its ROM (at most 6K) and its type (VC_CART_*)
 	uint8_t* rom;
 	uint32_t romSize;

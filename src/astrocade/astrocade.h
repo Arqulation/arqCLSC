@@ -156,6 +156,8 @@ struct AstroExtra {
 
 struct Astro {
 	struct AstroMachine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	struct AstroExtra x;
 	// The expansion board (ASTRO_EXP_*, set before astroPower) and its RAM, its RAM protect switch (any
 	// time), and where the recorder is plugged in (set by astroPower)

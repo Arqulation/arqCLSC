@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "pv1000.h"
+#include "ramfill.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -299,6 +300,7 @@ void pvReset(struct Pv* o) {
 void pvPower(struct Pv* o) {
 	struct PvMachine* const m = &o->m;
 	memset(m, 0, sizeof *m);
+	if (o->randomRam) ramFillBytes(m->ram, sizeof m->ram, 0xFF, RAMFILL_MAIN);
 	pv = o;
 	z80Power(MOSFET_NMOS);
 	(void) z80Nmi;

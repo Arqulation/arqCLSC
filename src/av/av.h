@@ -74,6 +74,8 @@ struct Av {
 	uint8_t bios[0x400], sound[0x200], cart[0x1000];
 	// The controller (AV_* bits)
 	uint8_t pad;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before avLoad
+	bool randomRam;
 	// The picture (each pixel's brightness, 0-255) and this frame's sound (stereo pairs)
 	uint8_t picture[AV_WIDTH * AV_HEIGHT];
 	int16_t samples[AV_SOUND_MAX * 2];

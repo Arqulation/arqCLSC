@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "studio2.h"
+#include "ramfill.h"
 #include <string.h>
 #include <zlib.h>
 
@@ -488,6 +489,13 @@ void s2Reset(struct S2* o) {
 void s2Power(struct S2* o) {
 	struct S2Machine* const m = &o->m;
 	memset(m, 0, sizeof *m);
+	if (o->randomRam) {
+		// The 512 bytes (the Visicom's 256), and the colour RAM: the MPT-02's 64 cells of three bits, or
+		// the Visicom's two planes
+		ramFillBytes(m->ram, o->model == S2_VISICOM ? 0x100 : sizeof m->ram, 0xFF, RAMFILL_MAIN);
+		if (o->model == S2_MPT02) ramFillBytes(m->color, 0x40, 0x07, RAMFILL_COLOUR);
+		if (o->model == S2_VISICOM) ramFillBytes(m->color, sizeof m->color, 0xFF, RAMFILL_COLOUR);
+	}
 	memset(o->picture, 0, sizeof o->picture);
 	m->model = o->model;
 	m->soundAt = S2_SOUND_TICK;

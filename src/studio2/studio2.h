@@ -97,6 +97,8 @@ struct S2Machine {
 
 struct S2 {
 	struct S2Machine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	// The console, as s2Load was given it
 	uint8_t model;
 	// The ROMs: the Studio II's 0000-07FF (84932, 84933, 85456, 85457); the MPT-02's 86676, 86677b and

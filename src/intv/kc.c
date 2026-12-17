@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "kc.h"
+#include "ramfill.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -720,6 +721,13 @@ bool intvLoadKc(struct Intv* v, const uint8_t* roms, const uint8_t* cart, size_t
 			k->cart[i] = cart[i % cartSize];
 		}
 		k->cartIn = true;
+	}
+	// The shared RAM's 10 bits and the text's 2K as they come up, if RAM's chosen to be undefined
+	if (v->randomRam) {
+		for (unsigned i = 0; i < 0x4000; i++) {
+			ramSet(v, i, (uint16_t) (ramFillHash(RAMFILL_EXPANSION, i) & 0x3FF));
+		}
+		ramFillBytes(k->s.text, sizeof(k->s.text), 0xFF, RAMFILL_VIDEO);
 	}
 	v->pal = false;
 	intvReset(v);

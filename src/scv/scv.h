@@ -79,6 +79,8 @@ struct ScvMachine {
 
 struct Scv {
 	struct ScvMachine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	// The BIOS (the CPU's internal ROM), the character ROM and the sound chip's program
 	uint8_t bios[0x1000];
 	uint8_t chr[0x400];

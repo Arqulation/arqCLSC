@@ -230,6 +230,8 @@ enum { INTV_UART_IDLE, INTV_UART_SAVING, INTV_UART_LOADING, INTV_UART_PRINTING }
 
 struct Intv {
 	struct IntvMachine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	uint16_t exec[0x1000];
 	uint8_t grom[INTV_GROM_SIZE];
 	uint16_t* rom; // the cartridge's 64K words, NULL where none

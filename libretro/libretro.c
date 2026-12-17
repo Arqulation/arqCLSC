@@ -214,6 +214,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"The board's write protect switch: On makes its RAM read only, as for a program kept in it; the BASICs "
 		"that run from it need it Off.",
 		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_clsc_ram_init", "Power-On Memory", NULL,
+		"Zeroed: every RAM starts clear. Random: RAM starts with the undefined contents real chips come up "
+		"with (the same each time, so netplay and replays agree), to test homebrew the way the real "
+		"hardware runs it. Applies on Restart.",
+		NULL, "system", { { "zeroed", "Zeroed" }, { "random", "Random" }, { NULL, NULL } }, "zeroed" },
 	{ "arq_clsc_vx_resolution", "Resolution", NULL,
 		"How many times 360 by 480 the Vectrex's picture is drawn at, its lines drawn there from the beam's "
 		"own path, sharper on a big screen; the game runs as it does at 1x. 4x takes the most memory and time.",
@@ -3968,6 +3973,10 @@ static bool pvPath(const char* path) {
 bool retro_load_game(const struct retro_game_info* game) {
 	loaded = false;
 	machine = MACHINE_INTV;
+	// What every console's RAM holds at power on (ramfill.h)
+	bool const randomRam = optionIs(environ_cb, "arq_clsc_ram_init", "random");
+	intv.randomRam = o2.randomRam = av.randomRam = arc.randomRam = vc.randomRam = pv.randomRam = randomRam;
+	chf.randomRam = astro.randomRam = s2.randomRam = vx.randomRam = scv.randomRam = cv.randomRam = randomRam;
 	// Started with no game: the Super Cassette Vision with its slot empty, showing its own picture
 	bool const noGame = !game || (!game->data && !game->path);
 	enum retro_pixel_format format = RETRO_PIXEL_FORMAT_RGB565;

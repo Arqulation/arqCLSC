@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "cv.h"
+#include "ramfill.h"
 #include <string.h>
 #include <zlib.h>
 
@@ -553,6 +554,8 @@ bool cvLoad(struct Cv* o, const uint8_t* set, size_t size) {
 
 void cvPower(struct Cv* o) {
 	memset(&o->m, 0, sizeof o->m);
+	// The chip's RAM, 7 bits a word
+	if (o->randomRam) ramFillBytes(&o->m.ram[0][0], sizeof o->m.ram, 0x7F, RAMFILL_CPU);
 	o->buttons = 0;
 	o->slide = 3;
 	memset(o->knobs, 0x80, sizeof o->knobs);

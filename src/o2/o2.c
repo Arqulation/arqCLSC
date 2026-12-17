@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "o2/o2.h"
+#include "ramfill.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -1212,6 +1213,19 @@ void o2PlugPlus(struct O2* o, const uint8_t* charset, bool bPin) {
 
 void o2Power(struct O2* o) {
 	memset(&o->m, 0, sizeof(o->m));
+	if (o->randomRam) {
+		// The 8048's 64 bytes and the 128 of RAM; the Videopac+'s two 1K RAMs and its extended characters'
+		// 2K; the Chess Module's 2K. (The 8244's registers are left as they are.)
+		struct O2Machine* const m = &o->m;
+		ramFillBytes(m->cpu.ram, 0x40, 0xFF, RAMFILL_CPU);
+		ramFillBytes(m->ram, sizeof(m->ram), 0xFF, RAMFILL_MAIN);
+		if (o->plus) {
+			ramFillBytes(m->plus.a, sizeof(m->plus.a), 0xFF, RAMFILL_VIDEO);
+			ramFillBytes(m->plus.b, sizeof(m->plus.b), 0xFF, RAMFILL_GRAPHICS);
+			ramFillBytes(m->plus.extended, sizeof(m->plus.extended), 0xFF, RAMFILL_EXTRA);
+		}
+		if (o->chessRom) ramFillBytes(m->chess.ram, sizeof(m->chess.ram), 0xFF, RAMFILL_EXPANSION);
+	}
 	o2CpuReset(&o->m.cpu);
 	o->m.p1 = o->m.cpu.p1;
 	o2VoiceReset(&o->m.voice.chip);
@@ -1423,3 +1437,7 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 //   Page Down and Page Up, leaving the main keyboard's on the fifth row's; here the main keyboard's are
 //   the typewriter row's and the number pad's the fifth row's, its Enter the Enter key (the Odyssey³
 //   has no Ret).
+// - Power-On Memory's Random (ramfill.h) fills the 8048's 64 bytes, the 128-byte RAM, the Videopac+'s
+//   two 1K RAMs and its 2K of extended characters, the Chess Module's 2K and the Home Computer Module's
+//   RAM. The 8244's object, character and quad registers are left clear: they're the chip's registers,
+//   and what it holds at power on isn't documented. The reset button keeps every RAM.

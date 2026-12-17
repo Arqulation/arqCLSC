@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "channelf.h"
+#include "ramfill.h"
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
@@ -288,6 +289,18 @@ void chfUnload(struct Chf* o) {
 
 void chfPower(struct Chf* o, bool pal) {
 	memset(&o->m, 0, sizeof o->m);
+	if (o->randomRam) {
+		// The 3850's 64-byte scratchpad, the video RAM's two bits a pixel, and a cartridge's RAM: its 2K at
+		// 2800 or its 2102's 1K bits
+		struct ChfMachine* const m = &o->m;
+		ramFillBytes(m->cpu.r, sizeof m->cpu.r, 0xFF, RAMFILL_CPU);
+		ramFillBytes(m->vram, sizeof m->vram, 0x03, RAMFILL_VIDEO);
+		if (o->cart == CHF_CART_RAM || o->cart == CHF_CART_MULTI || o->cart == CHF_CART_MULTI_OLD) {
+			ramFillBytes(m->ram, sizeof m->ram, 0xFF, RAMFILL_CART);
+		} else if (o->cart == CHF_CART_2102_24 || o->cart == CHF_CART_2102_20) {
+			ramFillBytes(m->bits, sizeof m->bits, 0x01, RAMFILL_CART);
+		}
+	}
 	o->pal = pal;
 	chfCpuReset(&o->m.cpu);
 	memset(o->picture, 0, sizeof o->picture);

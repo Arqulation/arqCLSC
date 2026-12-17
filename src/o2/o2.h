@@ -201,6 +201,8 @@ struct O2Machine {
 
 struct O2 {
 	struct O2Machine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	// The 8048's 1K of ROM (the BIOS) and the 8244's character set (64 characters of 8 rows, though it
 	// shows 7)
 	uint8_t bios[0x400];

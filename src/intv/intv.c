@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "intv.h"
 #include "kc.h"
+#include "ramfill.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -2284,6 +2285,13 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 		if (!v->icart) {
 			return false;
 		}
+		// Its RAM as it comes up, where the segments don't load it (8 bits in an 8-bit page)
+		if (v->randomRam) {
+			ramFillWords(v->icart, 0x10000, 0xFFFF, RAMFILL_CART);
+			for (unsigned a = 0; a < 0x10000; a++) {
+				if (v->layout.icartPage[a >> 8] & INTV_ICART_NARROW) v->icart[a] &= 0xFF;
+			}
+		}
 	}
 	// Switched ROM: a page for each 4K words a segment or the ECS's ROM puts there
 	free(v->pages);
@@ -2356,6 +2364,23 @@ bool intvLoad(struct Intv* v, const uint8_t* exec, const uint8_t* grom, const ui
 		if (!v->tape) {
 			return false;
 		}
+	}
+	// Every RAM undefined as it comes up, if it's chosen to: the scratchpad's 8 bits, the system RAM's
+	// 16, GRAM's 8 (as many cards as there are), the cartridge's RAM (as wide as it is), the ECS's 8 bits,
+	// the JLP board's RAM (not its registers) and the TutorVision's RAM. The STIC's registers stay clear
+	// (a reset clears them here), and the PSGs' as their power on sets them.
+	if (v->randomRam) {
+		struct IntvMachine* const m = &v->m;
+		ramFillBytes(m->ram8, sizeof(m->ram8), 0xFF, RAMFILL_SCRATCH);
+		ramFillWords(m->ram16, sizeof(m->ram16) / sizeof(*m->ram16), 0xFFFF, RAMFILL_MAIN);
+		ramFillBytes(v->gram, (size_t) v->gramCards * 8, 0xFF, RAMFILL_GRAPHICS);
+		if (v->layout.ramBits) {
+			uint16_t const mask = v->layout.ramBits == 8 ? 0xFF : 0xFFFF;
+			ramFillWords(m->cartRam, sizeof(m->cartRam) / sizeof(*m->cartRam), mask, RAMFILL_EXPANSION);
+		}
+		if (v->ecs) ramFillBytes(m->ecsRam, sizeof(m->ecsRam), 0xFF, RAMFILL_EXTRA);
+		if (v->layout.jlp) ramFillWords(m->jlp + 0x40, 0x1F90 - 0x40, 0xFFFF, RAMFILL_EXTRA2);
+		if (v->lowRam) ramFillWords(v->low, 0x1A0, 0xFFFF, RAMFILL_EXTRA3);
 	}
 	// RAM a raw dump's segments fill (where its .rom twin loads words into its RAM) begins with their words
 	for (unsigned i = 0; v->layout.ramBits == 16 && i < v->layout.ramSpan; i++) {
@@ -2599,3 +2624,11 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 //    converters wrote check out by these. Anything out of range or cut short refuses the file here
 //    (jzIntv lets a hunk end a word past the memory), as does a file with no memory map. With the LTO
 //    Flash in, reads below $1000 where it doesn't answer give what the console gives without it.
+// 7. Power-On Memory's Random (ramfill.h, an idea jzIntv's --rand-mem has too) fills the scratchpad RAM,
+//    the system RAM's 16 bits, GRAM (all its cards), a cartridge's RAM at its width, the ECS's RAM, the
+//    JLP board's RAM, the TutorVision's RAM, the Intellicart's memory before the game is loaded into it
+//    (8 bits in its 8-bit pages) and the Keyboard Component's shared and text RAM. Left out: the STIC's
+//    registers (which jzIntv also fills, or sets to all ones without it: a reset clears them here, as
+//    before), the PSGs' registers and the CPU's, the Intellicart's bank registers, and the LTO Flash's
+//    memory, whose own menu program runs in it before the game and whose leftovers nothing documents.
+//    The reset button keeps every RAM, as it did.

@@ -57,6 +57,8 @@ struct PvMachine {
 
 struct Pv {
 	struct PvMachine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	// The cartridge, mirrored through $0000-$7FFF
 	uint8_t* rom;
 	uint32_t romSize;

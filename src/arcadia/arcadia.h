@@ -87,6 +87,8 @@ struct ArcMachine {
 
 struct Arc {
 	struct ArcMachine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	// The cartridge (its ROM, at most 16K on the Emerson, 31K on the Palladium), and whether it's mapped
 	// as the golf game is (its last 2K at 4000)
 	uint8_t* rom;

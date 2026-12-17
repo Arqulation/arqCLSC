@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "scv.h"
+#include "ramfill.h"
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
@@ -219,8 +220,13 @@ static void setPortC(struct Scv* o, uint8_t v) {
 	} else if (m->soundHeld) {
 		// (the count of unmodelled instructions carries on through it, from power)
 		uint32_t const unknown = m->sound.unknown;
+		uint8_t ram[sizeof m->sound.ram];
+		memcpy(ram, m->sound.ram, sizeof ram);
 		upd1771Reset(&m->sound);
 		m->sound.unknown = unknown;
+		// Its RAM comes through a reset as it was: kept where it came up undefined (it starts clear
+		// otherwise, as it always has here)
+		if (o->randomRam) memcpy(m->sound.ram, ram, sizeof ram);
 		m->soundHeld = false;
 	}
 	switch (o->cart) {
@@ -520,6 +526,18 @@ void scvPower(struct Scv* o, bool pal) {
 	memset(&o->m, 0, sizeof o->m);
 	o->pal = pal;
 	upd1771Reset(&o->m.sound);
+	if (o->randomRam) {
+		// The CPU's 128 bytes, the video RAM (not the registers after it) and the video chip's copy of the
+		// sprites, the sound chip's 64 bytes, and a cartridge's RAM unless batteries keep it (the save)
+		struct ScvMachine* const m = &o->m;
+		ramFillBytes(m->cpu.ram, sizeof m->cpu.ram, 0xFF, RAMFILL_CPU);
+		ramFillBytes(m->vram, MODES, 0xFF, RAMFILL_VIDEO);
+		ramFillBytes(m->sprites, sizeof m->sprites, 0xFF, RAMFILL_GRAPHICS);
+		ramFillBytes(m->sound.ram, sizeof m->sound.ram, 0xFF, RAMFILL_SOUND);
+		if ((o->cart == SCV_CART_32K_RAM || o->cart == SCV_CART_128K_RAM) && !scvBattery(o)) {
+			ramFillBytes(m->cartRam, sizeof m->cartRam, 0xFF, RAMFILL_CART);
+		}
+	}
 	scvReset(o);
 	memset(o->picture, 0, sizeof o->picture);
 	memset(o->spriteLines, 0, sizeof o->spriteLines);
@@ -710,3 +728,9 @@ bool scvLoadState(struct Scv* o, const uint8_t* in, size_t size) {
 //    in its `unknown`; MAME stops on its timer and noise interrupts, which the program never turns on).
 // 20. With no cartridge the console's own program shows its test picture (balloons drifting about). What
 //    the empty slot reads isn't documented: here all 1s, as MAME's cartridge read gives without one.
+// 21. Power-On Memory's Random (ramfill.h) fills the CPU's 128 bytes, the video RAM up to its registers,
+//    the video chip's copy of the sprites (its own RAM, taken whole from the video RAM each frame but
+//    undefined before the first copy), the sound chip's 64 bytes and a cartridge's RAM without
+//    batteries. The sound chip's RAM is then kept when PC3 lets it out of reset, as a reset doesn't
+//    clear RAM; with Zeroed it starts clear there as it always has, so nothing changes for that choice.
+//    NEC published nothing on the chip, so its reset is inferred.

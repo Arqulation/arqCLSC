@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "vc4000.h"
+#include "ramfill.h"
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
@@ -447,6 +448,12 @@ void vcReset(struct Vc* o) {
 void vcPower(struct Vc* o) {
 	struct VcMachine* const m = &o->m;
 	memset(m, 0, sizeof *m);
+	if (o->randomRam) {
+		// The PVI's RAM (the objects, their scratch bytes and the background, below its I/O and control
+		// bytes), and a cartridge's RAM
+		ramFillBytes(m->pvi, PVI_IO, 0xFF, RAMFILL_VIDEO);
+		if (o->cart != VC_CART_ROM) ramFillBytes(m->ram, sizeof m->ram, 0xFF, RAMFILL_CART);
+	}
 	for (int i = 0; i < 4; i++)
 		m->objRow[i] = -1;
 	vcReset(o);
@@ -487,3 +494,6 @@ bool vcLoadState(struct Vc* o, const uint8_t* in, size_t size) {
 // - Half brightness (halfBright) is WinArcadia's coding guide's: the screen and the bars at half
 //   brightness on the Interton and others, at full on the Fountain and some more, the objects and the
 //   score always at full. How much dimmer isn't given; half here. Off unless chosen, as before.
+// - Power-On Memory's Random (ramfill.h) fills the PVI's bytes below its I/O and control bytes (the
+//   objects, their scratch bytes and the background: RAM to the 2650) and a cartridge's 1K of RAM. The
+//   I/O and control bytes at C0-CF are left clear, as the data sheet doesn't say what they come up as.

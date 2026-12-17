@@ -22,6 +22,7 @@
 // the 0s' gaps. So the recorder here records the port's level, and gives bit 7 while the tape has held a
 // tone within the last 150 us (half a cycle and more), as the envelope detector this needs would.
 #include "o2.h"
+#include "ramfill.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -518,6 +519,11 @@ void o2ComputerPower(struct O2* o) {
 	memset(&o->computer, 0, sizeof(o->computer));
 	if (o->computerHigh) {
 		memset(o->computerHigh, 0, 0x4000);
+	}
+	// Or its RAM as it comes up, undefined
+	if (o->randomRam) {
+		ramFillBytes(o->computer.ram, sizeof(o->computer.ram), 0xFF, RAMFILL_EXTRA2);
+		if (o->computerHigh) ramFillBytes(o->computerHigh, 0x4000, 0xFF, RAMFILL_EXTRA3);
 	}
 	computer = o;
 	z80Power(MOSFET_NMOS);

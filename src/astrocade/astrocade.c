@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "astrocade.h"
+#include "ramfill.h"
 #include <limits.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -1265,6 +1266,12 @@ void astroPower(struct Astro* o) {
 	memset(&o->x, 0, sizeof o->x);
 	o->x.tapeAt = o->tape.rate ? tapeAt : 0;
 	if (o->expRam) memset(o->expRam, 0, o->expSize);
+	if (o->randomRam) {
+		// The 4K of screen RAM, the board's RAM and the Blue RAM's INS8154's 128 bytes
+		ramFillBytes(m->ram, sizeof m->ram, 0xFF, RAMFILL_MAIN);
+		if (o->expRam) ramFillBytes(o->expRam, o->expSize, 0xFF, RAMFILL_EXPANSION);
+		if (blueRam(o)) ramFillBytes(o->x.pioRam, sizeof o->x.pioRam, 0xFF, RAMFILL_EXTRA);
+	}
 	o->jack = o->cartJack ? o->cartJack : blueRam(o) ? ASTRO_JACK_BLUE : ASTRO_JACK_NONE;
 	astro = o;
 	z80Power(MOSFET_NMOS);

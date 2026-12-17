@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "av.h"
+#include "ramfill.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -241,6 +242,12 @@ bool avLoad(struct Av* o, const uint8_t* bios, const uint8_t* sound, const uint8
 
 void avPower(struct Av* o) {
 	memset(&o->m, 0, sizeof(o->m));
+	if (o->randomRam) {
+		// The 8048's 64 bytes, the 1K of RAM and the COP411L's 32 digits
+		ramFillBytes(o->m.cpu.ram, 0x40, 0xFF, RAMFILL_CPU);
+		ramFillBytes(o->m.ram, sizeof o->m.ram, 0xFF, RAMFILL_MAIN);
+		ramFillBytes(o->m.cop.ram, sizeof o->m.cop.ram, 0x0F, RAMFILL_SOUND);
+	}
 	memset(o->picture, 0, sizeof(o->picture));
 	avReset(o);
 }

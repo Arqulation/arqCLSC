@@ -105,6 +105,8 @@ struct VxMachine {
 
 struct Vx {
 	struct VxMachine m;
+	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
+	bool randomRam;
 	// The executive ROM at $E000-$FFFF, and the cartridge (up to 64K; over 32K, banked by PB6)
 	uint8_t bios[0x2000];
 	uint8_t* rom;
