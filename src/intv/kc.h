@@ -44,6 +44,10 @@ struct IntvKcState {
 	uint8_t tapeBit, tapeDropout;
 };
 
+// The audio tracks' samples a tape cell (12,000 a second at play speed); the marks a frame holds (a
+// tick each 298 cycles, 50 a frame, and the motor's and mutes' changes)
+enum { KC_TAPE_AUDIO = 4, KC_MARKS = 96 };
+
 struct IntvKc {
 	struct IntvKcState s;
 	// The 6502's ROM at $C000-$DFFF (mirrored at $E000 without a cartridge there), its cartridge's, and
@@ -59,6 +63,21 @@ struct IntvKc {
 	uint8_t* tape;
 	uint32_t tapeCells;
 	bool tapeChanged, tapeEjected;
+	// Its two audio tracks, A then B, each KC_TAPE_AUDIO signed 8-bit samples a cell (NULL for a cassette
+	// with none, which plays silence); and the frame's tape motion, for playing them into the sound
+	// at the frame's end: from VBLANK on, a mark at each tick and each change of the motor or the
+	// mutes, with the 6502's cycle, where the tape is (in thousandths of a cell), its speed and which
+	// tracks are heard (bit 0 A, bit 1 B)
+	int8_t* audio;
+	struct IntvKcMark {
+		int32_t cycle, speed;
+		int64_t at;
+		uint8_t heard;
+	} mark[KC_MARKS];
+	unsigned marks;
+	// The expansion ports' interrupt line (the external interrupt): no peripheral that drives it is
+	// modelled, so it's never raised (and kept out of states)
+	bool external;
 };
 
 // Each frame: when VBLANK begins, the 6502 run up to a cycle of the frame, and at the frame's end (kept

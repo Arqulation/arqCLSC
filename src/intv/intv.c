@@ -157,24 +157,32 @@ static const int16_t levels[16] = {
 	0, 102, 145, 205, 290, 410, 580, 820, 1159, 1639, 2318, 3278, 4636, 6556, 9272, 13112,
 };
 
-// The output of the channels heard at these levels
-static int32_t levelSum(const struct Intv* v, const uint8_t level[3]) {
+// The output of the three channels at these levels: all of them (the machine's), or those heard (the
+// PSG's muted bits from first, intv.h's muted)
+static int32_t levelSum(const uint8_t level[3]) {
+	return levels[level[0]] + levels[level[1]] + levels[level[2]];
+}
+
+static int32_t heardSum(const struct Intv* v, const uint8_t level[3], unsigned first) {
 	int32_t sum = 0;
-	for (int n = 0; n < 3; n++) {
-		if (!(v->muted >> n & 1)) {
+	for (unsigned n = 0; n < 3; n++) {
+		if (!(v->muted >> (first + n) & 1)) {
 			sum += levels[level[n]];
 		}
 	}
 	return sum;
 }
 
-// A run of PSG steps at one output level, added to the samples it falls in
-static void soundOut(struct Intv* v, int32_t sum, unsigned run) {
+// A run of PSG steps at one output level, added to the samples it falls in: the machine's sum of every
+// channel and its DC level (saved), and with channels muted, the sum heard through a DC level of its own
+// (kept out of states, so the switches never change a state's bytes), which is then what's heard
+static void soundOut(struct Intv* v, int32_t sum, int32_t heard, unsigned run) {
 	struct IntvMachine* m = &v->m;
 	while (run) {
 		unsigned const room = INTV_SOUND_DIVIDER / 4 - m->soundSteps;
 		unsigned const take = run < room ? run : room;
 		m->soundSum += sum * (int32_t) take;
+		v->heardSum += heard * (int32_t) take;
 		m->soundSteps = (uint8_t) (m->soundSteps + take);
 		run -= take;
 		if (m->soundSteps == INTV_SOUND_DIVIDER / 4) {
@@ -184,6 +192,15 @@ static void soundOut(struct Intv* v, int32_t sum, unsigned run) {
 			// The DC level follows the output slowly (a high-pass at about 20 Hz), and is taken away
 			m->dcLevel += ((sample << 8) - m->dcLevel) >> 9;
 			int32_t out = sample - (m->dcLevel >> 8);
+			if (v->muted & INTV_MUTE_PSGS) {
+				int32_t const quiet = v->heardSum / (INTV_SOUND_DIVIDER / 4);
+				v->heardDcLevel += ((quiet << 8) - v->heardDcLevel) >> 9;
+				out = quiet - (v->heardDcLevel >> 8);
+			} else {
+				// Ready to follow from here when a channel is muted
+				v->heardDcLevel = m->dcLevel;
+			}
+			v->heardSum = 0;
 			out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
 			if (v->soundFrames < INTV_SOUND_MAX) {
 				v->sound[v->soundFrames * 2] = v->sound[v->soundFrames * 2 + 1] = (int16_t) out;
@@ -209,6 +226,10 @@ static __attribute__((noinline)) void voiceMix(struct Intv* v, int from) {
 			m->voiceLast = m->voiceNow;
 			m->voiceNow = sample;
 		}
+		if (v->muted & INTV_MUTE_VOICE) {
+			// Muted: still run, so it's the same afterwards, but not heard
+			continue;
+		}
 		int32_t out = v->sound[i * 2] + m->voiceLast + (m->voiceNow - m->voiceLast) * (int32_t) (m->voicePhase >> 17) / 32768;
 		out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
 		v->sound[i * 2] = v->sound[i * 2 + 1] = (int16_t) out;
@@ -226,34 +247,38 @@ static void soundRun(struct Intv* v) {
 		return;
 	}
 	int const from = v->soundFrames;
-	unsigned const heard = ~v->muted & 7u;
+	// The machine's runs end wherever any channel's level changes, muted or not
+	bool const muting = v->muted & INTV_MUTE_PSGS;
 	uint8_t level[3], ecsLevel[3] = { 0, 0, 0 };
 	intvPsgLevels(&m->psg, level);
 	if (v->ecs) {
 		intvEcsPsgLevels(&m->ecsPsg, ecsLevel);
 	}
-	int32_t sum = levelSum(v, level), ecsSum = v->ecs ? levelSum(v, ecsLevel) : 0;
+	int32_t sum = levelSum(level), ecsSum = v->ecs ? levelSum(ecsLevel) : 0;
+	int32_t heard = muting ? heardSum(v, level, 0) : 0, ecsHeard = muting && v->ecs ? heardSum(v, ecsLevel, 3) : 0;
 	while (steps) {
-		unsigned run = intvPsgSkip(&m->psg, steps, heard);
+		unsigned run = intvPsgSkip(&m->psg, steps, 7);
 		if (!run) {
 			intvPsgStep(&m->psg, level);
-			sum = levelSum(v, level);
+			sum = levelSum(level);
+			heard = muting ? heardSum(v, level, 0) : 0;
 			run = 1;
 		}
 		steps -= run;
 		if (!v->ecs) {
-			soundOut(v, sum, run);
+			soundOut(v, sum, heard, run);
 			continue;
 		}
 		while (run) {
-			unsigned part = intvEcsPsgSkip(&m->ecsPsg, run, heard);
+			unsigned part = intvEcsPsgSkip(&m->ecsPsg, run, 7);
 			if (!part) {
 				intvEcsPsgStep(&m->ecsPsg, ecsLevel);
-				ecsSum = levelSum(v, ecsLevel);
+				ecsSum = levelSum(ecsLevel);
+				ecsHeard = muting ? heardSum(v, ecsLevel, 3) : 0;
 				part = 1;
 			}
 			run -= part;
-			soundOut(v, sum + ecsSum, part);
+			soundOut(v, sum + ecsSum, heard + ecsHeard, part);
 		}
 	}
 	if (v->voice) {
@@ -341,7 +366,12 @@ static void sticWrite(struct IntvMachine* m, unsigned r, uint16_t v) {
 // program has written $4A5A to $8033 (or from reset in its "on" modes), until it writes $6A7A to $8034.
 // RAM at $8040-$9F7F; multiplies and divides at $9F80-$9F8F, each pair's second write giving the result
 // at $9F8E (low or quotient) and $9F8F (high or remainder); a CRC-16 at $9FFC (a word in) and $9FFD
-// (the CRC so far, polynomial $AD52 shifting right); random numbers at $9FFE; $9FFF reads 0. Its flash
+// (the CRC so far, polynomial $AD52 shifting right); random numbers at $9FFE; $9FFF reads 0. Its 16
+// X-registers at $9F90-$9F9F are read and written as words: they're the registers of the extended
+// instructions Left Turn Only gave the CPU in its boards (jzIntv's src/cp1600/op_exec_ext.c), which
+// a program reaches here as well. Those instructions aren't modelled (no document of them on hand and
+// no program known to use them), so here the X-registers hold what's written, 0 from power on as
+// jzIntv's CPU starts them, and nothing else changes them (note 10). Its flash
 // holds rows of 96 words, 8 to a sector: $8023 and $8024 give the first and last rows a program may
 // use, $8025 the RAM address and $8026 the row a command acts on; writing $C0DE to $802D copies the 96
 // words of RAM to an erased row, $DEC0 to $802E copies a row to RAM, $BEEF to $802F erases the sector
@@ -409,7 +439,7 @@ static void jlpWrite(struct Intv* v, uint16_t a, uint16_t value) {
 		}
 		r[0x1F8E] = (uint16_t) product;
 		r[0x1F8F] = (uint16_t) (product >> 16);
-	} else if (i == 0x25 || i == 0x26) {
+	} else if ((i >= 0x1F90 && i < 0x1FA0) || i == 0x25 || i == 0x26) {
 		r[i] = value;
 	} else if (i == 0x2D && value == 0xC0DE && jlpRowOk(v, true)) {
 		uint8_t* const row = v->flash + (r[0x26] - r[0x23]) * (size_t) JLP_ROW_BYTES;
@@ -441,12 +471,12 @@ static void jlpWrite(struct Intv* v, uint16_t a, uint16_t value) {
 	}
 }
 
-// The board's words at power-on: RAM clear, the rest $FFFF but for its flash's rows, the commands
-// (reading 0) and $9FFF (0)
+// The board's words at power-on: RAM and the X-registers clear, the rest $FFFF but for its flash's
+// rows, the commands (reading 0) and $9FFF (0)
 static void jlpPower(struct Intv* v) {
 	uint16_t* const r = v->m.jlp;
 	for (int i = 0; i < 0x2000; i++) {
-		r[i] = i >= 0x40 && i < 0x1F90 ? 0 : 0xFFFF;
+		r[i] = i >= 0x40 && i < 0x1FA0 ? 0 : 0xFFFF;
 	}
 	r[0x1FFF] = 0;
 	r[0x23] = v->flash ? JLP_FIRST_ROW : 0;
@@ -2607,7 +2637,13 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 		m->jlp[0x23] = v->flash ? JLP_FIRST_ROW : 0;
 		m->jlp[0x24] = v->flash ? (uint16_t) (JLP_FIRST_ROW + v->layout.jlpFlash * 8 - 1) : 0;
 	}
+	intvMutedFrom(v);
 	return true;
+}
+
+void intvMutedFrom(struct Intv* v) {
+	v->heardSum = 0;
+	v->heardDcLevel = v->m.dcLevel;
 }
 
 // --- Notes ---
@@ -2627,7 +2663,7 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 //    the first for GRAM, not with the ECS) and GRAM answering through $3800-$3FFF are jzIntv's
 //    (doc/programming/memory_map.txt, src/cfg/cfg.c): writes reach them while they're open, reads of
 //    the mode register's aliases select colour stack mode, and what an alias reads is the cartridge's.
-//    MAME has none of them; they're left out with the Keyboard Component, which follows MAME.
+//    MAME has none of them; they're kept with the Keyboard Component too (kc.c's note 15).
 // 3. GRAM of 128 or 256 cards is jzIntv's --gramsize, a change some have made to their consoles: a card
 //    number then reaches that many cards (in colour stack mode and for MOBs; background cards in
 //    foreground/background mode still reach only 64).
@@ -2689,3 +2725,16 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 // 9. A palette file (the Palette option, libretro.c) replaces the 16 colours drawn, not the machine's:
 //    its format is jzIntv's (src/gfx/palette.c: #rrggbb or three numbers a line, ; comments), which
 //    the core's other consoles share.
+// 10. The JLP board's X-registers ($9F90-$9F9F) are from jzIntv 20200712 (src/jlp/jlp.c, which reads
+//    and writes them as the CPU's extended registers, src/cp1600/op_exec_ext.c), with no Left Turn
+//    Only document on hand. The extended instructions that use them (decoded by jzIntv from MVOI's
+//    opcode with bits set above it, when a JLP board or the LTO Flash's mapper is in) aren't modelled:
+//    MVOI's opcode stays MVOI here. So the X-registers are 16 words a program writes and reads back,
+//    0 from power on, kept by a reset (as the CPU's registers they're not the board's RAM, so Power-On
+//    Memory leaves them), answering only while the board does, and saved in states with its words.
+// 11. Channel Selection's switches (the PSG's channels, the ECS's PSG's, the Intellivoice) mute only
+//    what's heard: the machine's sum and DC level, in its state, always take every channel, and what's
+//    heard with any muted is summed and has its DC level followed apart, out of the state, so a state's
+//    bytes are the same whatever is muted (netplay between players with different switches stays in
+//    step). The muted sound's DC level starts again from the machine's when a state is saved or
+//    loaded, so a replay from a state sounds the same; the Intellivoice runs on while muted.

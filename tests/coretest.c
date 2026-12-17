@@ -487,6 +487,14 @@ int main(int argc, char** argv) {
 		printf("SERIALIZE FAILED\n");
 		return 1;
 	}
+	// CORETEST_STATE=file: the state taken, written out (to compare states' bytes)
+	if (getenv("CORETEST_STATE")) {
+		FILE* const f = fopen(getenv("CORETEST_STATE"), "wb");
+		if (f) {
+			fwrite(state, 1, stateSize, f);
+			fclose(f);
+		}
+	}
 	uint32_t hashes[2][2];
 	for (int pass = 0; pass < 2; pass++) {
 		if (pass && !p_retro_unserialize(state, stateSize)) {

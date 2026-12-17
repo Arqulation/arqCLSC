@@ -335,6 +335,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_clsc_channel_intv_a", "Channel A", NULL, "The PSG's first channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_intv_b", "Channel B", NULL, "The PSG's second channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_intv_c", "Channel C", NULL, "The PSG's third channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_intv_ecs_a", "ECS Channel A", NULL, "The ECS's PSG's first channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_intv_ecs_b", "ECS Channel B", NULL, "The ECS's PSG's second channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_intv_ecs_c", "ECS Channel C", NULL, "The ECS's PSG's third channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_intv_voice", "Intellivoice", NULL, "The Intellivoice's speech.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_vx_a", "Channel A", NULL, "The PSG's first channel, its tone and the noise mixed into it.", NULL,
 		"advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_vx_b", "Channel B", NULL, "The PSG's second channel, its tone and the noise mixed into it.", NULL,
@@ -386,6 +390,11 @@ static bool showOptions(void) {
 		}
 		// The ECS's keyboard only with the ECS
 		if (loaded && !strcmp(d->key, "arq_clsc_intv_ecs_keyboard") && machine == MACHINE_INTV && !intv.ecs) {
+			show = false;
+		}
+		// The ECS's PSG's switches only with the ECS, the Intellivoice's only with it
+		if (loaded && machine == MACHINE_INTV && ((!strncmp(d->key, "arq_clsc_channel_intv_ecs_", 26) && !intv.ecs) ||
+			(!strcmp(d->key, "arq_clsc_channel_intv_voice") && !intv.voice))) {
 			show = false;
 		}
 		// The module's RAM only with the module
@@ -1227,10 +1236,11 @@ static void readOptions(void) {
 		keypadStick = stick;
 		giveDescriptors();
 	}
-	static const char* const channels[3] = { "a", "b", "c" };
+	// The PSG's channels (bits 0-2), the ECS's PSG's (3-5) and the Intellivoice (6), as intv.h has them
+	static const char* const channels[7] = { "a", "b", "c", "ecs_a", "ecs_b", "ecs_c", "voice" };
 	bool const selecting = optionIs(environ_cb, "arq_clsc_channel_selection", "On");
 	uint8_t muted = 0;
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 7; i++) {
 		char key[40];
 		snprintf(key, sizeof(key), "arq_clsc_channel_intv_%s", channels[i]);
 		if (selecting && optionIs(environ_cb, key, "Off")) {
@@ -3641,11 +3651,12 @@ static uint8_t* besideGame(const char* path, const char* name, size_t wanted) {
 
 // The recorder of the Home Computer Module or of the Astrocade, or the Keyboard Component's tape drive,
 // through the frontend's disk control: the recorders' tapes are WAV files, the drive's its own (.kct, as
-// kc.c's notes have it). The first is the game's own in the save folder (a blank one until it's recorded
-// on); the others are files added. A recording is written back into the tape's file (in its own format)
-// when the motor stops (on the Astrocade, whose interfaces have no motor line, when the recorder stops
-// after the save), the tape's taken out or the game's closed, or if the file can't take it, beside it as
-// "<tape> (recorded).wav" (or .kct).
+// kc.c's notes have it, or a WAV file for its audio tracks alone, kept as a .kct beside it). The first
+// is the game's own in the save folder (a blank one until it's recorded on); the others are files added.
+// A recording is written back into the tape's file (in its own format) when the motor stops (on the
+// Astrocade, whose interfaces have no motor line, when the recorder stops after the save), the tape's
+// taken out or the game's closed, or if the file can't take it, beside it as "<tape> (recorded).wav"
+// (or .kct).
 enum { TAPES_MOST = 16 };
 static char tapePaths[TAPES_MOST][4096];
 static unsigned tapeCount, tapeIndex;
@@ -3798,6 +3809,9 @@ static void keepKcTape(void) {
 		uint8_t* const old = tapeFromFile ? readFile(path, &oldSize) : NULL;
 		if (tapeFromFile && (!old || oldSize != tapeFileSize || crc32(0, old, (uInt) oldSize) != tapeFileCrc)) {
 			reason = "its file has changed since the tape went in";
+		} else if (tapeFromFile && (oldSize < 8 || memcmp(old, "ARQKCTAP", 8))) {
+			// A WAV file holds the audio tracks alone: the tape goes beside it as a .kct
+			reason = "its WAV file holds only the audio tracks";
 		} else if (tape && writeWhole(path, tape, size)) {
 			tapeFileSize = size;
 			tapeFileCrc = crc32(0, tape, (uInt) size);
@@ -3869,7 +3883,8 @@ static void insertTape(void) {
 		tapeOut = true;
 		if (tapeIndex < tapeCount) {
 			struct retro_message message = { machine == MACHINE_INTV ? "arqCLSC: the Keyboard Component's drive takes arqCLSC's own "
-				"tapes (.kct); that file isn't one" : "arqCLSC: the recorder plays WAV files of 8-bit or 16-bit PCM; that tape isn't one", 300 };
+				"tapes (.kct), or WAV files of 8-bit or 16-bit PCM for the audio tracks; that file isn't one"
+				: "arqCLSC: the recorder plays WAV files of 8-bit or 16-bit PCM; that tape isn't one", 300 };
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 		}
 	}
@@ -5342,6 +5357,7 @@ bool retro_serialize(void* data, size_t size) {
 		o2SaveState(&o2, data);
 	} else {
 		intvSave(&intv, data);
+		intvMutedFrom(&intv);
 	}
 	oskSave((uint8_t*) data + machineStateSize());
 	return true;

@@ -80,8 +80,9 @@ Cassette Vision (with its European version); more consoles of its time are to fo
       `sp0256-012.bin` in MAME's `intv.zip`, or No-Intro's `[BIOS] Intellivoice (USA, Europe).bin`):
       its SP0256 speech processor (Arqulators' shared `snd/sp0256`) and the SPB640 buffer in front of
       it, mixed with the PSG.
-    - The JLP board of later cartridges: its RAM, multiplier and divider, CRC and random numbers, and
-      its flash, kept as the game's save RAM.
+    - The JLP board of later cartridges: its RAM, multiplier and divider, CRC and random numbers, its
+      X-registers (16 words read back as written; jzIntv's extended instructions that use them aren't
+      modelled), and its flash, kept as the game's save RAM.
   - The Keyboard Component, Mattel's unreleased computer the console sits in, with MAME's
     `intvkbd.zip` in the system folder: for a cartridge made for its own 6502 (its BASIC,
     found by its 6502 vectors, which point into the Keyboard Component's ROM), or for every game with
@@ -91,8 +92,11 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     ECS's), and its TMS9927 CRT controller's 40 by 24 characters of white text over the STIC's picture,
     which is twice as wide to fit them. It starts at its own title screen; its index lists its commands
     (`CARTRIDGE` starts the game in its slot, `BASIC` the cartridge at the back). Its tape drive, as
-    its 6502's ROM drives it (two data tracks; the two audio tracks play silence), takes arqCLSC's own
-    tapes (`.kct`, described at the end of `src/intv/kc.c`): the game's own, `<game> (tape).kct` in the
+    its 6502's ROM drives it (two data tracks, and two audio tracks played through the console's
+    sound while the tape plays, each unless its 6502 mutes it), takes arqCLSC's own tapes (`.kct`,
+    described at the end of `src/intv/kc.c`, with or without audio tracks), or a WAV file (8-bit or
+    16-bit PCM, its first channel audio track A and its second track B, the data tracks blank; recorded
+    on, it's kept beside as a `.kct`): the game's own, `<game> (tape).kct` in the
     save folder, is in the drive (a blank data cassette, as BASIC's came, until something's saved on
     it); others can be added and put in through the frontend's disk control (the app's Tapes). BASIC's
     `PSAV` and `PLOD` (and `VSAV` and `VLOD` for its variables) save to it and load from it. A recording
@@ -101,7 +105,10 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     a file changed by something else since it went in is left alone, and the tape is written beside it
     as `<tape> (recorded).kct` (or in the save folder), with a message saying why. A save state keeps
     where the tape is and what the drive's doing, not what's on the tape. Always NTSC; the ECS can't be
-    used with it.
+    used with it. Known gaps: no peripheral on its expansion ports (so their interrupt never comes),
+    no microphone (recording an audio track records silence), the CRT controller's self-load PROMs and
+    the cursor's look (a solid block) as `src/intv/kc.c`'s notes say. The STIC's and GRAM's aliases
+    are kept as the console has them.
   - jzIntv's Emu-Link, through which a homebrew program calls the emulator with SIN: which emulator it
     is, the controllers, and files of its own in the save folder (see [Emu-Link](#emu-link)). On for a
     program that makes the calls; SIN does nothing for any other, as on the console.
@@ -588,7 +595,8 @@ netplay see the same.
 | | Light Pen (Astrocade) | Off, Pointer, Light Gun (no cartridge is known to want one) |
 | | Light Pen Crosshair (Astrocade) | On, Off |
 | Media and Saves | Emu-Link (Intellivision) | Auto, On, Off (Auto: on for a program that makes Emu-Link's calls; Off: SIN does nothing, as on the console; applies on restart) |
-| Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels: the Intellivision's A, B and C; the Vectrex's A, B and C, each with the noise mixed into it) |
+| Advanced | Channel Selection | Off, On (shows a switch for each sound channel: the Intellivision's A, B and C; the Vectrex's A, B and C, each with the noise mixed into it) |
+| | ECS Channel A, B, C and Intellivoice (Intellivision) | On, Off (switches under Channel Selection: the ECS's PSG's channels with the ECS in, the Intellivoice's speech with it in) |
 
 3D Imager View starts as Left Eye: it shows the games' colours on any screen without glasses. The
 anaglyph gives the depth instead, as red-cyan glasses can't also show the games' colours. Overlay is on,
@@ -813,7 +821,8 @@ keyboard, `KCTEXT=` writes its text out at the end (and every `KCTEXTS=n` frames
 names its cassette, read first if it's there (blank if not) and written at the end or when it's ejected. `STATE=n` saves a state before frame n and
 replays the frames after it. `coretest <core> <game>` drives any libretro core and checks that a save
 state taken and loaded again replays the same picture and sound; its variables are listed at the top of
-`tests/coretest.c`.
+`tests/coretest.c`. `intvtest` (no ROMs) checks the JLP board's X-registers through the CPU's bus,
+the ECS's channel muting, and the Keyboard Component's tape audio and STIC alias.
 
 `o2run <bios> <charset> <game> <frames> [picture.ppm] [sound.raw]` does the same for the Odyssey²:
 `INPUT=<file>` holds lines "frame joy n bits" or "frame key n 1|0", `PAL=1` runs the Videopac,

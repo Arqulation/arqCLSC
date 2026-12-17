@@ -27,7 +27,8 @@
 // pad 5 is its keyboard, disc a key (INTV_KC_*) and keys 1 to hold it, 0 to let it go; and at the end
 // its text is written out, a row a line, as KCTEXT names (and every KCTEXTS frames as well, if given,
 // each after a line with the frame's number). KCTAPE names its cassette (kc.c's format): read first if
-// it's there (a blank one if not), and written at the end or when the Keyboard Component ejects it.
+// it's there (a blank one if not), and written at the end or when the Keyboard Component ejects it; or
+// a WAV file for its audio tracks alone, the tape then written to its name with .kct after it.
 //
 // clsctrace is the same built to trace, for comparing the CPU with MAME's (tools/intvtrace.lua and
 // intvtrace.py). TRACE names a file to get a line before each instruction (not the interrupt, nor one
@@ -216,10 +217,15 @@ static void writeKcText(FILE* text, const struct Intv* intv) {
 		k->cpu.pc);
 }
 
+// (a WAV file, the audio tracks alone, kept: the tape goes to its name with .kct after it)
 static void writeKcTape(const char* name, const struct Intv* intv) {
 	size_t size = 0;
 	uint8_t* const tape = intvKcTapeFile(intv, &size);
-	FILE* const f = tape ? fopen(name, "wb") : NULL;
+	size_t const length = strlen(name);
+	char kct[4096];
+	bool const wav = length >= 4 && (!strcmp(name + length - 4, ".wav") || !strcmp(name + length - 4, ".WAV"));
+	snprintf(kct, sizeof(kct), "%s%s", name, wav ? ".kct" : "");
+	FILE* const f = tape ? fopen(kct, "wb") : NULL;
 	if (f) {
 		fwrite(tape, 1, size, f);
 		fclose(f);
