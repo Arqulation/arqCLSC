@@ -316,7 +316,11 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     notes on it: its instructions at 1.43 MHz, one a clock; its 75 dots across and 239 lines
     (interlaced), the sprites' patterns with their bent and repeated rows, the line buffers, the
     colours and the background; its two square-wave tones; the console's push buttons, levers, knobs
-    and slide switch, wired to the chip as each cartridge wires them.
+    and slide switch, wired to the chip as each cartridge wires them; the light gun in the console's
+    connector, on the mouse, the touchscreen or a light gun, for the cartridge that reads it (its
+    latch catching the beam as it passes where the gun points). The uPD778's cartridge carries its
+    own reverberating circuit on the chip's REV pin, charged by the push buttons, which is modelled;
+    the uPD774 runs as the uPD777, as nothing tells them apart.
 - Super Cassette Vision games (`.bin`, or MAME's sets, those in two parts put together; known by the
   CRCs of MAME's list, or a folder or name that says `scv` or `super cassette vision`); its ROMs go in
   the system folder: MAME's `scv.zip`, or `upd7801g.s01`, `epochtv.chr.s02` and `upd1771c-017.s03`
@@ -498,7 +502,10 @@ On the Cassette Vision, each controller is one side of the console:
 | Start, Select, X (controller 1) | Start, select and option |
 | L, R (controller 1) | Move the slide switch a step left or right |
 
-The knobs and the slide switch stay where they're left, and are kept in the save states.
+The knobs and the slide switch stay where they're left, and are kept in the save states. With Light Gun
+set to Pointer (the default) or Light Gun, a light gun is in the console's connector: the mouse or the
+touchscreen (its trigger pulled while the button is held or the screen touched), or the light gun with
+its trigger; a crosshair shows where it points (Light Gun Crosshair). Only one cartridge reads it.
 
 On the Super Cassette Vision, controller 1 also has the console's keypad and Pause button:
 
@@ -582,6 +589,8 @@ netplay see the same.
 | | Light Pen Crosshair (Vectrex) | On, Off |
 | | Light Pen (Astrocade) | Off, Pointer, Light Gun (no cartridge is known to want one) |
 | | Light Pen Crosshair (Astrocade) | On, Off |
+| | Light Gun (Cassette Vision) | Pointer, Light Gun, Off |
+| | Light Gun Crosshair (Cassette Vision) | On, Off |
 | Media and Saves | Emu-Link (Intellivision) | Auto, On, Off (Auto: on for a program that makes Emu-Link's calls; Off: SIN does nothing, as on the console; applies on restart) |
 | Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels) |
 
@@ -1002,7 +1011,10 @@ says which files the table knows.
   a sprite's first word ignores its PRIO bit is inferred from the games; three cartridges' wiring isn't
   in the designer's table and is taken from how their programs read the controls (see the notes at the
   end of `src/cv/cv.c`). The sound's filtering and the knobs' range aren't measured on a console. The
-  chip's gun port is never driven, as nothing here has a gun.
+  light gun's latch and trigger are read from the instruction table and the wiring, as the notes don't
+  describe them, and how bright a dot it sees is a choice. No NEC document sets the uPD774 and uPD778
+  apart from the uPD777; the uPD778 cartridge's reverberating circuit is taken from the designer's
+  drawing of it, its effect on the REV pin inferred.
 - Super Cassette Vision: Epoch published nothing. The video chip's timing, its hold on the CPU, its
   registers and its sprites follow a probe of a real one; the rest follows MAME, and the European
   console, which nobody has measured, is taken to be the Japanese one at MAME's crystal and 294 lines.

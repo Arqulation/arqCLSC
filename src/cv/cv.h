@@ -12,7 +12,9 @@
 // microcontroller, a uPD777C (most), uPD774C or uPD778C, which is the CPU, the video chip and the sound
 // generator in one, with its program (1920 words of 12 bits) and its sprites' patterns (128 of 7 rows of 8
 // dots) in its mask ROM and 32 by 4 words of 7 bits of RAM. The console gives it its clock (a 3.579545
-// MHz colour crystal), the keys, levers and knobs, power and the RF modulator.
+// MHz colour crystal), the keys, levers and knobs, a light gun's connector, power and the RF modulator.
+// The three chips run alike; the uPD778's cartridge drives its REV pin from a circuit of its own (cv.c,
+// note 8).
 //
 // After the chip's designer's own notes on it (the "uPD777 Design Note" and his "777 to YUV" system
 // design, with his drawings of the console and the cartridges): the instruction set, the raster's
@@ -70,8 +72,10 @@ struct CvMachine {
 	// The flags the 440 instruction sets: picture on, gun port enable, key input enable, HC latch to M;
 	// the next instruction skipped; the gun port latch; the sound's two outputs
 	bool disp, gpe, kie, sme, skip, gpl, lso, rso;
+	// The HC at which the light gun sees this line's light, as the beam passes where it points (0 none)
+	uint8_t gunAt;
 	// Always 0 (the struct has no padding)
-	uint8_t zero[2];
+	uint8_t zero[1];
 };
 
 struct Cv {
@@ -90,6 +94,10 @@ struct Cv {
 	uint16_t buttons;
 	uint8_t slide;
 	uint8_t knobs[CV_KNOBS];
+	// The light gun in the console's connector: whether it's plugged in, where it points on the picture
+	// (gunX -1 for nowhere) and its trigger
+	bool gun, gunTrigger;
+	int gunX, gunY;
 	// Instructions run that the design note doesn't list (each a no-operation)
 	uint32_t unknown;
 	// The picture (CV_COLORS) and the field's sound (stereo pairs, the same on both)

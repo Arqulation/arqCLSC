@@ -58,8 +58,11 @@ enum { PICTURE_HC = 16, PULSE1_HC = 39, PULSE2_HC = 85 };
 // repeat across
 enum { SPRITES = 0x19, BENT_FIRST = 0x30, BENT_LAST = 0x66, REPEAT_X = 0x70 };
 // The sound's scale (two outputs of 0 or 1), the REV pin's fall (a time constant of 3200 pulses, 0.1 s)
-// and the high-pass filter's pole (11 Hz)
-enum { SOUND_SCALE = 6000, REV_FULL = 65536, REV_FALL = 3200, FILTER_POLE = 4087 };
+// and the high-pass filter's pole (11 Hz). On the uPD778's cartridge the REV pin follows its own
+// reverberating circuit, whose 10 uF and 150k fall in 1.5 s (47203 pulses; note 8).
+enum { SOUND_SCALE = 6000, REV_FULL = 65536, REV_FALL = 3200, REV_FALL_778 = 47203, FILTER_POLE = 4087 };
+// The light gun sees a dot whose colour is at least this bright (of 255, as Y of the palette's RGB)
+enum { GUN_LIGHT = 64 };
 
 const uint32_t cvPalette[CV_COLORS] = {
 	0x000000, 0x0055B1, 0x0000B1, 0x00B100, 0x00B1B1, 0xB10000, 0xB100B1, 0xB1B100, 0xB15500, 0x007BFF,
@@ -127,6 +130,19 @@ static uint8_t keyInputs(const struct Cv* o) {
 		}
 	}
 	return kin;
+}
+
+// The key matrix's rows (B9-B15, bit 0 B9) pulled low by a closed control at a column whose strobe is low
+static unsigned rowsLow(const struct Cv* o) {
+	unsigned rows = 0;
+	for (unsigned row = 0; row < 7; row++) {
+		for (unsigned column = 0; column < 5; column++) {
+			unsigned const s = o->strobe[column];
+			if (!s || (o->m.stb >> (s - 1) & 1)) continue;
+			if (column == 0 ? o->slide == 7 - row : (o->buttons & matrix[row][column]) != 0) rows |= 1u << row;
+		}
+	}
+	return rows;
 }
 
 // A PD input: its knob's capacitor, held empty through vertical blank, charges through the knob's
@@ -230,6 +246,13 @@ static void drawLine(struct Cv* o) {
 			}
 		}
 	}
+	// The light gun's phototransistor sees the dot it points at light up as the beam draws it, at that
+	// dot's HC (note 7)
+	if (o->gun && o->gunX >= 0 && o->gunX < CV_WIDTH && o->gunY == row) {
+		uint32_t const rgb = cvPalette[out[o->gunX] % CV_COLORS];
+		unsigned const y = (299 * (rgb >> 16) + 587 * (rgb >> 8 & 0xFF) + 114 * (rgb & 0xFF)) / 1000;
+		if (y >= GUN_LIGHT) m->gunAt = (uint8_t) (PICTURE_HC + o->gunX / CV_SUB);
+	}
 }
 
 // --- The sound
@@ -250,7 +273,17 @@ static void soundPulse(struct Cv* o) {
 	struct CvMachine* const m = &o->m;
 	soundSide(&m->lc, &m->lso, m->fls);
 	soundSide(&m->rc, &m->rso, m->frs);
-	m->rev -= (m->rev + REV_FALL - 1) / REV_FALL;
+	if (o->chip == CV_UPD778) {
+		// The cartridge's reverberating circuit: B9 or B10 pulled low (Push 1-4 closed on a strobe) charges
+		// it, and it falls back through its 150k
+		if (rowsLow(o) & 3) {
+			m->rev = REV_FULL;
+		} else {
+			m->rev -= (m->rev + REV_FALL_778 - 1) / REV_FALL_778;
+		}
+	} else {
+		m->rev -= (m->rev + REV_FALL - 1) / REV_FALL;
+	}
 	int32_t level = (m->lso + m->rso) * SOUND_SCALE;
 	if (m->mode & MODE_REV) level = (int32_t) ((int64_t) level * m->rev / REV_FULL);
 	int32_t const filtered = level - m->filterIn + (int32_t) ((int64_t) m->filterOut * FILTER_POLE / 4096);
@@ -263,7 +296,8 @@ static void soundPulse(struct Cv* o) {
 	}
 }
 
-static void soundWrite(struct CvMachine* m, unsigned which, uint8_t v) {
+static void soundWrite(struct Cv* o, unsigned which, uint8_t v) {
+	struct CvMachine* const m = &o->m;
 	if (which == 0) {
 		m->fls = v;
 		if (v == 1) m->lso = true;
@@ -271,7 +305,8 @@ static void soundWrite(struct CvMachine* m, unsigned which, uint8_t v) {
 		m->frs = v;
 		if (v == 1) m->rso = true;
 	}
-	if (v != 1) m->rev = REV_FULL;
+	// A note started fills the REV pin, but on the uPD778, whose cartridge drives it (note 8)
+	if (v != 1 && o->chip != CV_UPD778) m->rev = REV_FULL;
 }
 
 // --- The clock
@@ -289,6 +324,14 @@ static bool tick(struct Cv* o) {
 		soundPulse(o);
 	}
 	if (m->hc == PICTURE_HC) drawLine(o);
+	// The gun port: with GPE set, the light the gun sees sets the latch and latches HC (note 7)
+	if (m->gunAt && m->hc == m->gunAt) {
+		if (m->gpe && !m->gpl) {
+			m->gpl = true;
+			m->hcl = m->hc;
+		}
+		m->gunAt = 0;
+	}
 	return ended;
 }
 
@@ -366,6 +409,8 @@ static void execute(struct Cv* o, unsigned op) {
 		} else if ((op & 0xFC2) == 0x440) {
 			m->disp = op >> 5 & 1;
 			m->gpe = op >> 4 & 1;
+			// The latch is held clear while the gun port is off
+			if (!m->gpe) m->gpl = false;
 			m->kie = op >> 3 & 1;
 			m->sme = op >> 2 & 1;
 			setA11(m, op);
@@ -379,7 +424,7 @@ static void execute(struct Cv* o, unsigned op) {
 		case 0x00: break;
 		case 0x08: case 0x48: case 0x88:
 			if (n < 2) {
-				soundWrite(m, n, *src);
+				soundWrite(o, n, *src);
 			} else {
 				m->mode = *src;
 			}
@@ -466,7 +511,7 @@ static void execute(struct Cv* o, unsigned op) {
 	} else {
 		switch (op) {
 		case 0x000: break;
-		// GPL: the gun port latch (there's no gun: see note 7)
+		// GPL: the gun port latch (note 7)
 		case 0x004: m->skip = m->gpl; break;
 		case 0x008: {
 			uint8_t* const line = m->lines[!shownBuffer(m)];
@@ -490,8 +535,8 @@ static void execute(struct Cv* o, unsigned op) {
 			m->skip = vblankAt(m->halfLine);
 			for (unsigned h = 0; h < SPRITES; h++) m->ram[h][3] &= 0x7E;
 			break;
-		// GP&SW/: high with no gun
-		case 0x04C: m->skip = true; break;
+		// GP&SW/: low while the gun's trigger is pulled, else high (note 7)
+		case 0x04C: m->skip = !(o->gun && o->gunTrigger); break;
 		case 0x054: for (unsigned i = 0; i < 4; i++) m->ram[m->h][i] = m->a[i]; break;
 		case 0x058: for (unsigned i = 0; i < 4; i++) m->a[i] = m->ram[m->h][i]; break;
 		case 0x05C:
@@ -559,6 +604,8 @@ void cvPower(struct Cv* o) {
 	o->buttons = 0;
 	o->slide = 3;
 	memset(o->knobs, 0x80, sizeof o->knobs);
+	o->gunTrigger = false;
+	o->gunX = o->gunY = -1;
 	o->unknown = 0;
 	memset(o->picture, 0, sizeof o->picture);
 	o->soundFrames = 0;
@@ -580,6 +627,7 @@ void cvReset(struct Cv* o) {
 	m->fls = m->frs = 1;
 	m->lso = m->rso = true;
 	m->stb = 0xF;
+	m->gunAt = 0;
 }
 
 size_t cvStateSize(void) {
@@ -626,6 +674,7 @@ bool cvLoadState(struct Cv* o, const uint8_t* in, size_t size) {
 	m->frs &= 0x7F;
 	m->stb &= 0xF;
 	m->hcl &= 0x7F;
+	if (m->gunAt >= CV_LINE_CLOCKS || m->gunAt < PICTURE_HC) m->gunAt = 0;
 	m->lc &= 0x7F;
 	m->rc &= 0x7F;
 	if (m->rev < 0 || m->rev > REV_FULL) m->rev = 0;
@@ -656,5 +705,25 @@ bool cvLoadState(struct Cv* o, const uint8_t* in, size_t size) {
 // 6. The three cartridges his table leaves out: the second bat-and-ball game reads PD1 as the first
 //    does, so it's wired the same; the other two read the controls as most cartridges do, so they get
 //    that wiring.
-// 7. The chip has a gun port and its latch (GPL skips on it), but nothing in the console or the games
-//    here drives it, so GP&SW/ stays high and GPL never skips.
+// 7. The light gun. The console has a gun connector (Gun SW, GP and ground; the designer's "Anatomy of
+//    Cassette Vision"), wired to the cartridge port's B7 (GP/) and B8 (GP&SW/), and his own "777 to YUV"
+//    system has a light gun on the two pins: a phototransistor on GP/ and the trigger's switch on
+//    GP&SW/. Of the eleven cartridges only the twelve-sports one wires them to its chip, and its program
+//    sets GPE (the 440 instruction) and tests GPL and GP&SW/. The design note gives only the
+//    instructions, so what follows is the most hardware-like reading of them: GP&SW/ reads low while the
+//    trigger is pulled; with GPE set, the first light the phototransistor sees (a dot at least a quarter
+//    bright, as the beam draws the dot the gun points at) sets the latch and latches HC into HCL (which
+//    SME's instruction stores); with GPE clear the latch is held clear. The gun is the frontend's light
+//    gun or pointer (the Light Gun option), its trigger the trigger or a press.
+// 8. The three chips. The designer's notes don't set the uPD774 and uPD778 apart from the uPD777: his
+//    "777 to YUV" system takes all three in one socket and runs them on his one model of the 777, and
+//    the cartridges' programs use the same instructions, pattern ROM and pins. What does differ is the
+//    uPD778's cartridge: his drawings of it (board 97920) and of his system's "Reverberating Circuit
+//    (778)" put a two-transistor circuit on the REV pin, charged through diodes from key rows B9 and B10
+//    (the push buttons' rows, so a push button closed on a strobe charges it) and falling through 150k
+//    on 10 uF (1.5 s), where every uPD777 cartridge has only a 1 uF capacitor on REV. So on the uPD778
+//    the REV level is the circuit's, and a note starting doesn't fill it, as it does on the uPD777: the
+//    chip's own charging of REV is taken to be what the circuit stands in for (inferred; no NEC document
+//    on any of the three chips has been found). His drawing also switches the 778's PD1 to the lower
+//    right knob, as the cartridge table has it.
+// 9. The uPD774 (one cartridge) runs as a uPD777: nothing found tells it apart.
