@@ -35,8 +35,8 @@ enum { NOISE_START = 0xF0 };
 
 // The UVI's own characters, in its mask ROM: 16 background shapes (from the specification's figure 9)
 // and 40 digits, letters and signs (figure 10, its "standard" set), drawn here in 8 by 8 after those
-// figures. The ROM itself hasn't been dumped.
-static const char* const glyphs[0x38][8] = {
+// figures. The ROM itself hasn't been dumped. (The libretro core's on-screen keypad writes with them too.)
+const char* const arcGlyphs[0x38][8] = {
 	{ "........", "........", "........", "........", "........", "........", "........", "........" },
 	{ "......##", ".....##.", "....##..", "...##...", "..##....", ".##.....", "##......", "#......." },
 	{ "##......", ".##.....", "..##....", "...##...", "....##..", ".....##.", "......##", ".......#" },
@@ -503,7 +503,7 @@ static void makeFonts(struct Arc* o) {
 		for (int r = 0; r < 8; r++) {
 			uint8_t bits = 0;
 			for (int b = 0; b < 8; b++)
-				if (glyphs[c][r][b] == '#') bits |= (uint8_t) (0x80 >> b);
+				if (arcGlyphs[c][r][b] == '#') bits |= (uint8_t) (0x80 >> b);
 			o->font[c][r] = bits;
 		}
 	// Graphics mode: each code's six bits are blocks of 3, 3 and 2 clocks, D2-D0 the top half (left to

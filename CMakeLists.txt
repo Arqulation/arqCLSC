@@ -112,7 +112,7 @@ target_compile_options(clsctrace PRIVATE -O2)
 
 # The libretro core, with Arqulators' libretro pieces (core options) and RetroArch's archive reading for
 # games in a .zip or .7z (arqulators-archive)
-add_library(arq_clsc_libretro SHARED libretro/libretro.c)
+add_library(arq_clsc_libretro SHARED libretro/libretro.c libretro/osk.c)
 if(ANDROID)
 	set_target_properties(arq_clsc_libretro PROPERTIES OUTPUT_NAME arq_clsc_libretro_android)
 endif()
@@ -124,7 +124,7 @@ target_link_options(arq_clsc_libretro PRIVATE -Wl,--version-script=${ARQULATORS_
 option(ARQ_CLSC_APP "Build arq_clsc, the standalone SDL2 app" OFF)
 if(ARQ_CLSC_APP)
 	arqulators_app(arq_clsc-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
-		SOURCES libretro/libretro.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro
+		SOURCES libretro/libretro.c libretro/osk.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro
 		LIBS arq_clsc arqulators-libretro)
 endif()
 

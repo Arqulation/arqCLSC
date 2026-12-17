@@ -110,6 +110,10 @@ struct Arc {
 	int soundFrames;
 };
 
+// The UVI's 56 characters as drawn here, 8 rows of 8 ('#' lit), the 40 digits, letters and signs from
+// 0x10 (also the libretro core's on-screen keypad's letters)
+extern const char* const arcGlyphs[0x38][8];
+
 // The lines in a frame, the picture's height, the frame rate and the sound's
 int arcLines(const struct Arc*);
 int arcHeight(const struct Arc*);

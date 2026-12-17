@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "libretro.h"
 #include "options.h"
+#include "osk.h"
 #include "intv/intv.h"
 #include "o2/o2.h"
 #include "av/av.h"
@@ -263,6 +264,12 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"made for them, else a controller. Applies on Restart.",
 		NULL, "input", { { "auto", "Auto" }, { "controller", "Controller" }, { "pen", "Light Pen" },
 			{ "imager", "3D Imager" }, { NULL, NULL } }, "auto" },
+	{ "arq_clsc_osk", "On-Screen Keypad", NULL,
+		"Draws the console's keypads or keyboard over the picture, opened by a button the console leaves free (L2 "
+		"and R2 together where none is, or on every console with On (L2 + R2)). The D-pad picks a key, B or A "
+		"presses it, Y keeps it pressed, and L and R turn the pages.",
+		NULL, "input", { { "enabled", "On" }, { "chord", "On (L2 + R2)" }, { "disabled", "Off" }, { NULL, NULL } },
+		"enabled" },
 	{ "arq_clsc_vx_pen", "Light Pen", NULL,
 		"Pointer: the mouse or touchscreen, the pen against the screen while the button is held or the screen "
 		"touched. Light Gun: the gun, against the screen while the trigger is held.",
@@ -295,7 +302,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The console's model and region." },
 	{ "video", "Video", "The VC 4000's background, and the Vectrex's resolution, lines, 3D imager pictures and overlays." },
-	{ "input", "Input", "Which controller plays first, the keypad, and the Vectrex's controller ports." },
+	{ "input", "Input", "Which controller plays first, the keypad, the Vectrex's controller ports and the on-screen keypad." },
 	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's and the Astrocade's light pens." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
 	{ NULL, NULL, NULL },
@@ -318,6 +325,10 @@ static bool showOptions(void) {
 			(!strncmp(d->key, "arq_clsc_vx_", 12) && machine != MACHINE_VX) ||
 			(!strncmp(d->key, "arq_clsc_vc_", 12) && machine != MACHINE_VC) ||
 			(!strncmp(d->key, "arq_clsc_astro_", 15) && machine != MACHINE_ASTRO))) {
+			show = false;
+		}
+		// The on-screen keypad only on a console with keys beyond the pad's
+		if (loaded && !strcmp(d->key, "arq_clsc_osk") && (machine == MACHINE_AV || machine == MACHINE_PV || machine == MACHINE_VX)) {
 			show = false;
 		}
 		// The ECS's keyboard only with the ECS
@@ -381,8 +392,11 @@ void retro_set_input_poll(retro_input_poll_t cb) {
 	input_poll_cb = cb;
 }
 
+// The frontend's input; input_state_cb is it, or padless while the on-screen keypad has pad 1
+static retro_input_state_t frontendInput;
+
 void retro_set_input_state(retro_input_state_t cb) {
-	input_state_cb = cb;
+	input_state_cb = frontendInput = cb;
 }
 
 void retro_init(void) {
@@ -561,7 +575,195 @@ static unsigned vxControllers(void) {
 	return (vx.port1 == VX_CONTROLLER ? 1u : 0u) + (vx.port2 == VX_CONTROLLER ? 1u : 0u);
 }
 
+// --- The on-screen keypad (osk.c) ---
+//
+// It opens with a button the console leaves free: X on the Intellivision (R3 with Keypad on Right Stick
+// off, when X is the key 0), the Arcadia 2001 and the VC 4000; R2 on the Channel F and the two Cassette
+// Visions; R3 on the Astrocade; Select on the Studio II. The Odyssey² and the Palladium use every button,
+// so there L2 and R2 pressed together open it, as they do on every console with On (L2 + R2). The
+// Adventure Vision, the PV-1000 and the Vectrex have every control on the pad already, and no keypad.
+// While it's open pad 1 is the keypad's: the D-pad or the left stick moves, B or A presses the key (for
+// as long as it's held), Y latches it down (again to let go), L and R turn the pages. Closing it lets
+// latched keys go, and pad 1 is the game's again once its buttons are let go.
+
+// Off, On (the console's button), or L2 and R2 together on every console
+static enum { OSK_OFF, OSK_ON, OSK_CHORD } oskMode = OSK_ON;
+
+static void oskSetUp(void) {
+	static const struct OskPage* list[OSK_PAGES_MOST];
+	unsigned n = 0;
+	if (loaded && oskMode != OSK_OFF) {
+		switch (machine) {
+		case MACHINE_INTV:
+			if (intv.kc) list[n++] = &oskKcKeyboard;
+			list[n++] = &oskIntvPad1;
+			list[n++] = &oskIntvPad2;
+			if (intv.ecs) list[n++] = intv.layout.synth ? &oskSynth : &oskEcsKeyboard;
+			break;
+		case MACHINE_O2:
+			list[n++] = o2.console == O2_CONSOLE_ODYSSEY3 ? &oskO3Keyboard : o2.plus ? &oskO2PlusKeyboard : &oskO2Keyboard;
+			break;
+		case MACHINE_ARC:
+			list[n++] = arc.model == ARC_PALLADIUM ? &oskPalladiumPad1 : &oskArcPad1;
+			list[n++] = arc.model == ARC_PALLADIUM ? &oskPalladiumPad2 : &oskArcPad2;
+			break;
+		case MACHINE_VC:
+			list[n++] = &oskVcPad1;
+			list[n++] = &oskVcPad2;
+			break;
+		case MACHINE_CHF: list[n++] = &oskChfConsole; break;
+		case MACHINE_ASTRO: list[n++] = &oskAstroKeypad; break;
+		case MACHINE_S2:
+			list[n++] = &oskS2PadA;
+			list[n++] = &oskS2PadB;
+			break;
+		case MACHINE_SCV: list[n++] = &oskScvKeypad; break;
+		case MACHINE_CV: list[n++] = &oskCvKnobs; break;
+		default: break;
+		}
+	}
+	oskUse(list, n);
+}
+
+// The button that opens and closes it, or -1 for L2 and R2 together
+static int oskToggle(void) {
+	if (oskMode == OSK_CHORD) {
+		return -1;
+	}
+	switch (machine) {
+	case MACHINE_INTV: return keypadStick ? RETRO_DEVICE_ID_JOYPAD_X : RETRO_DEVICE_ID_JOYPAD_R3;
+	case MACHINE_ARC: return arc.model == ARC_PALLADIUM ? -1 : RETRO_DEVICE_ID_JOYPAD_X;
+	case MACHINE_VC: return RETRO_DEVICE_ID_JOYPAD_X;
+	case MACHINE_CHF: case MACHINE_SCV: case MACHINE_CV: return RETRO_DEVICE_ID_JOYPAD_R2;
+	case MACHINE_ASTRO: return RETRO_DEVICE_ID_JOYPAD_R3;
+	case MACHINE_S2: return RETRO_DEVICE_ID_JOYPAD_SELECT;
+	default: return -1;
+	}
+}
+
+// Pad 1 kept from the game while the keypad has it
+static int16_t padless(unsigned port, unsigned device, unsigned index, unsigned id) {
+	if (port == 0 && (device == RETRO_DEVICE_JOYPAD || device == RETRO_DEVICE_ANALOG)) {
+		return 0;
+	}
+	return frontendInput(port, device, index, id);
+}
+
+// The keypad's buttons from pad 1, before the game reads its inputs: closed, only the toggle's are read
+static void oskInput(void) {
+	input_state_cb = frontendInput;
+	if (!oskHas()) {
+		return;
+	}
+	int const toggle = oskToggle();
+	unsigned buttons = 0;
+	if (toggle >= 0) {
+		buttons |= frontendInput(0, RETRO_DEVICE_JOYPAD, 0, (unsigned) toggle) ? OSK_TOGGLE | OSK_HOLDING : 0u;
+	} else {
+		bool const l2 = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2) != 0;
+		bool const r2 = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2) != 0;
+		buttons |= (l2 && r2 ? OSK_TOGGLE : 0u) | (l2 || r2 ? OSK_HOLDING : 0u);
+	}
+	if (oskTakesPad()) {
+		static const struct {
+			unsigned id, bit;
+		} pad[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_UP, OSK_UP }, { RETRO_DEVICE_ID_JOYPAD_DOWN, OSK_DOWN },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, OSK_LEFT }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, OSK_RIGHT },
+			{ RETRO_DEVICE_ID_JOYPAD_B, OSK_PRESS }, { RETRO_DEVICE_ID_JOYPAD_A, OSK_PRESS },
+			{ RETRO_DEVICE_ID_JOYPAD_Y, OSK_LATCH }, { RETRO_DEVICE_ID_JOYPAD_L, OSK_PREVIOUS },
+			{ RETRO_DEVICE_ID_JOYPAD_R, OSK_NEXT },
+		};
+		for (size_t i = 0; i < sizeof(pad) / sizeof(*pad); i++) {
+			buttons |= frontendInput(0, RETRO_DEVICE_JOYPAD, 0, pad[i].id) ? pad[i].bit : 0u;
+		}
+		int const x = frontendInput(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+		int const y = frontendInput(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+		buttons |= (x < -0x4000 ? OSK_LEFT : x > 0x4000 ? OSK_RIGHT : 0u) | (y < -0x4000 ? OSK_UP : y > 0x4000 ? OSK_DOWN : 0u);
+	}
+	oskUpdate(buttons);
+	if (oskTakesPad()) {
+		input_state_cb = padless;
+	}
+}
+
+// A key the keypad holds down, on top of what the pads and the keyboard hold
+static void oskPress(const struct OskKey* k) {
+	uint32_t const code = k->code;
+	switch (k->target) {
+	case OSK_INTV_PAD1: intv.pad[swapControllers ? 1 : 0].keys |= (uint16_t) code; break;
+	case OSK_INTV_PAD2: intv.pad[swapControllers ? 0 : 1].keys |= (uint16_t) code; break;
+	case OSK_ECS: intv.keyboard |= 1ull << code; break;
+	case OSK_SYNTH: intv.keyboard |= 1ull << (code == INTV_SYNTH_KEYS - 1 ? INTV_SYNTH_TOP : code); break;
+	case OSK_KC: intv.kcKeys[code >> 3] |= (uint8_t) (1u << (code & 7)); break;
+	case OSK_O2: o2.keys[code >> 3] |= (uint8_t) (1u << (code & 7)); break;
+	case OSK_ARC1: arc.keys[0] |= (uint16_t) code; break;
+	case OSK_ARC2: arc.keys[1] |= (uint16_t) code; break;
+	case OSK_VC1: vc.keys[0] |= (uint16_t) code; break;
+	case OSK_VC2: vc.keys[1] |= (uint16_t) code; break;
+	case OSK_CHF: chf.buttons |= (uint8_t) code; break;
+	case OSK_ASTRO: astro.keypad |= code; break;
+	case OSK_S2A: s2.keys[0] |= (uint16_t) code; break;
+	case OSK_S2B: s2.keys[1] |= (uint16_t) code; break;
+	case OSK_SCV: scv.keys |= (uint16_t) code; break;
+	case OSK_SCV_PAUSE: scv.pause = true; break;
+	case OSK_CV_KNOB: {
+		// Turned as fast as the stick turns it pushed halfway, 4 a frame
+		uint8_t* const knob = &cv.knobs[code & 0xF];
+		int const turned = *knob + (code & 0x10 ? 4 : -4);
+		*knob = (uint8_t) (turned < 0 ? 0 : turned > 0xFF ? 0xFF : turned);
+		break;
+	}
+	default: break;
+	}
+}
+
+static void oskApply(void) {
+	if (oskOpen()) {
+		oskForEachDown(oskPress);
+	}
+}
+
+// Names pad 1's button id, unless the console's names it already
+static void oskName(struct retro_input_descriptor* descriptors, unsigned* count, unsigned id, const char* name) {
+	for (unsigned i = 0; i < *count; i++) {
+		if (descriptors[i].port == 0 && descriptors[i].device == RETRO_DEVICE_JOYPAD && descriptors[i].id == id) {
+			return;
+		}
+	}
+	descriptors[(*count)++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, id, name };
+}
+
+// Gives the frontend the `count` descriptors, with the keypad's buttons where the console doesn't use them
+static void giveWith(struct retro_input_descriptor* descriptors, unsigned count) {
+	if (oskHas()) {
+		int const toggle = oskToggle();
+		if (toggle >= 0) {
+			oskName(descriptors, &count, (unsigned) toggle, "On-Screen Keypad");
+		} else {
+			oskName(descriptors, &count, RETRO_DEVICE_ID_JOYPAD_L2, "On-Screen Keypad (L2 + R2)");
+			oskName(descriptors, &count, RETRO_DEVICE_ID_JOYPAD_R2, "On-Screen Keypad (L2 + R2)");
+		}
+		static const struct {
+			unsigned id;
+			const char* name;
+		} keypad[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_UP, "Keypad: Move" }, { RETRO_DEVICE_ID_JOYPAD_DOWN, "Keypad: Move" },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, "Keypad: Move" }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, "Keypad: Move" },
+			{ RETRO_DEVICE_ID_JOYPAD_B, "Keypad: Press" }, { RETRO_DEVICE_ID_JOYPAD_A, "Keypad: Press" },
+			{ RETRO_DEVICE_ID_JOYPAD_Y, "Keypad: Latch" }, { RETRO_DEVICE_ID_JOYPAD_L, "Keypad: Page" },
+			{ RETRO_DEVICE_ID_JOYPAD_R, "Keypad: Page" },
+		};
+		for (size_t i = 0; i < sizeof(keypad) / sizeof(*keypad); i++) {
+			oskName(descriptors, &count, keypad[i].id, keypad[i].name);
+		}
+	}
+	descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
+	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+}
+
 static void giveDescriptors(void) {
+	oskSetUp();
 	static const struct {
 		unsigned id;
 		const char* name;
@@ -573,7 +775,7 @@ static void giveDescriptors(void) {
 		{ RETRO_DEVICE_ID_JOYPAD_SELECT, "Clear" }, { RETRO_DEVICE_ID_JOYPAD_L, "1" },
 		{ RETRO_DEVICE_ID_JOYPAD_R, "2" }, { RETRO_DEVICE_ID_JOYPAD_L2, "3" }, { RETRO_DEVICE_ID_JOYPAD_R2, "4" },
 	};
-	static struct retro_input_descriptor descriptors[4 * 20 + 1];
+	static struct retro_input_descriptor descriptors[4 * 24 + 1];
 	_Static_assert(2 * (14 + 2) <= 4 * 20, "room for the Odyssey²'s descriptors");
 	unsigned count = 0;
 	if (machine == MACHINE_AV) {
@@ -594,8 +796,7 @@ static void giveDescriptors(void) {
 			RETRO_DEVICE_ID_ANALOG_X, "Joystick" };
 		descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 			RETRO_DEVICE_ID_ANALOG_Y, "Joystick" };
-		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		giveWith(descriptors, count);
 		return;
 	}
 	if (machine == MACHINE_ARC || machine == MACHINE_VC) {
@@ -651,8 +852,7 @@ static void giveDescriptors(void) {
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Keypad 1-9" };
 		}
-		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		giveWith(descriptors, count);
 		return;
 	}
 	if (machine == MACHINE_CHF) {
@@ -677,8 +877,7 @@ static void giveDescriptors(void) {
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
 		}
-		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		giveWith(descriptors, count);
 		return;
 	}
 	if (machine == MACHINE_SCV) {
@@ -711,8 +910,7 @@ static void giveDescriptors(void) {
 		for (size_t i = 0; i < sizeof(consoleButtons) / sizeof(*consoleButtons); i++) {
 			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, consoleButtons[i].id, consoleButtons[i].name };
 		}
-		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		giveWith(descriptors, count);
 		return;
 	}
 	if (machine == MACHINE_CV) {
@@ -744,8 +942,7 @@ static void giveDescriptors(void) {
 		for (size_t i = 0; i < sizeof(consoleButtons) / sizeof(*consoleButtons); i++) {
 			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, consoleButtons[i].id, consoleButtons[i].name };
 		}
-		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		giveWith(descriptors, count);
 		return;
 	}
 	if (machine == MACHINE_VX) {
@@ -774,8 +971,7 @@ static void giveDescriptors(void) {
 		if (vx.port2 == VX_LIGHT_PEN || vx.port1 == VX_LIGHT_PEN) {
 			count = penDescriptors(descriptors, count, "Light Pen Against the Screen");
 		}
-		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		giveWith(descriptors, count);
 		return;
 	}
 	if (machine == MACHINE_S2) {
@@ -798,8 +994,7 @@ static void giveDescriptors(void) {
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Keys 2 / 8" };
 		}
-		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		giveWith(descriptors, count);
 		return;
 	}
 	if (machine == MACHINE_ASTRO) {
@@ -833,8 +1028,7 @@ static void giveDescriptors(void) {
 		if (astroPen) {
 			count = penDescriptors(descriptors, count, "Light Pen Trigger");
 		}
-		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		giveWith(descriptors, count);
 		return;
 	}
 	if (machine == MACHINE_PV) {
@@ -852,8 +1046,7 @@ static void giveDescriptors(void) {
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, pvButtons[i].id, pvButtons[i].name };
 			}
 		}
-		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		giveWith(descriptors, count);
 		return;
 	}
 	if (machine == MACHINE_O2) {
@@ -879,8 +1072,7 @@ static void giveDescriptors(void) {
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 				RETRO_DEVICE_ID_ANALOG_Y, "Joystick" };
 		}
-		descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+		giveWith(descriptors, count);
 		return;
 	}
 	for (unsigned port = 0; port < (intv.ecs ? 4u : 2u); port++) {
@@ -902,8 +1094,7 @@ static void giveDescriptors(void) {
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "0" };
 		}
 	}
-	descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
-	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+	giveWith(descriptors, count);
 }
 
 // A Vectrex option's number (its value's first digit), fallback when it has none
@@ -940,6 +1131,14 @@ static void vxUseScale(void) {
 static void readOptions(void) {
 	swapControllers = optionIs(environ_cb, "arq_clsc_intv_swap", "enabled");
 	swapJoysticks = optionIs(environ_cb, "arq_clsc_o2_swap", "enabled");
+	int const osk = optionIs(environ_cb, "arq_clsc_osk", "disabled") ? OSK_OFF : optionIs(environ_cb, "arq_clsc_osk", "chord")
+		? OSK_CHORD : OSK_ON;
+	if (osk != (int) oskMode) {
+		oskMode = osk;
+		if (loaded) {
+			giveDescriptors();
+		}
+	}
 	bool const stick = !optionIs(environ_cb, "arq_clsc_intv_keypad_stick", "disabled");
 	if (stick != keypadStick) {
 		keypadStick = stick;
@@ -1469,6 +1668,13 @@ static void choosePrinterPath(const char* game) {
 static void keepTape(void);
 static bool tapeSetEject(bool ejected);
 
+// The on-screen keypad over the frame in video, when it's open
+static void oskDrawOn(unsigned width, unsigned height) {
+	if (oskOpen()) {
+		oskDraw(video, width, height);
+	}
+}
+
 // A Service Test cartridge's LEDs, drawn in the picture's top right corner as the cartridge shows them:
 // each digit 9 by 15 dots, its segments red when lit and dark red when not, its point beside it
 static void drawO2Led(void) {
@@ -1498,6 +1704,7 @@ static void runO2(void) {
 	o2.joy[0] = swapJoysticks ? second : first;
 	o2.joy[1] = swapJoysticks ? first : second;
 	readO2Keys();
+	oskApply();
 	o2RunFrame(&o2);
 	refreshO2Memory();
 	// A recording on the Home Computer Module's tape is kept once its motor stops
@@ -1516,6 +1723,7 @@ static void runO2(void) {
 	}
 	toRgb565(o2.picture, video, O2_WIDTH * O2_HEIGHT);
 	drawO2Led();
+	oskDrawOn(O2_WIDTH, O2_HEIGHT);
 	video_cb(video, O2_WIDTH, O2_HEIGHT, O2_WIDTH * sizeof(uint16_t));
 }
 
@@ -1550,6 +1758,7 @@ static uint8_t avMemory[0x40 + 0x400];
 
 static void runAv(void) {
 	av.pad = readAvPad();
+	oskApply();
 	avRunFrame(&av);
 	memcpy(avMemory, av.m.cpu.ram, 0x40);
 	memcpy(avMemory + 0x40, av.m.ram, 0x400);
@@ -1671,6 +1880,7 @@ static void runArc(void) {
 			arc.panel |= ARC_OPTION;
 		}
 	}
+	oskApply();
 	arcRunFrame(&arc);
 	refreshArcMemory();
 	if (arc.soundFrames) {
@@ -1689,6 +1899,7 @@ static void runArc(void) {
 	for (unsigned i = 0; i < ARC_WIDTH * height; i++) {
 		video[i] = palette[arc.picture[i] & 7];
 	}
+	oskDrawOn(ARC_WIDTH, height);
 	video_cb(video, ARC_WIDTH, height, ARC_WIDTH * sizeof(uint16_t));
 }
 
@@ -1755,6 +1966,7 @@ static void runVc(void) {
 			vc.panel |= VC_SELECT;
 		}
 	}
+	oskApply();
 	vcRunFrame(&vc);
 	refreshVcMemory();
 	if (vc.soundFrames) {
@@ -1780,6 +1992,7 @@ static void runVc(void) {
 			video[i] = palette[vc.picture[i] & 7];
 		}
 	}
+	oskDrawOn(VC_WIDTH, VC_HEIGHT);
 	video_cb(video, VC_WIDTH, VC_HEIGHT, VC_WIDTH * sizeof(uint16_t));
 }
 
@@ -1816,6 +2029,7 @@ static void runChf(void) {
 			}
 		}
 	}
+	oskApply();
 	chfRunFrame(&chf);
 	if (chf.soundFrames) {
 		audio_batch_cb(chf.samples, (size_t) chf.soundFrames);
@@ -1837,6 +2051,7 @@ static void runChf(void) {
 	for (unsigned i = 0; i < CHF_WIDTH * CHF_HEIGHT; i++) {
 		video[i] = palette[chf.picture[i] & 7];
 	}
+	oskDrawOn(CHF_WIDTH, CHF_HEIGHT);
 	video_cb(video, CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH * sizeof(uint16_t));
 }
 
@@ -1879,6 +2094,7 @@ static void runCv(void) {
 		}
 		cvSlideHeld[i] = now;
 	}
+	oskApply();
 	cvRunFrame(&cv);
 	if (cv.soundFrames) {
 		audio_batch_cb(cv.samples, (size_t) cv.soundFrames);
@@ -1893,6 +2109,7 @@ static void runCv(void) {
 	for (unsigned i = 0; i < CV_WIDTH * CV_HEIGHT; i++) {
 		video[i] = cvColors[cv.picture[i] % CV_COLORS];
 	}
+	oskDrawOn(CV_WIDTH, CV_HEIGHT);
 	video_cb(video, CV_WIDTH, CV_HEIGHT, CV_WIDTH * sizeof(uint16_t));
 }
 
@@ -1936,6 +2153,7 @@ static void runScv(void) {
 		? SCV_KEY_CL : 0;
 	scv.keys = held;
 	scv.pause = input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2) != 0;
+	oskApply();
 	scvRunFrame(&scv);
 	if (scv.soundFrames) {
 		audio_batch_cb(scv.samples, (size_t) scv.soundFrames);
@@ -1950,6 +2168,7 @@ static void runScv(void) {
 	for (unsigned i = 0; i < SCV_WIDTH * SCV_HEIGHT; i++) {
 		video[i] = scvColors[scv.picture[i] & (SCV_COLORS - 1)];
 	}
+	oskDrawOn(SCV_WIDTH, SCV_HEIGHT);
 	video_cb(video, SCV_WIDTH, SCV_HEIGHT, SCV_WIDTH * sizeof(uint16_t));
 }
 
@@ -2193,6 +2412,7 @@ static void runS2(void) {
 		}
 		s2.keys[port] = keys;
 	}
+	oskApply();
 	s2RunFrame(&s2);
 	if (s2.soundFrames) {
 		audio_batch_cb(s2.samples, (size_t) s2.soundFrames);
@@ -2217,6 +2437,7 @@ static void runS2(void) {
 			video[i] = s2Colors565[s2.picture[i] & (S2_COLORS - 1)];
 		}
 	}
+	oskDrawOn(S2_WIDTH, height);
 	video_cb(video, S2_WIDTH, height, S2_WIDTH * sizeof(uint16_t));
 }
 
@@ -2313,6 +2534,7 @@ static void runAstro(void) {
 		astro.penY = (int16_t) astroAimY;
 	}
 	astro.penTrigger = penDown;
+	oskApply();
 	astroRunFrame(&astro);
 	// A recording on the tape is kept once the recorder stops
 	if (astro.tape.changed && !astroTapeRunning(&astro)) {
@@ -2334,6 +2556,7 @@ static void runAstro(void) {
 	if (astroPen && astroCrosshair) {
 		drawCrosshair(ASTRO_WIDTH, ASTRO_HEIGHT, astroAimX, astroAimY, penDown);
 	}
+	oskDrawOn(ASTRO_WIDTH, ASTRO_HEIGHT);
 	video_cb(video, ASTRO_WIDTH, ASTRO_HEIGHT, ASTRO_WIDTH * sizeof(uint16_t));
 }
 
@@ -2381,6 +2604,7 @@ void retro_run(void) {
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated) {
 		readOptions();
 	}
+	oskInput();
 	if (machine == MACHINE_AV) {
 		runAv();
 		return;
@@ -2437,6 +2661,7 @@ void retro_run(void) {
 	if (intv.kc) {
 		readKcKeyboard();
 	}
+	oskApply();
 	intvRunFrame(&intv);
 	if (intv.kc) {
 		// The cassette the Keyboard Component ejected is taken out (kept first if recorded on); a recording
@@ -2461,6 +2686,7 @@ void retro_run(void) {
 		return;
 	}
 	toRgb565(intv.kc ? intv.kcPicture : intv.picture, video, width * INTV_HEIGHT);
+	oskDrawOn(width, INTV_HEIGHT);
 	video_cb(video, width, INTV_HEIGHT, width * sizeof(uint16_t));
 }
 
@@ -4295,6 +4521,7 @@ void retro_unload_game(void) {
 	}
 	loaded = false;
 	machine = MACHINE_INTV;
+	oskUse(NULL, 0);
 }
 
 unsigned retro_get_region(void) {
@@ -4303,12 +4530,19 @@ unsigned retro_get_region(void) {
 	return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
-size_t retro_serialize_size(void) {
+// The machine's state, before the on-screen keypad's
+static size_t machineStateSize(void) {
 	return !loaded ? 0 : machine == MACHINE_AV ? avStateSize(&av) : machine == MACHINE_ARC ? arcStateSize(&arc)
 		: machine == MACHINE_VC ? vcStateSize(&vc) : machine == MACHINE_PV ? pvStateSize()
 		: machine == MACHINE_CHF ? chfStateSize() : machine == MACHINE_ASTRO ? astroStateSize(&astro) + sizeof(astroKnob)
 		: machine == MACHINE_S2 ? s2StateSize() : machine == MACHINE_VX ? vxStateSize(&vx) : machine == MACHINE_SCV ? scvStateSize()
 		: machine == MACHINE_CV ? cvStateSize() + CV_KNOBS + 2 : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
+}
+
+// Every console's state ends with the on-screen keypad's, of a fixed size, so a state without it (from an
+// earlier version) still loads, with the keypad closed, and one with it loads in an earlier version
+size_t retro_serialize_size(void) {
+	return !loaded ? 0 : machineStateSize() + OSK_STATE_SIZE;
 }
 
 bool retro_serialize(void* data, size_t size) {
@@ -4344,13 +4578,22 @@ bool retro_serialize(void* data, size_t size) {
 	} else {
 		intvSave(&intv, data);
 	}
+	oskSave((uint8_t*) data + machineStateSize());
 	return true;
 }
 
+static bool unserializeMachine(const void* data, size_t size);
+
 bool retro_unserialize(const void* data, size_t size) {
-	if (!loaded) {
+	if (!loaded || !unserializeMachine(data, size)) {
 		return false;
 	}
+	size_t const machineSize = machineStateSize();
+	oskLoad(size > machineSize ? (const uint8_t*) data + machineSize : NULL, size > machineSize ? size - machineSize : 0);
+	return true;
+}
+
+static bool unserializeMachine(const void* data, size_t size) {
 	if (machine == MACHINE_AV) {
 		if (!avLoadState(&av, data, size)) {
 			return false;

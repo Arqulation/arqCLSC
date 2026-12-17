@@ -504,6 +504,40 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | L2 | Pause |
 | Keyboard | The digits or the number pad, Enter for EN, Backspace or Delete for CL |
 
+### On-screen keypad
+
+For playing on a handheld without a keyboard, each console's keypads, keyboard or front panel can be
+drawn over the bottom of the picture, laid out as the console has them, and played with controller 1.
+It opens with a button the console leaves free, or, where none is free, L2 and R2 pressed together
+(On-Screen Keypad set to On (L2 + R2) uses L2 and R2 on every console):
+
+| Console | Opens and closes with | What it shows |
+| --- | --- | --- |
+| Intellivision | X (R3 with Keypad on Right Stick off) | Both hand controllers' keypads, the ECS's keyboard or music keyboard, the Keyboard Component's keyboard |
+| Odyssey², Videopac+, Odyssey³ | L2 + R2 | The console's keyboard (with the Videopac+'s and the Odyssey³'s extra keys) |
+| Arcadia 2001, VC 4000 | X | Both controllers' keypads |
+| Palladium | L2 + R2 | Both controllers' 16-key keypads |
+| Channel F | R2 | The console's buttons |
+| Astrocade | R3 | The console's 24-key keypad |
+| Studio II and its clones | Select | Both keypads |
+| Cassette Vision | R2 | The four knobs, each turned left or right while its key is held |
+| Super Cassette Vision | R2 | The keypad and Pause |
+
+The Adventure Vision, the PV-1000 and the Vectrex have no keys their pads don't already have, so they
+have no keypad. While it's open, controller 1's buttons work it and the game doesn't see them:
+
+| Button | What it does |
+| --- | --- |
+| D-pad, left stick | Move to the next key (held, it repeats) |
+| B, A | Press the key, for as long as the button's held |
+| Y | Keep the key pressed (Shift, Control and the like) until Y again or the keypad's closed |
+| L, R | The previous and next page (controller 1's keypad, controller 2's, the keyboard) |
+
+Closing it lets go of every key and gives the pad back to the game. Where L2 or R2 is also one of the
+console's buttons, pressing them together for the keypad presses that button briefly too. What's
+open, the page, the keys pressed and the cursor are in the save states, so run-ahead, rewind and
+netplay see the same.
+
 ## Options
 
 | Category | Option | Values (default first) |
@@ -531,6 +565,7 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 | | Line Glow (Vectrex) | Off, 1 Pixel, 2 Pixels, 3 Pixels (a glow each side of the lines, fading out from half their brightness; each pixel of it costs about twice what a pixel of width does) |
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
+| | On-Screen Keypad | On, On (L2 + R2), Off (opened with the button each console leaves free, or L2 and R2 together on every console; not shown for the Adventure Vision, PV-1000 and Vectrex) |
 | | Swap Joysticks (Odyssey²) | Off, On |
 | | Controller Port 1 (Vectrex) | Controller, Light Pen (the pen here answers through FIRQ; no game of GCE's was made for it; applies on restart) |
 | | Controller Port 2 (Vectrex) | Auto, Controller, Light Pen, 3D Imager (Auto: the light pen or the 3D Imager for the games made for them, else a controller; applies on restart) |
