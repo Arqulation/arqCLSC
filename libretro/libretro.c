@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "libretro.h"
+#include "files.h"
 #include "options.h"
 #include "osk.h"
 #include "intv/intv.h"
@@ -24,11 +25,13 @@
 #include <lists/string_list.h>
 
 #include <ctype.h>
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__x86_64__) || defined(__i386__)
@@ -116,6 +119,21 @@ static bool loaded;
 static uint16_t colors[16];
 // The 16 colours' low and high bytes, for looking 16 pixels up at once
 static uint8_t colorLow[16], colorHigh[16];
+// The fixed colours drawn for the Arcadia 2001 (its UVI's: bit 0 clear is blue, bit 1 red, bit 2
+// green), the VC 4000 (coded as the Arcadia's; bit 3 at half brightness), the PV-1000 (bit 0 red, bit 1
+// green, bit 2 blue) and the Channel F (black, white, red, green, blue, light grey, light green, light
+// blue: MAME's measured palette), as RGB565; and as drawn, these or a palette file's
+static const uint16_t arcBuiltIn[ARC_COLORS] = { 0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000 };
+static const uint16_t vcBuiltIn[VC_COLORS] = { 0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000,
+	0x7BEF, 0x7BE0, 0x03EF, 0x03E0, 0x780F, 0x7800, 0x000F, 0x0000 };
+static const uint16_t pvBuiltIn[PV_COLORS] = { 0x0000, 0xF800, 0x07E0, 0xFFE0, 0x001F, 0xF81F, 0x07FF, 0xFFFF };
+#define CHF_RGB(r, g, b) (uint16_t) (((r) >> 3) << 11 | ((g) >> 2) << 5 | (b) >> 3)
+static const uint16_t chfBuiltIn[CHF_COLORS] = {
+	CHF_RGB(0x10, 0x10, 0x10), CHF_RGB(0xFD, 0xFD, 0xFD), CHF_RGB(0xFF, 0x31, 0x53), CHF_RGB(0x02, 0xCC, 0x5D),
+	CHF_RGB(0x4B, 0x3F, 0xF3), CHF_RGB(0xE0, 0xE0, 0xE0), CHF_RGB(0x91, 0xFF, 0xA6), CHF_RGB(0xCE, 0xD0, 0xFF),
+};
+#undef CHF_RGB
+static uint16_t arcColors[ARC_COLORS], vcColors[VC_COLORS], pvColors[PV_COLORS], chfColors[CHF_COLORS];
 #define MOST(a, b) ((a) > (b) ? (a) : (b))
 static uint16_t video[MOST(MOST(MOST(MOST(INTV_KC_WIDTH * INTV_HEIGHT, O2_WIDTH * O2_HEIGHT), AV_WIDTH * AV_HEIGHT),
 	ARC_WIDTH * ARC_HEIGHT_MAX), MOST(MOST(VC_WIDTH * VC_HEIGHT, PV_WIDTH * PV_HEIGHT), MOST(MOST(MOST(CHF_WIDTH * CHF_HEIGHT, ASTRO_WIDTH * ASTRO_HEIGHT), S2_WIDTH * S2_MPT_HEIGHT), MOST(2 * VX_WIDTH * VX_HEIGHT, MOST(SCV_WIDTH * SCV_HEIGHT, CV_WIDTH * CV_HEIGHT)))))];
@@ -223,6 +241,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"How many times 360 by 480 the Vectrex's picture is drawn at, its lines drawn there from the beam's "
 		"own path, sharper on a big screen; the game runs as it does at 1x. 4x takes the most memory and time.",
 		NULL, "video", { { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { NULL, NULL } }, "1x" },
+	{ "arq_clsc_palette", "Palette", NULL,
+		"Built-in: the console's own colours. File: its colours from arq_clsc_<console>.pal in the system "
+		"folder (the README gives the names and format), or the built-in ones if it's missing or wrong. "
+		"Applies on Restart.",
+		NULL, "video", { { "builtin", "Built-in" }, { "file", "File" }, { NULL, NULL } }, "builtin" },
 	{ "arq_clsc_vc_brightness", "Background Brightness", NULL,
 		"Full: the screen and the background's bars as bright as the objects, as the Fountain and some other "
 		"clones show them. Half: at half brightness, as WinArcadia's guide has the Interton VC 4000 itself show "
@@ -293,6 +316,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Shows a cross where the light pen points, as a mouse or a touch can't be seen the way a pen in the "
 		"hand is.",
 		NULL, "input_guns", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_clsc_intv_emu_link", "Emu-Link", NULL,
+		"jzIntv's calls from a homebrew program to the emulator: which emulator, the controllers, and files "
+		"in \"<game> (Emu-Link)\" in the save folder. Auto: on for a program that makes them; Off: SIN does "
+		"nothing, as on the console. Applies on Restart.",
+		NULL, "media", { { "Auto", NULL }, { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_channel_selection", "Channel Selection", NULL,
 		"Shows a switch below for each channel, to hear one or a few on their own for ripping music or a "
 		"closer listen; Off plays everything. Only the sound changes, so netplay, run-ahead and states aren't "
@@ -306,9 +334,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 
 static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The console's model and region." },
-	{ "video", "Video", "The VC 4000's background, and the Vectrex's resolution, lines, 3D imager pictures and overlays." },
+	{ "video", "Video", "Palette files, the VC 4000's background, and the Vectrex's resolution, lines, 3D imager pictures and overlays." },
 	{ "input", "Input", "Which controller plays first, the keypad, the Vectrex's controller ports and the on-screen keypad." },
 	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's and the Astrocade's light pens." },
+	{ "media", "Media and Saves", "The Intellivision's Emu-Link and the files it keeps." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
 	{ NULL, NULL, NULL },
 };
@@ -334,6 +363,11 @@ static bool showOptions(void) {
 		}
 		// The on-screen keypad only on a console with keys beyond the pad's
 		if (loaded && !strcmp(d->key, "arq_clsc_osk") && (machine == MACHINE_AV || machine == MACHINE_PV || machine == MACHINE_VX)) {
+			show = false;
+		}
+		// Palette files only for a console with a palette (the Adventure Vision's LEDs and the Vectrex's
+		// beam are shades of one colour)
+		if (loaded && !strcmp(d->key, "arq_clsc_palette") && (machine == MACHINE_AV || machine == MACHINE_VX)) {
 			show = false;
 		}
 		// The ECS's keyboard only with the ECS
@@ -739,6 +773,30 @@ static void oskName(struct retro_input_descriptor* descriptors, unsigned* count,
 	descriptors[(*count)++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, id, name };
 }
 
+// With Emu-Link on, a program may read any of controllers 1 and 2's buttons and sticks (emulink.c's call 8):
+// those the Intellivision's own controls leave unnamed are named for it, but for the button that opens
+// the on-screen keypad, which giveWith names
+static void nameLinkInputs(struct retro_input_descriptor* descriptors, unsigned* count) {
+	static const char* const buttons[16] = { "Emu-Link: B", "Emu-Link: Y", "Emu-Link: Select", "Emu-Link: Start",
+		"Emu-Link: Up", "Emu-Link: Down", "Emu-Link: Left", "Emu-Link: Right", "Emu-Link: A", "Emu-Link: X",
+		"Emu-Link: L", "Emu-Link: R", "Emu-Link: L2", "Emu-Link: R2", "Emu-Link: L3", "Emu-Link: R3" };
+	for (unsigned port = 0; port < 2; port++) {
+		for (unsigned n = 0; n < 16 + 4; n++) {
+			unsigned const device = n < 16 ? RETRO_DEVICE_JOYPAD : RETRO_DEVICE_ANALOG;
+			unsigned const index = n < 16 ? 0 : (n - 16) / 2, id = n < 16 ? n : (n - 16) % 2;
+			bool named = n < 16 && port == 0 && oskHas() && oskToggle() == (int) id;
+			for (unsigned i = 0; i < *count && !named; i++) {
+				named = descriptors[i].port == port && descriptors[i].device == device && descriptors[i].index == index &&
+					descriptors[i].id == id;
+			}
+			if (!named) {
+				descriptors[(*count)++] = (struct retro_input_descriptor) { port, device, index, id,
+					n < 16 ? buttons[n] : index ? "Emu-Link: Right Stick" : "Emu-Link: Left Stick" };
+			}
+		}
+	}
+}
+
 // Gives the frontend the `count` descriptors, with the keypad's buttons where the console doesn't use them
 static void giveWith(struct retro_input_descriptor* descriptors, unsigned count) {
 	if (oskHas()) {
@@ -780,7 +838,7 @@ static void giveDescriptors(void) {
 		{ RETRO_DEVICE_ID_JOYPAD_SELECT, "Clear" }, { RETRO_DEVICE_ID_JOYPAD_L, "1" },
 		{ RETRO_DEVICE_ID_JOYPAD_R, "2" }, { RETRO_DEVICE_ID_JOYPAD_L2, "3" }, { RETRO_DEVICE_ID_JOYPAD_R2, "4" },
 	};
-	static struct retro_input_descriptor descriptors[4 * 24 + 1];
+	static struct retro_input_descriptor descriptors[4 * 32 + 1];
 	_Static_assert(2 * (14 + 2) <= 4 * 20, "room for the Odyssey²'s descriptors");
 	unsigned count = 0;
 	if (machine == MACHINE_AV) {
@@ -1098,6 +1156,9 @@ static void giveDescriptors(void) {
 		} else {
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "0" };
 		}
+	}
+	if (intv.link) {
+		nameLinkInputs(descriptors, &count);
 	}
 	giveWith(descriptors, count);
 }
@@ -1670,6 +1731,175 @@ static void choosePrinterPath(const char* game) {
 	snprintf(printerPath, sizeof(printerPath), "%s/%.*s (printer).txt", folder, length, name);
 }
 
+// --- Emu-Link's files ---
+//
+// The Intellivision's Emu-Link files (src/intv/emulink.c) are kept in its state; on disk they're the
+// files in the save folder's "<game> (Emu-Link)" folder. They're read from there once, as the game
+// starts, and written back when the program closes, removes or renames a file and when the game is
+// unloaded: nothing is read from the folder while the game runs, so run-ahead, rewinding and replays
+// always see the files the state holds, and writing a file again however often its frame runs only
+// writes what the state then holds. What was last written is remembered (linkOnDisk), so only a file
+// that changed is written, and one the program removed or renamed is removed from the folder. Only
+// names Emu-Link allows (letters, digits, '-', '_' and '.', 31 at most) are read or written, so
+// nothing outside the game's folder can be reached.
+static char linkFolder[4096];
+static struct IntvLinkFile* linkOnDisk;
+
+static void linkLog(enum retro_log_level level, const char* what, const char* path) {
+	struct retro_log_callback log;
+	if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log) && log.log) {
+		log.log(level, "arqCLSC: Emu-Link %s %s\n", what, path);
+	}
+}
+
+static bool linkName(const char* name) {
+	size_t const length = strlen(name);
+	if (!length || length >= INTV_LINK_NAME || name[0] == '.') {
+		return false;
+	}
+	for (size_t i = 0; i < length; i++) {
+		if (!isalnum((unsigned char) name[i]) && name[i] != '-' && name[i] != '_' && name[i] != '.') {
+			return false;
+		}
+	}
+	return true;
+}
+
+static int compareNames(const void* a, const void* b) {
+	return strcmp(*(char* const*) a, *(char* const*) b);
+}
+
+// The game's files read into its state (Emu-Link just turned on, with none), up to INTV_LINK_FILES of
+// them by name, each up to INTV_LINK_FILE_SIZE bytes
+static void linkStart(const char* game) {
+	linkFolder[0] = 0;
+	free(linkOnDisk);
+	linkOnDisk = calloc(INTV_LINK_FILES, sizeof(*linkOnDisk));
+	const char* folder = NULL;
+	if (!linkOnDisk || !game || !environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) || !folder || !folder[0]) {
+		return;
+	}
+	const char* name = game;
+	for (const char* p = game; *p; p++) {
+		if (*p == '/' || *p == '\\' || *p == '#') {
+			name = p + 1;
+		}
+	}
+	const char* const dot = strrchr(name, '.');
+	int const length = dot ? (int) (dot - name) : (int) strlen(name);
+	snprintf(linkFolder, sizeof(linkFolder), "%s/%.*s (Emu-Link)", folder, length, name);
+	DIR* const dir = opendir(linkFolder);
+	if (!dir) {
+		return;
+	}
+	// By name, so every machine puts the same files in the same places
+	char names[64][INTV_LINK_NAME];
+	char* sorted[64];
+	int count = 0;
+	for (struct dirent* entry; count < 64 && (entry = readdir(dir));) {
+		if (linkName(entry->d_name)) {
+			memcpy(names[count], entry->d_name, strlen(entry->d_name) + 1);
+			sorted[count] = names[count];
+			count++;
+		}
+	}
+	closedir(dir);
+	qsort(sorted, (size_t) count, sizeof(*sorted), compareNames);
+	int f = 0;
+	for (int i = 0; i < count; i++) {
+		char path[4200];
+		snprintf(path, sizeof(path), "%s/%s", linkFolder, sorted[i]);
+		struct stat info;
+		bool taken = false;
+		for (int g = 0; g < f; g++) {
+			taken = taken || !strcasecmp(intv.link->file[g].name, sorted[i]);
+		}
+		FILE* file = NULL;
+		if (taken || stat(path, &info) || !S_ISREG(info.st_mode)) {
+			continue;
+		}
+		if (f == INTV_LINK_FILES || info.st_size > INTV_LINK_FILE_SIZE || !(file = fopen(path, "rb"))) {
+			linkLog(RETRO_LOG_WARN, "leaves out (8 files of 32 KiB at most)", path);
+			continue;
+		}
+		struct IntvLinkFile* const into = &intv.link->file[f];
+		snprintf(into->name, sizeof(into->name), "%s", sorted[i]);
+		into->length = (uint32_t) fread(into->data, 1, INTV_LINK_FILE_SIZE, file);
+		fclose(file);
+		linkOnDisk[f++] = *into;
+	}
+}
+
+// The state's files written to the game's folder where they differ from what it holds
+static void linkKeep(void) {
+	if (!intv.link || !linkOnDisk || !linkFolder[0]) {
+		return;
+	}
+	const struct IntvLinkFile* const files = intv.link->file;
+	char path[4200];
+	// Files the program removed, or renamed (a change of case too)
+	for (int d = 0; d < INTV_LINK_FILES; d++) {
+		bool kept = false;
+		for (int f = 0; f < INTV_LINK_FILES && linkOnDisk[d].name[0]; f++) {
+			kept = kept || !strcmp(files[f].name, linkOnDisk[d].name);
+		}
+		if (linkOnDisk[d].name[0] && !kept) {
+			snprintf(path, sizeof(path), "%s/%s", linkFolder, linkOnDisk[d].name);
+			remove(path);
+			memset(&linkOnDisk[d], 0, sizeof(linkOnDisk[d]));
+		}
+	}
+	for (int f = 0; f < INTV_LINK_FILES; f++) {
+		if (!files[f].name[0]) {
+			continue;
+		}
+		int d = -1;
+		for (int i = 0; i < INTV_LINK_FILES && d < 0; i++) {
+			d = !strcmp(linkOnDisk[i].name, files[f].name) ? i : -1;
+		}
+		if (d >= 0 && linkOnDisk[d].length == files[f].length && !memcmp(linkOnDisk[d].data, files[f].data, files[f].length)) {
+			continue;
+		}
+		for (int i = 0; i < INTV_LINK_FILES && d < 0; i++) {
+			d = !linkOnDisk[i].name[0] ? i : -1;
+		}
+		mkdir(linkFolder, 0755);
+		snprintf(path, sizeof(path), "%s/%s", linkFolder, files[f].name);
+		FILE* const file = fopen(path, "wb");
+		bool const written = file && fwrite(files[f].data, 1, files[f].length, file) == files[f].length;
+		if (file) {
+			fclose(file);
+		}
+		if (written && d >= 0) {
+			linkOnDisk[d] = files[f];
+		} else if (!written) {
+			linkLog(RETRO_LOG_ERROR, "couldn't write", path);
+		}
+	}
+}
+
+static void linkStop(void) {
+	linkKeep();
+	free(linkOnDisk);
+	linkOnDisk = NULL;
+	linkFolder[0] = 0;
+}
+
+// The controllers as Emu-Link's joystick calls read them in this frame
+static void readLinkPads(void) {
+	for (unsigned port = 0; port < 2; port++) {
+		struct IntvLinkPad* const p = &intv.linkPad[port];
+		for (unsigned stick = 0; stick < 2; stick++) {
+			p->stick[stick][0] = input_state_cb(port, RETRO_DEVICE_ANALOG, stick, RETRO_DEVICE_ID_ANALOG_X);
+			p->stick[stick][1] = input_state_cb(port, RETRO_DEVICE_ANALOG, stick, RETRO_DEVICE_ID_ANALOG_Y);
+		}
+		p->buttons = 0;
+		for (unsigned id = 0; id < 16; id++) {
+			p->buttons |= (uint16_t) ((input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, id) != 0) << id);
+		}
+	}
+}
+
 static void keepTape(void);
 static bool tapeSetEject(bool ejected);
 
@@ -1899,8 +2129,9 @@ static void runArc(void) {
 		video_cb(NULL, ARC_WIDTH, height, ARC_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	// The UVI's colours: bit 0 clear is blue, bit 1 red, bit 2 green
-	static uint16_t const palette[ARC_COLORS] = { 0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000 };
+	// (a copy of the colours here, which the compiler keeps in registers as it did the constant table)
+	uint16_t palette[ARC_COLORS];
+	memcpy(palette, arcColors, sizeof(palette));
 	for (unsigned i = 0; i < ARC_WIDTH * height; i++) {
 		video[i] = palette[arc.picture[i] & 7];
 	}
@@ -1984,9 +2215,8 @@ static void runVc(void) {
 		video_cb(NULL, VC_WIDTH, VC_HEIGHT, VC_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	// Coded as the Arcadia's: bit 0 clear is blue, bit 1 red, bit 2 green; bit 3 at half brightness
-	static uint16_t const palette[VC_COLORS] = { 0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000,
-		0x7BEF, 0x7BE0, 0x03EF, 0x03E0, 0x780F, 0x7800, 0x000F, 0x0000 };
+	uint16_t palette[VC_COLORS];
+	memcpy(palette, vcColors, sizeof(palette));
 	// Two loops, so the usual one looks up a table of 8 (which the compiler can keep in registers)
 	if (vc.halfBright) {
 		for (unsigned i = 0; i < VC_WIDTH * VC_HEIGHT; i++) {
@@ -2046,13 +2276,8 @@ static void runChf(void) {
 		video_cb(NULL, CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	// Black, white, red, green, blue, light grey, light green, light blue (MAME's measured palette)
-#define CHF_RGB(r, g, b) (uint16_t) (((r) >> 3) << 11 | ((g) >> 2) << 5 | (b) >> 3)
-	static const uint16_t palette[CHF_COLORS] = {
-		CHF_RGB(0x10, 0x10, 0x10), CHF_RGB(0xFD, 0xFD, 0xFD), CHF_RGB(0xFF, 0x31, 0x53), CHF_RGB(0x02, 0xCC, 0x5D),
-		CHF_RGB(0x4B, 0x3F, 0xF3), CHF_RGB(0xE0, 0xE0, 0xE0), CHF_RGB(0x91, 0xFF, 0xA6), CHF_RGB(0xCE, 0xD0, 0xFF),
-	};
-#undef CHF_RGB
+	uint16_t palette[CHF_COLORS];
+	memcpy(palette, chfColors, sizeof(palette));
 	for (unsigned i = 0; i < CHF_WIDTH * CHF_HEIGHT; i++) {
 		video[i] = palette[chf.picture[i] & 7];
 	}
@@ -2595,8 +2820,8 @@ static void runPv(void) {
 		video_cb(NULL, PV_WIDTH, PV_HEIGHT, PV_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	// Bit 0 red, bit 1 green, bit 2 blue
-	static uint16_t const palette[PV_COLORS] = { 0x0000, 0xF800, 0x07E0, 0xFFE0, 0x001F, 0xF81F, 0x07FF, 0xFFFF };
+	uint16_t palette[PV_COLORS];
+	memcpy(palette, pvColors, sizeof(palette));
 	for (unsigned i = 0; i < PV_WIDTH * PV_HEIGHT; i++) {
 		video[i] = palette[pv.picture[i] & 7];
 	}
@@ -2951,7 +3176,13 @@ void retro_run(void) {
 		readKcKeyboard();
 	}
 	oskApply();
+	if (intv.link) {
+		readLinkPads();
+	}
 	intvRunFrame(&intv);
+	if (intv.linkChanged) {
+		linkKeep();
+	}
 	if (intv.kc) {
 		// The cassette the Keyboard Component ejected is taken out (kept first if recorded on); a recording
 		// is kept once the tape stops
@@ -3756,10 +3987,126 @@ static bool europeanName(const char* path) {
 	return false;
 }
 
-static void giveColors(uint32_t (*color)(int)) {
+// --- Palette files ---
+//
+// With the Palette option on File, a console's colours come from arq_clsc_<console>.pal in the system
+// folder: a colour a line, as RRGGBB or #RRGGBB (hex) or R G B (0 to 255, spaces or commas between),
+// as many as the console has; blank lines, anything after a ;, and lines starting with a # that a hex
+// digit doesn't follow are left out. jzIntv's palette files (#rrggbb or three numbers, ; comments)
+// read the same. A file that's missing or wrong leaves the built-in colours, with a message saying why.
+static bool paletteFromFile;
+
+static int hexDigit(char c) {
+	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+// A line's colour as 0xRRGGBB: 1 if it is one, 0 if there's nothing on it, -1 if it's something else
+static int paletteLine(const char* line, const char* end, uint32_t* rgb) {
+	while (line < end && isspace((unsigned char) *line)) {
+		line++;
+	}
+	const char* stop = line < end ? memchr(line, ';', (size_t) (end - line)) : NULL;
+	end = stop ? stop : end;
+	while (end > line && isspace((unsigned char) end[-1])) {
+		end--;
+	}
+	if (line == end || (line[0] == '#' && (end - line < 2 || hexDigit(line[1]) < 0))) {
+		return 0;
+	}
+	const char* const hex = line[0] == '#' ? line + 1 : line;
+	if (end - hex == 6) {
+		uint32_t v = 0;
+		int i = 0;
+		while (i < 6 && hexDigit(hex[i]) >= 0) {
+			v = v << 4 | (uint32_t) hexDigit(hex[i++]);
+		}
+		if (i == 6) {
+			*rgb = v;
+			return 1;
+		}
+	}
+	if (hex != line) {
+		return -1;
+	}
+	uint32_t v = 0;
+	const char* p = line;
+	for (int n = 0; n < 3; n++) {
+		while (n && p < end && (isspace((unsigned char) *p) || *p == ',')) {
+			p++;
+		}
+		unsigned c = 0;
+		const char* const first = p;
+		while (p < end && *p >= '0' && *p <= '9' && p - first < 3) {
+			c = c * 10 + (unsigned) (*p++ - '0');
+		}
+		if (p == first || c > 255 || (p < end && !isspace((unsigned char) *p) && *p != ',')) {
+			return -1;
+		}
+		v = v << 8 | c;
+	}
+	if (p != end) {
+		return -1;
+	}
+	*rgb = v;
+	return 1;
+}
+
+static uint16_t rgb565(uint32_t c) {
+	return (uint16_t) ((c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x001F));
+}
+
+// The console's n colours from its file, as RGB565 in out, if the option asks for it and the file is
+// right: true if they were replaced
+static bool userPalette(const char* console, uint16_t* out, unsigned n) {
+	if (!paletteFromFile) {
+		return false;
+	}
+	char name[64], why[200] = "";
+	snprintf(name, sizeof(name), "arq_clsc_%s.pal", console);
+	size_t size = 0;
+	char* const text = (char*) arqSystemFile(environ_cb, name, &size);
+	uint32_t rgb[256];
+	unsigned count = 0, line = 0;
+	for (const char* p = text; text && p < text + size && !why[0];) {
+		const char* end = memchr(p, '\n', (size_t) (text + size - p));
+		end = end ? end : text + size;
+		line++;
+		uint32_t c = 0;
+		int const got = paletteLine(p, end, &c);
+		if (got < 0) {
+			snprintf(why, sizeof(why), "line %u isn't a colour", line);
+		} else if (got && count < n) {
+			rgb[count] = c;
+		}
+		count += (unsigned) got;
+		p = end + 1;
+	}
+	free(text);
+	if (!text) {
+		snprintf(why, sizeof(why), "it isn't in the system folder");
+	} else if (!why[0] && count != n) {
+		snprintf(why, sizeof(why), "it has %u colours, not %u", count, n);
+	}
+	if (why[0]) {
+		char text2[sizeof(name) + sizeof(why) + 64];
+		snprintf(text2, sizeof(text2), "arqCLSC: %s: %s, so the built-in colours are used", name, why);
+		struct retro_message message = { text2, 360 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		return false;
+	}
+	for (unsigned i = 0; i < n; i++) {
+		out[i] = rgb565(rgb[i]);
+	}
+	return true;
+}
+
+// The 16 colours, the console's own or its palette file's (console names the file)
+static void giveColors(uint32_t (*color)(int), const char* console) {
 	for (int i = 0; i < 16; i++) {
-		uint32_t const c = color(i);
-		colors[i] = (uint16_t) ((c >> 8 & 0xF800) | (c >> 5 & 0x07E0) | (c >> 3 & 0x001F));
+		colors[i] = rgb565(color(i));
+	}
+	userPalette(console, colors, 16);
+	for (int i = 0; i < 16; i++) {
 		colorLow[i] = (uint8_t) colors[i];
 		colorHigh[i] = (uint8_t) (colors[i] >> 8);
 	}
@@ -3909,7 +4256,7 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 		setUpTapes(game->path);
 	}
 	// The Jopac's picture goes out through its RGB socket; the others' through their TV encoders
-	giveColors(o2.console == O2_CONSOLE_JOPAC ? o2RgbColor : o2Color);
+	giveColors(o2.console == O2_CONSOLE_JOPAC ? o2RgbColor : o2Color, "o2");
 	return true;
 }
 
@@ -4261,6 +4608,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	bool const randomRam = optionIs(environ_cb, "arq_clsc_ram_init", "random");
 	intv.randomRam = o2.randomRam = av.randomRam = arc.randomRam = vc.randomRam = pv.randomRam = randomRam;
 	chf.randomRam = astro.randomRam = s2.randomRam = vx.randomRam = scv.randomRam = cv.randomRam = randomRam;
+	paletteFromFile = optionIs(environ_cb, "arq_clsc_palette", "file");
 	// Started with no game: the Super Cassette Vision with its slot empty, showing its own picture
 	bool const noGame = !game || (!game->data && !game->path);
 	enum retro_pixel_format format = RETRO_PIXEL_FORMAT_RGB565;
@@ -4303,6 +4651,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 			machine = MACHINE_INTV;
 			return false;
 		}
+		memcpy(arcColors, arcBuiltIn, sizeof(arcColors));
+		userPalette("arc", arcColors, ARC_COLORS);
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -4327,6 +4677,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		vcPower(&vc);
 		refreshVcMemory();
+		memcpy(vcColors, vcBuiltIn, sizeof(vcColors));
+		userPalette("vc", vcColors, VC_COLORS);
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -4369,6 +4721,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		struct retro_memory_map chfMap = { chfRegions, regions };
 		environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &chfMap);
+		memcpy(chfColors, chfBuiltIn, sizeof(chfColors));
+		userPalette("chf", chfColors, CHF_COLORS);
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -4412,6 +4766,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			uint32_t const c = s2Colors(&s2)[i];
 			s2Colors565[i] = (uint16_t) ((c >> 19 & 0x1F) << 11 | (c >> 10 & 0x3F) << 5 | (c >> 3 & 0x1F));
 		}
+		userPalette("s2", s2Colors565, S2_COLORS);
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -4438,6 +4793,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			uint32_t const c = cvPalette[i];
 			cvColors[i] = (uint16_t) ((c >> 19 & 0x1F) << 11 | (c >> 10 & 0x3F) << 5 | (c >> 3 & 0x1F));
 		}
+		userPalette("cv", cvColors, CV_COLORS);
 		cvPower(&cv);
 		cvSlideHeld[0] = cvSlideHeld[1] = false;
 		// Where achievements find the RAM: the chip's 128 words, from 0
@@ -4480,6 +4836,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			uint32_t const c = scvPalette[i];
 			scvColors[i] = (uint16_t) ((c >> 19 & 0x1F) << 11 | (c >> 10 & 0x3F) << 5 | (c >> 3 & 0x1F));
 		}
+		userPalette("scv", scvColors, SCV_COLORS);
 		bool const pal = optionIs(environ_cb, "arq_clsc_scv_region", "PAL") ||
 			(!optionIs(environ_cb, "arq_clsc_scv_region", "NTSC") && !noGame && europeanName(game->path));
 		scvPower(&scv, pal);
@@ -4573,6 +4930,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			uint32_t const c = astroPalette[i];
 			astroColors[i] = (uint16_t) (((c >> 19) & 0x1F) << 11 | ((c >> 10) & 0x3F) << 5 | ((c >> 3) & 0x1F));
 		}
+		userPalette("astro", astroColors, ASTRO_COLORS);
 		astroPower(&astro);
 		memset(astroKnob, 0x80, sizeof(astroKnob));
 		astroAimX = astroAimY = -1;
@@ -4602,6 +4960,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 			return false;
 		}
 		pvPower(&pv);
+		memcpy(pvColors, pvBuiltIn, sizeof(pvColors));
+		userPalette("pv", pvColors, PV_COLORS);
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -4759,7 +5119,13 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		return false;
 	}
-	giveColors(intv.pal ? intvPalColor : intvColor);
+	giveColors(intv.pal ? intvPalColor : intvColor, "intv");
+	// Emu-Link, for a program that uses it (or always, or never, as the option says), with the game's files
+	bool const link = optionIs(environ_cb, "arq_clsc_intv_emu_link", "enabled") ||
+		(!optionIs(environ_cb, "arq_clsc_intv_emu_link", "disabled") && intvLinkWanted(&intv));
+	if (link && intvLinkSet(&intv, true)) {
+		linkStart(game->path);
+	}
 	loaded = true;
 	choosePrinterPath(game->path);
 	if (intv.kc) {
@@ -4811,6 +5177,7 @@ void retro_unload_game(void) {
 		scvUnload(&scv);
 	} else if (loaded && machine == MACHINE_INTV) {
 		keepTape();
+		linkStop();
 		intvUnload(&intv);
 	}
 	loaded = false;

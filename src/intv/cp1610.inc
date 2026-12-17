@@ -8,6 +8,7 @@
 //   CP1610_BUS          the type passed through to the bus (the machine)
 //   CP1610_RD(m, a)     a read of the 16-bit word at a
 //   CP1610_WR(m, a, v)  a write
+// and may define CP1610_SIN(m, c), what SIN does besides taking its cycles (nothing without it).
 // and gets CP1610_NAME(Step), which runs one instruction and gives its cycles, CP1610_NAME(Interrupt),
 // which takes an interrupt to a vector, and CP1610_NAME(Reset).
 //
@@ -287,10 +288,16 @@ static int CP1610_NAME(Step)(CP1610_BUS* m, struct Cp1610* c) {
 		return 6;
 	}
 	if (op < 0x038) {
-		// GSWD R0-R3; NOP; SIN (a pulse the Intellivision doesn't use)
+		// GSWD R0-R3; NOP; SIN (a pulse the Intellivision doesn't use: a machine may define CP1610_SIN(m, c)
+		// for it, as the Intellivision's Emu-Link does)
 		if (op < 0x034) {
 			c->r[op & 3] = CP1610_NAME(Status)(c);
 		}
+#ifdef CP1610_SIN
+		else if (op >= 0x036) {
+			CP1610_SIN(m, c);
+		}
+#endif
 		return 6;
 	}
 	if (op < 0x040) {

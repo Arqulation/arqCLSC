@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "intv.h"
+#include "emulink.h"
 #include "kc.h"
 #include "ramfill.h"
 
@@ -896,10 +897,26 @@ static void busWrite(struct Intv* v, uint16_t a, uint16_t value) {
 	}
 }
 
+uint16_t intvBusRead(struct Intv* v, uint16_t a) {
+	return busRead(v, a);
+}
+
+void intvBusWrite(struct Intv* v, uint16_t a, uint16_t value) {
+	busWrite(v, a, value);
+}
+
+// SIN calls Emu-Link while it's on (emulink.c), and does nothing otherwise
+static __attribute__((noinline, cold)) void linkSin(struct Intv* v) {
+	if (v->link) {
+		intvLinkCall(v);
+	}
+}
+
 #define CP1610_NAME(x) intvCpu##x
 #define CP1610_BUS struct Intv
 #define CP1610_RD(m, a) busRead(m, a)
 #define CP1610_WR(m, a, v) busWrite(m, a, v)
+#define CP1610_SIN(m, c) linkSin(m)
 #include "cp1610.inc"
 
 // --- The picture ---
@@ -1245,6 +1262,7 @@ void intvRunFrame(struct Intv* v) {
 	machine = v;
 	v->soundFrames = 0;
 	v->printoutLength = 0;
+	v->linkChanged = false;
 	v->psgPending = m->psgCycles;
 	// VBLANK: the interrupt, and bus copy
 	m->busCopy = 1;
@@ -1368,6 +1386,7 @@ void intvReset(struct Intv* v) {
 	if (v->kc) {
 		kcReset(v);
 	}
+	intvLinkReset(v);
 }
 
 // --- Cartridges ---
@@ -2469,18 +2488,20 @@ void intvUnload(struct Intv* v) {
 	v->gram = v->m.gram;
 	free(v->lto);
 	v->lto = NULL;
+	free(v->link);
+	v->link = NULL;
 }
 
 // After the machine: the Intellicart's memory where it takes writes, the LTO Flash's, the TutorVision's
-// RAM at $0360-$04FF and GRAM where there's more than 64 cards of it; then the Keyboard Component's,
-// under a tag of its own so neither takes the other's
+// RAM at $0360-$04FF, GRAM where there's more than 64 cards of it and Emu-Link's files; then the
+// Keyboard Component's, under a tag of its own so neither takes the other's
 static size_t icartStateSize(const struct Intv* v) {
 	return v->icartSaved ? 0x10000 * sizeof(uint16_t) : 0;
 }
 
 static size_t moreStateSize(const struct Intv* v) {
 	return icartStateSize(v) + (v->lto ? sizeof(*v->lto) : 0) + (v->lowRam ? 0x1A0 * sizeof(uint16_t) : 0) +
-		(v->gramMore ? (size_t) v->gramCards * 8 : 0);
+		(v->gramMore ? (size_t) v->gramCards * 8 : 0) + (v->link ? sizeof(*v->link) : 0);
 }
 
 size_t intvStateSize(const struct Intv* v) {
@@ -2507,6 +2528,10 @@ void intvSave(const struct Intv* v, void* data) {
 	if (v->gramMore) {
 		memcpy(p, v->gramMore, (size_t) v->gramCards * 8);
 		p += (size_t) v->gramCards * 8;
+	}
+	if (v->link) {
+		memcpy(p, v->link, sizeof(*v->link));
+		p += sizeof(*v->link);
 	}
 	if (v->kc) {
 		memcpy(p, &v->kc->s, sizeof(v->kc->s));
@@ -2538,6 +2563,11 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 	if (v->gramMore) {
 		memcpy(v->gramMore, p, (size_t) v->gramCards * 8);
 		p += (size_t) v->gramCards * 8;
+	}
+	if (v->link) {
+		memcpy(v->link, p, sizeof(*v->link));
+		p += sizeof(*v->link);
+		intvLinkLoaded(v);
 	}
 	if (v->kc) {
 		memcpy(&v->kc->s, p, sizeof(v->kc->s));
@@ -2632,3 +2662,10 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 //    before), the PSGs' registers and the CPU's, the Intellicart's bank registers, and the LTO Flash's
 //    memory, whose own menu program runs in it before the game and whose leftovers nothing documents.
 //    The reset button keeps every RAM, as it did.
+// 8. SIN, which GI's manual has only pulse a pin the console leaves unconnected, calls jzIntv's
+//    Emu-Link while it's on (emulink.c, whose notes say what's taken from jzIntv): a homebrew
+//    program's way to reach the emulator, never the console's. Off, or on with R0 holding neither of
+//    its signatures, SIN does nothing but take its 6 cycles, as before.
+// 9. A palette file (the Palette option, libretro.c) replaces the 16 colours drawn, not the machine's:
+//    its format is jzIntv's (src/gfx/palette.c: #rrggbb or three numbers a line, ; comments), which
+//    the core's other consoles share.

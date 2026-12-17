@@ -11,6 +11,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
 set(CORE_SOURCES
 	src/intv/intv.c
+	src/intv/emulink.c
 	src/intv/kc.c
 	src/o2/o2.c
 	src/o2/chess.c

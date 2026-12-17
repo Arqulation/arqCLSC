@@ -102,6 +102,9 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     as `<tape> (recorded).kct` (or in the save folder), with a message saying why. A save state keeps
     where the tape is and what the drive's doing, not what's on the tape. Always NTSC; the ECS can't be
     used with it.
+  - jzIntv's Emu-Link, through which a homebrew program calls the emulator with SIN: which emulator it
+    is, the controllers, and files of its own in the save folder (see [Emu-Link](#emu-link)). On for a
+    program that makes the calls; SIN does nothing for any other, as on the console.
 - Odyssey² and Videopac games (`.bin`, told from an Intellivision's by their bytes: an Intellivision
   dump is 10-bit words), with the BIOS in the system folder (`o2rom.bin`, `o2bios.rom` in MAME's
   `odyssey2.zip` or `videopac.zip`, or No-Intro's `[BIOS] Magnavox Odyssey2 (USA, Europe).bin`) and
@@ -563,6 +566,7 @@ netplay see the same.
 | | RAM Protect (Astrocade) | Off, On (the board's write protect switch; shown with a board) |
 | | Power-On Memory | Zeroed, Random (every console's RAM clear at power on, or with the undefined contents real RAM comes up with; applies on restart) |
 | Video | Resolution (Vectrex) | 1x, 2x, 3x, 4x (360 by 480 times that, the lines drawn at that size; the game runs the same at each) |
+| | Palette | Built-in, File (the console's colours from its palette file in the system folder, see [Palette files](#palette-files); not shown for the Adventure Vision and Vectrex; applies on restart) |
 | | Background Brightness (VC 4000) | Full, Half (the screen and the bars as bright as the objects, or at half brightness as on the Interton itself) |
 | | 3D Imager View (Vectrex) | Left Eye, Right Eye, Red-Cyan Anaglyph, Side by Side (one eye's picture in the disc's colours; both in depth through red-cyan glasses, without the colours; both in colour side by side, for a stereo viewer) |
 | | Overlay (Vectrex) | On, Off |
@@ -578,6 +582,7 @@ netplay see the same.
 | | Light Pen Crosshair (Vectrex) | On, Off |
 | | Light Pen (Astrocade) | Off, Pointer, Light Gun (no cartridge is known to want one) |
 | | Light Pen Crosshair (Astrocade) | On, Off |
+| Media and Saves | Emu-Link (Intellivision) | Auto, On, Off (Auto: on for a program that makes Emu-Link's calls; Off: SIN does nothing, as on the console; applies on restart) |
 | Advanced | Channel Selection | Off, On (shows a switch for each of the PSG's channels) |
 
 3D Imager View starts as Left Eye: it shows the games' colours on any screen without glasses. The
@@ -631,6 +636,66 @@ they never wrote, as they would on a console whose chips came up that way:
 - Studio II, CRCs AE24D29F and 911154C0: their score digits show garbage; 90CCCB05 leaves stray dots at the screen's sides, where its picture's RAM is never cleared.
 - PV-1000, CRC 48C78955: its scores and its stage start from what RAM held (stage 30 here).
 - Astrocade, CRC 2CC8CC3C: the cross it shows isn't drawn; 4DA03DFE shows another screen.
+
+### Palette files
+
+With Palette set to File, a console's colours come from a file of them in the system folder in place of
+its own, read when the game starts:
+
+| Console | File | Colours |
+| --- | --- | --- |
+| Intellivision (and the Keyboard Component; NTSC and PAL alike) | `arq_clsc_intv.pal` | 16, in the STIC's order |
+| Odyssey², Videopac and Videopac+ (the Jopac too) | `arq_clsc_o2.pal` | 16 |
+| Arcadia 2001 | `arq_clsc_arc.pal` | 8, by the UVI's colour number |
+| VC 4000 | `arq_clsc_vc.pal` | 16: the 8 colours, then the same at half brightness |
+| PV-1000 | `arq_clsc_pv.pal` | 8 |
+| Channel F | `arq_clsc_chf.pal` | 8: black, white, red, green, blue, light grey, light green, light blue |
+| Astrocade | `arq_clsc_astro.pal` | 256, by the colour byte |
+| Studio II, MPT-02 and Visicom | `arq_clsc_s2.pal` | 16 |
+| Super Cassette Vision | `arq_clsc_scv.pal` | 16 |
+| Cassette Vision | `arq_clsc_cv.pal` | 49 |
+
+A colour a line, as many lines as the console has colours: `RRGGBB` or `#RRGGBB` in hex, or `R G B`, three
+numbers from 0 to 255 with spaces or commas between. Blank lines are left out, and so is anything after
+a `;`, and a line starting with a `#` that a hex digit doesn't follow (a comment). jzIntv's palette files
+(`#rrggbb` or three numbers a line, `;` comments) are read as they are. A file that's missing, has a line
+that isn't a colour or has the wrong number of them leaves the console's own colours, with a message
+saying which. The Adventure Vision's red LEDs and the Vectrex's beam are shades of one colour rather than
+a palette, so they have no file. Only the picture changes: states, replays and netplay are unaffected.
+Built-in is the core's colours as they have always been.
+
+### Emu-Link
+
+jzIntv's Emu-Link lets a homebrew Intellivision program call the emulator it runs in, through the SIN
+instruction, which the console leaves unused: R0 holds `$4A5A`, R1 the call's number, R2 to R5 its
+arguments; C comes back clear when the call worked, set (with R0 `$FFFF`) when it failed or there's no
+such call. The calls here are jzIntv's, as its SDK's `emu_link.mac`, `el_joy.mac` and `el_fileio.mac`
+describe them:
+
+- Asking which emulator (R0 `$656D`, R1 `$753F`): R0 `$4143` ("AC", arqCLSC), R1 its version (`$0100`).
+  Call 0, the ping, clears C and R0.
+- Call 8, the controllers: libretro's controllers 1 and 2, each with two sticks (x and y from -32768 to
+  32767, or -128 to 128 with the nearest of the disc's 16 directions), the D-pad as a hat and 16
+  buttons (bit n libretro's button n). The buttons and sticks the Intellivision's own controls leave
+  unnamed are named "Emu-Link: ..." in the frontend's controls, so they can be remapped too.
+- Calls 10 to 18, files: open (with jzIntv's flags: read, write, append, create, exclusive, truncate),
+  close, read and write as bytes or big-endian words, seek, remove and rename, with up to 8 open at once.
+
+The files are the game's own: those in `<game> (Emu-Link)` in the save folder (made when the program
+first writes one), up to 8 of them, each up to 32 KiB, named with letters, digits, `-`, `_` and `.` (31
+at most, not starting with a `.`; either case names the same file), so nothing outside that folder can
+be reached. They're read when the game starts and kept in the game's state, which every call works on:
+save states hold them, and run-ahead, rewinding, replays and netplay go the same way each time. They're
+written back to the folder (only what changed; a file removed or renamed is removed there) when the
+program closes, removes or renames a file and when the game is closed. Loading an older state puts its
+files back, as it does the game's RAM, and they're written back the next time.
+
+Emu-Link is on for a program that makes its calls (one that loads `$4A5A` or `$656D` into R0, as its
+macros do), always, or never, by the Emu-Link option; its files then add 256 KiB to a save state. For
+every other game SIN does nothing and the state is as it was. Left out of jzIntv's calls: call 9, its
+raw events (its own names for its host's keys, from its event queue, which libretro hasn't got and
+which netplay and replays couldn't repeat); and the controllers' range is fixed rather than learnt from
+a real stick, as libretro gives it already scaled.
 
 ### Vectrex overlays
 
@@ -830,8 +895,8 @@ says which files the table knows.
   only with files jzIntv's converters made; scrambled ones aren't read.
 - The TutorVision follows jzIntv's notes alone (MAME doesn't have it), and wasn't checked with its ROMs,
   which weren't on hand. The PAL console's colours are jzIntv's, not measured from a console.
-- Of jzIntv's other features, its Emu-Link calls to the emulator, its own palette files and its PC
-  adapters for real hand controllers aren't there. Its cheats are pokes on a key press; here a code
+- Of jzIntv's other features, its PC adapters for real hand controllers and Emu-Link's raw event call
+  (see [Emu-Link](#emu-link)) aren't there. Its cheats are pokes on a key press; here a code
   holds its value every frame (see [Cheats](#cheats)).
 - Cheats write RAM only, not a cartridge's ROM; the Keyboard Component's RAM, the LTO Flash's and the
   Channel F's 2102 cartridges' bits (reached through ports) can't be written by a code.
@@ -1065,8 +1130,8 @@ the text's drawing); and **jzIntv's
 documentation and source** (GPL-2.0-or-later: Joe Zbiciak and others), for the STIC's and the hand
 controllers' details, the ECS (its cassette and printer port), switched ROM, the PAL console's timing
 and colours (with Oscar Toledo G.), the `.cfg` and `.rom` files' later additions, the JLP board, the
-LTO Flash's mapper and its LUIGI files, the Intellivision II's RAM, the TutorVision and the STIC's
-aliases.
+LTO Flash's mapper and its LUIGI files, the Intellivision II's RAM, the TutorVision, the STIC's
+aliases, Emu-Link's calls (with its SDK's macros, CC0) and its palette files' format.
 
 ## License
 

@@ -174,6 +174,34 @@ struct IntvLto {
 	uint16_t ram[INTV_LTO_WORDS];
 };
 
+// Emu-Link, jzIntv's way for a program to call the emulator (emulink.c): its files, kept here whole so
+// a state holds them. Up to INTV_LINK_FILES, each named (up to 31 characters) and up to
+// INTV_LINK_FILE_SIZE bytes; one with no name was removed while a descriptor still had it open. And
+// the program's open descriptors: the file's number plus 1 (0 for a free one), how it was opened
+// (INTV_LINK_O_*) and where in the file it is.
+enum { INTV_LINK_FILES = 8, INTV_LINK_FDS = 8, INTV_LINK_NAME = 32, INTV_LINK_FILE_SIZE = 0x8000 };
+enum {
+	INTV_LINK_O_READ = 1, INTV_LINK_O_WRITE = 2, INTV_LINK_O_APPEND = 4, INTV_LINK_O_CREATE = 8,
+	INTV_LINK_O_EXCLUSIVE = 16, INTV_LINK_O_TRUNCATE = 32,
+};
+struct IntvLinkFile {
+	char name[INTV_LINK_NAME];
+	uint32_t length;
+	uint8_t data[INTV_LINK_FILE_SIZE];
+};
+struct IntvLink {
+	struct IntvLinkFile file[INTV_LINK_FILES];
+	uint8_t fdFile[INTV_LINK_FDS], fdFlags[INTV_LINK_FDS];
+	uint32_t fdAt[INTV_LINK_FDS];
+};
+// What Emu-Link's joystick calls read of a controller in the frame running: its two sticks (left then
+// right; x then y, libretro's -32768 to 32767, down positive) and its buttons (bit n libretro's
+// RETRO_DEVICE_ID_JOYPAD_n)
+struct IntvLinkPad {
+	int16_t stick[2][2];
+	uint16_t buttons;
+};
+
 // What's saved: everything but the ROMs
 struct IntvMachine {
 	struct Cp1610 cpu;
@@ -306,6 +334,13 @@ struct Intv {
 	bool sticAliases, gramAliases;
 	// The LTO Flash's mapper, NULL without it
 	struct IntvLto* lto;
+	// Emu-Link (emulink.c): its files and descriptors (saved after the machine), NULL while it's off
+	// (SIN then does nothing, as on the console); the controllers its joystick calls read in the frame
+	// running; and whether a file was closed, removed or renamed in the frame just run (for the frontend
+	// to keep the files then)
+	struct IntvLink* link;
+	struct IntvLinkPad linkPad[2];
+	bool linkChanged;
 };
 
 // The 16 colours as 0xRRGGBB, the NTSC console's and the PAL one's
@@ -341,6 +376,11 @@ bool intvKcTapeMoving(const struct Intv*);
 bool intvKcTapeEjected(const struct Intv*);
 void intvUnload(struct Intv*);
 void intvReset(struct Intv*);
+// Emu-Link turned on (with no files, the frontend then putting the files it keeps into link->file) or
+// off, after intvLoad; false if its memory can't be had. And whether the cartridge looks to use it: it
+// loads one of Emu-Link's two signatures into R0 ($4A5A for a call, $656D to ask which emulator).
+bool intvLinkSet(struct Intv*, bool on);
+bool intvLinkWanted(const struct Intv*);
 void intvRunFrame(struct Intv*);
 
 // A state's size: the machine's, the Intellicart's memory where it takes writes, and the Keyboard
