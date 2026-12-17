@@ -8,7 +8,8 @@
 // 46,875 Hz). INPUT names a file of lines "frame what n value": what is pad (controller n's VX_BUTTON*
 // buttons, hex), x or y (its stick, -128 to 127), pen (the light pen against the screen, 1, or not, 0),
 // penx or peny (where, in the picture's pixels), from that frame on. ACCESSORY says what's in the
-// second outlet: auto (what the game wants, the default), controller, pen or imager; with the imager
+// second outlet: auto (what the game wants, the default), controller, pen, imager or speech (SPEECH
+// names the speech add-on's SP0256-AL2 ROM, 2K, else it's silent); with the imager
 // the CRC is of its two eyes' pictures, and the PPM has them side by side. PORT1=pen puts the light pen
 // in the first outlet instead of the first controller. FOLLOW=1 follows the beam up
 // to each instruction whatever is plugged in (the picture must come out the same). EEPROM names a file
@@ -17,7 +18,8 @@
 // timer 1 and timer 2, port A and port B, the beam's X and Y, the imager's disc speed (turns a
 // second) and angle (of 360), the executive's loop count (its word at $C825, which each pass through
 // its refresh wait counts) and the refresh period it sets timer 2 to (cycles, from $C83D): the game's
-// own refresh rate, whatever the frame's. SHOTS=n keeps every nth frame's picture too, as
+// own refresh rate, whatever the frame's; then the speech add-on's last allophone and whether it waits
+// (its LRQ). SHOTS=n keeps every nth frame's picture too, as
 // picture.ppm.<frame>.
 // REPLAY=f saves a state after frame f, and once the run ends loads it into a second machine, runs the
 // frames after f again with the same input, and checks each one's picture and sound against the first
@@ -156,13 +158,23 @@ int main(int argc, char** argv) {
 	const char* const accessory = getenv("ACCESSORY") ? getenv("ACCESSORY") : "auto";
 	unsigned const port2 = !strcmp(accessory, "controller") ? VX_CONTROLLER
 		: !strcmp(accessory, "pen") ? VX_LIGHT_PEN : !strcmp(accessory, "imager") ? VX_IMAGER
-		: vxAccessoryFor(game, gameSize);
+		: !strcmp(accessory, "speech") ? VX_SPEECH : vxAccessoryFor(game, gameSize);
+	uint8_t* speechRom = NULL;
+	if (getenv("SPEECH")) {
+		size_t size = 0;
+		speechRom = readFile(getenv("SPEECH"), &size);
+		if (!speechRom || size != VX_SPEECH_ROM) {
+			fprintf(stderr, "bad speech ROM\n");
+			return 1;
+		}
+	}
 	unsigned const disc = vxDiscFor(game, gameSize);
 	if (!vxPlug(&vx, port2, disc)) {
 		return 1;
 	}
 	unsigned const port1 = getenv("PORT1") && !strcmp(getenv("PORT1"), "pen") ? VX_LIGHT_PEN : VX_CONTROLLER;
 	vxPlugFirst(&vx, port1);
+	vxSetSpeechRom(&vx, speechRom);
 	unsigned const scale = getenv("SCALE") ? (unsigned) atoi(getenv("SCALE")) : 1;
 	unsigned const rescale = getenv("RESCALE") ? (unsigned) atoi(getenv("RESCALE")) : scale;
 	unsigned const lineWidth = getenv("LINE") ? (unsigned) atoi(getenv("LINE")) : 1;
@@ -172,7 +184,7 @@ int main(int argc, char** argv) {
 	}
 	vxSetSpot(&vx, lineWidth, glow);
 	vx.followAlways = getenv("FOLLOW") && atoi(getenv("FOLLOW"));
-	static const char* const port2Names[] = { "controller", "light pen", "3D imager" };
+	static const char* const port2Names[] = { "controller", "light pen", "3D imager", "speech" };
 	fprintf(stderr, "cart: %zu bytes%s%s%s; outlets: %s, %s\n", gameSize,
 		game && vxKnows(game, gameSize) ? ", known" : "", vx.eepromCart ? ", EEPROM" : "",
 		vx.ramCart ? ", RAM" : "", port2Names[vx.port1], port2Names[vx.port2]);
@@ -213,12 +225,12 @@ int main(int argc, char** argv) {
 		}
 		if (dump) {
 			const struct VxMachine* m = &vx.m;
-			fprintf(dump, "%d %04x %04x %02x %02x %02x %02x %02x %04x %04x %02x %02x %d %d %.3f %.1f %u %u\n", frame,
+			fprintf(dump, "%d %04x %04x %02x %02x %02x %02x %02x %04x %04x %02x %02x %d %d %.3f %.1f %u %u %u %d\n", frame,
 				m->cpu.pc, m->cpu.s, m->cpu.cc, m->via.ifr, m->via.ier, m->via.acr, m->via.pcr, m->via.t1, m->via.t2,
 				m->porta, m->portb, (int) m->beamX, (int) m->beamY,
 				(double) m->discSpeed * VX_HZ / 18446744073709551616.0,
 				(double) m->discAngle * 360.0 / 18446744073709551616.0, (unsigned) (m->ram[0x25] << 8 | m->ram[0x26]),
-				(unsigned) (m->ram[0x3E] << 8 | m->ram[0x3D]));
+				(unsigned) (m->ram[0x3E] << 8 | m->ram[0x3D]), m->speech.command, m->speech.loaded);
 		}
 		if (sound) {
 			fwrite(vx.samples, sizeof(int16_t) * 2, (size_t) vx.soundFrames, sound);
@@ -258,6 +270,7 @@ int main(int argc, char** argv) {
 			return 1;
 		}
 		vxPlugFirst(&again, port1);
+		vxSetSpeechRom(&again, speechRom);
 		if (!vxSetScale(&again, rescale)) {
 			return 1;
 		}
@@ -322,6 +335,7 @@ int main(int argc, char** argv) {
 		fclose(dump);
 	}
 	free(inputs);
+	free(speechRom);
 	free(bios);
 	free(game);
 	vxUnload(&vx);

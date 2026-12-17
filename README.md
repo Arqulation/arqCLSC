@@ -308,6 +308,11 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     (`.srm`).
   - Overlays: a PNG of a game's overlay tints its picture, the beam's light through its colour (see
     [Vectrex overlays](#vectrex-overlays)).
+  - The speech add-on homebrew calls the VecVoice, in the second controller port: an SP0256-AL2
+    (Arqulators' shared `snd/sp0256`) speaking the allophones a game sends it as serial bytes through
+    the PSG's port, plugged in for the two games known to use it (by their CRCs) or by Controller Port 2.
+    Its ROM goes in the system folder: `sp0256-al2.bin` loose or in MAME's `cpc_dkspeech.zip`, or
+    `sp0256a-al2.bin` loose or in MAME's `atom_speech.zip`; without it the add-on is silent.
 - Cassette Vision games: MAME's sets (an archive of the program and the patterns, 3840 and 1232
   bytes), or the two joined in that order as one file; known by the CRCs of MAME's list, or a folder or
   name that says `cassvisn` or `cassette vision`. The console needs no BIOS: it has no processor, each
@@ -577,7 +582,7 @@ netplay see the same.
 | | On-Screen Keypad | On, On (L2 + R2), Off (opened with the button each console leaves free, or L2 and R2 together on every console; not shown for the Adventure Vision, PV-1000 and Vectrex) |
 | | Swap Controllers (Odyssey²) | Off, On |
 | | Controller Port 1 (Vectrex) | Controller, Light Pen (the pen here answers through FIRQ; no game of GCE's was made for it; applies on restart) |
-| | Controller Port 2 (Vectrex) | Auto, Controller, Light Pen, 3D Imager (Auto: the light pen or the 3D Imager for the games made for them, else a controller; applies on restart) |
+| | Controller Port 2 (Vectrex) | Auto, Controller, Light Pen, 3D Imager, Speech (VecVoice) (Auto: the light pen, the 3D Imager or the speech add-on for the games made for them, else a controller; applies on restart) |
 | Input: Light Guns and Mice | Light Pen (Vectrex) | Pointer, Light Gun |
 | | Light Pen Crosshair (Vectrex) | On, Off |
 | | Light Pen (Astrocade) | Off, Pointer, Light Gun (no cartridge is known to want one) |
@@ -849,7 +854,7 @@ top of `tests/s2run.c`).
 
 `BIOS=<executive ROM> vxrun <game|-> <frames> [picture.ppm] [sound.raw]` runs the Vectrex the same way
 (`-` for the executive's own game; `INPUT=` lines for the buttons, the sticks and the light pen,
-`ACCESSORY=` for what's in the second port, `EEPROM=` a cartridge EEPROM's file, `DUMP=` a line a frame
+`ACCESSORY=` for what's in the second port (`SPEECH=` the speech add-on's ROM), `EEPROM=` a cartridge EEPROM's file, `DUMP=` a line a frame
 of the CPU's, the VIA's, the beam's and the 3D Imager's state and the game's refresh count and period, `SHOTS=n`, `REPLAY=f`, `FOLLOW=1`, `SCALE=n`,
 `LINE=n`, `GLOW=n` and `RESCALE=n` to replay a state at another scale; see the top of `tests/vxrun.c`).
 
@@ -994,7 +999,10 @@ says which files the table knows.
   screen as it stands after each 30,000 cycles, so a game at another period drifts through the frames
   and may flicker as it does on the screen itself. One prototype's dump calls into
   the middle of an instruction and hangs after about 22 seconds of its attract mode; the other dump of
-  the same game plays. A state keeps the picture at its Resolution, so it is larger above 1x (up to 16
+  the same game plays. Nothing published on the speech add-on was on hand: its wiring (a serial
+  receiver at 9,600 baud on the port's first pin, the chip's LRQ on its second) is read from what its
+  games do. A third homebrew game sends codes for the later VecVox's different chip (a SpeakJet, which
+  isn't emulated), so it stays silent. A state keeps the picture at its Resolution, so it is larger above 1x (up to 16
   times the picture's 172 KB at 4x, six times that with the 3D Imager); one saved at any Resolution
   loads at any other, the phosphor's glow redrawn coarser or finer for the few frames it lasts. Changing
   Resolution while a game runs changes the state's size, which RetroArch's rewind doesn't follow until
@@ -1103,7 +1111,8 @@ notes), and its Visicom software list (CC0).
 
 For the Vectrex: Motorola's MC6809 data sheets and programming manual, Rockwell's R6522 data sheet,
 General Instrument's AY-3-8910 family data, GCE's service manual and schematic and its light pen and 3D
-Imager documents, and Dallas Semiconductor's DS2430A data sheet; and, read for behaviour without code
+Imager documents, Dallas Semiconductor's DS2430A data sheet, and GI's SP0256-AL2 data sheet (the speech
+add-on's allophones); and, read for behaviour without code
 taken where those are silent, **MAME 0.289's Vectrex driver and 6522 VIA** (BSD-3-Clause: Mathis
 Rosenhauer, Peter Trauner; the analog side's scale and delay, the ports' wiring, the 3D Imager's discs
 and the eye each half turn is for, the RAM cartridges)

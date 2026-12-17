@@ -293,10 +293,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"controller 1 plays port 2's controller. Applies on Restart.",
 		NULL, "input", { { "controller", "Controller" }, { "pen", "Light Pen" }, { NULL, NULL } }, "controller" },
 	{ "arq_clsc_vx_port2", "Controller Port 2", NULL,
-		"What's plugged into the second controller's port. Auto: the light pen or the 3D imager for the games "
-		"made for them, else a controller. Applies on Restart.",
+		"What's plugged into the second controller's port. Auto: the light pen, the 3D imager or the speech "
+		"add-on for the games made for them, else a controller. Speech: homebrew's VecVoice, an SP0256-AL2 "
+		"that needs its ROM in the system folder. Applies on Restart.",
 		NULL, "input", { { "auto", "Auto" }, { "controller", "Controller" }, { "pen", "Light Pen" },
-			{ "imager", "3D Imager" }, { NULL, NULL } }, "auto" },
+			{ "imager", "3D Imager" }, { "speech", "Speech (VecVoice)" }, { NULL, NULL } }, "auto" },
 	{ "arq_clsc_osk", "On-Screen Keypad", NULL,
 		"Draws the console's keypads or keyboard over the picture, opened by a button the console leaves free (L2 "
 		"and R2 together where none is, or on every console with On (L2 + R2)). The D-pad picks a key, B or A "
@@ -4943,7 +4944,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 		// The second port's accessory (only on restart, as a state's size depends on it)
 		unsigned const port2 = optionIs(environ_cb, "arq_clsc_vx_port2", "controller") ? VX_CONTROLLER
 			: optionIs(environ_cb, "arq_clsc_vx_port2", "pen") ? VX_LIGHT_PEN
-			: optionIs(environ_cb, "arq_clsc_vx_port2", "imager") ? VX_IMAGER : vxAccessoryFor(data, size);
+			: optionIs(environ_cb, "arq_clsc_vx_port2", "imager") ? VX_IMAGER
+			: optionIs(environ_cb, "arq_clsc_vx_port2", "speech") ? VX_SPEECH : vxAccessoryFor(data, size);
 		unsigned const disc = vxDiscFor(data, size);
 		free(unpacked);
 		unpacked = NULL;
@@ -4961,6 +4963,19 @@ bool retro_load_game(const struct retro_game_info* game) {
 			vxGrey[i] = (uint16_t) ((i >> 3) << 11 | (i >> 2) << 5 | i >> 3);
 		}
 		vxPlug(&vx, port2, disc);
+		// The speech add-on's SP0256-AL2 ROM, from MAME's zips of the machines that have the chip (or loose)
+		if (port2 == VX_SPEECH) {
+			uint8_t* speechRom = biosIn("cpc_dkspeech.zip", "sp0256-al2.bin", "sp0256-al2.bin", "sp0256-al2.bin", 0x800);
+			if (!speechRom) speechRom = biosIn("atom_speech.zip", "sp0256a-al2.bin", "sp0256a-al2.bin", "sp0256a-al2.bin", 0x800);
+			vxSetSpeechRom(&vx, speechRom);
+			if (!speechRom) {
+				struct retro_message message = { "arqCLSC: the Vectrex's speech add-on is silent without its SP0256-AL2 ROM: "
+					"sp0256-al2.bin loose or in MAME's cpc_dkspeech.zip, or sp0256a-al2.bin in atom_speech.zip, in the "
+					"system folder", 480 };
+				environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+			}
+			free(speechRom);
+		}
 		vxPlugFirst(&vx, optionIs(environ_cb, "arq_clsc_vx_port1", "pen") ? VX_LIGHT_PEN : VX_CONTROLLER);
 		free(vxGamePath);
 		vxGamePath = game->path ? strdup(game->path) : NULL;

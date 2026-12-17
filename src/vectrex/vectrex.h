@@ -7,6 +7,7 @@
 #include "ay8910.h"
 #include "m6522/m6522.h"
 #include "m6809/m6809.h"
+#include "sp0256.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -42,8 +43,13 @@ enum { VX_BUTTON1 = 0x01, VX_BUTTON2 = 0x02, VX_BUTTON3 = 0x04, VX_BUTTON4 = 0x0
 enum { VX_EV_X, VX_EV_Y, VX_EV_ZR, VX_EV_Z, VX_EV_RAMP, VX_EV_ZERO, VX_EV_KINDS };
 enum { VX_EVENTS = 32 };
 // What the second controller's outlet (the left one, which GCE's manuals call the second control
-// panel's) has in it: that controller, the light pen or the 3D imager
-enum { VX_CONTROLLER, VX_LIGHT_PEN, VX_IMAGER };
+// panel's) has in it: that controller, the light pen, the 3D imager or the speech add-on (homebrew's
+// VecVoice: an SP0256-AL2 taking allophones sent to it as serial bytes)
+enum { VX_CONTROLLER, VX_LIGHT_PEN, VX_IMAGER, VX_SPEECH };
+// The speech add-on: its SP0256-AL2's ROM (2K); the chip's samples, one every 150 cycles (its 3.12 MHz
+// crystal over 312: 10,000 a second); the serial bytes' bit time, 1.5 MHz over 9,600 baud, in eighths
+// of a cycle
+enum { VX_SPEECH_ROM = 0x800, VX_SPEECH_SAMPLE = 150, VX_SPEECH_BIT8 = 1250 };
 // The imager's discs: each game's has its own colours, in its own widths
 enum { VX_DISC_EVEN, VX_DISC_NARROW_RED };
 // The imager's picture: an eye's red, green and blue, the left eye's then the right's
@@ -102,6 +108,15 @@ struct VxMachine {
 	uint8_t wireLow, wirePhase, wireByte, wireBits, wireCommand, wireAddress, wireStep, wireCount;
 	// When the EEPROM holds the line low from and to (cycles)
 	int32_t wirePullFrom, wirePullTo;
+	// The speech add-on: its SP0256-AL2; the cycles into the chip's sample under way and its last two
+	// samples; its serial input (the PSG's IO4) as last seen, the bit of the byte coming in it looks at
+	// next (0 the start bit to 9 the stop bit, 0xFF waiting for a start bit), the byte so far and when its
+	// start bit began (cycles)
+	struct Sp0256 speech;
+	int32_t speechPhase;
+	int16_t speechLast, speechNow;
+	uint8_t speechLine, speechBit, speechByte, speechPad;
+	int32_t speechStart;
 };
 
 struct Vx {
@@ -154,13 +169,17 @@ struct Vx {
 	int32_t lineX, lineY, lineTicks;
 	// Whether the pen saw the beam since last asked
 	bool penSaw;
+	// The speech add-on's SP0256-AL2 ROM, if given (without it the chip is silent, its handshake the same)
+	bool speechRomIn;
+	uint8_t speechRom[VX_SPEECH_ROM];
 };
 
 double vxFps(void);
 double vxSoundHz(void);
 // Whether a game (by its ROM) is one of the Vectrex's in MAME's list
 bool vxKnows(const uint8_t* rom, size_t size);
-// What a game wants in the second outlet (VX_CONTROLLER for most), and the imager's disc for it
+// What a game wants in the second outlet (VX_CONTROLLER for most; VX_SPEECH for the two known to speak
+// through the speech add-on), and the imager's disc for it
 unsigned vxAccessoryFor(const uint8_t* rom, size_t size);
 unsigned vxDiscFor(const uint8_t* rom, size_t size);
 // False for an executive ROM that isn't 8K or a cartridge over 64K; both are copied. No cartridge (size
@@ -169,6 +188,8 @@ bool vxLoad(struct Vx*, const uint8_t* bios, size_t biosSize, const uint8_t* rom
 // Plugs an accessory (VX_CONTROLLER and the rest) into the second outlet, with the imager's disc; before
 // vxPower, as the state's size depends on it. False if the imager's picture can't be allocated.
 bool vxPlug(struct Vx*, unsigned port2, unsigned disc);
+// Gives the speech add-on its SP0256-AL2's ROM (VX_SPEECH_ROM bytes, copied), or takes it away (NULL)
+void vxSetSpeechRom(struct Vx*, const uint8_t* rom);
 // Plugs the light pen (VX_LIGHT_PEN) or a controller into the first outlet, after vxPlug (there's one pen:
 // one in the second outlet gives its place to a controller)
 void vxPlugFirst(struct Vx*, unsigned port1);

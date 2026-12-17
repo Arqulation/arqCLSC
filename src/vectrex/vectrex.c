@@ -26,13 +26,15 @@ static const uint32_t knownRoms[] = {
 // The games that want the 3D imager in the second outlet, and the light pen (MAME's list's)
 static const uint32_t imagerRoms[] = { 0x050BD949, 0x863B89E8, 0x92709B11, 0xB2313487 };
 static const uint32_t penRoms[] = { 0x9F62E167, 0xAFEFA29C, 0xC8E2F247 };
+// The two that speak through the speech add-on in the second outlet (note 21)
+static const uint32_t speechRoms[] = { 0x59665F3D, 0x62F062FE };
 // The one whose disc has the narrow red
 static const uint32_t narrowRedRoms[] = { 0xB2313487 };
 // The one with 2K of RAM at $2000
 static const uint32_t ram2000Roms[] = { 0x9F62E167 };
-static const char stateMagic[8] = { 'A', 'R', 'Q', 'V', 'E', 'C', 'X', '2' };
+static const char stateMagic[8] = { 'A', 'R', 'Q', 'V', 'E', 'C', 'X', '3' };
 // A state whose picture is at a larger scale: this, its last byte the scale's digit
-static const char scaledMagic[8] = { 'A', 'R', 'Q', 'V', 'X', 'S', '2', '1' };
+static const char scaledMagic[8] = { 'A', 'R', 'Q', 'V', 'X', 'S', '3', '1' };
 
 // Port B's lines: the multiplexer off (/SWITCH), its channel (bits 2-1: Y, zero reference, brightness,
 // sound), the PSG's BC1 and BDIR, the comparator's output (an input), the cartridge's bank line, RAMP
@@ -113,6 +115,7 @@ unsigned vxAccessoryFor(const uint8_t* rom, size_t size) {
 	uint32_t const crc = (uint32_t) crc32(0, rom, (uInt) size);
 	if (inList(imagerRoms, sizeof imagerRoms / sizeof *imagerRoms, crc)) return VX_IMAGER;
 	if (inList(penRoms, sizeof penRoms / sizeof *penRoms, crc)) return VX_LIGHT_PEN;
+	if (inList(speechRoms, sizeof speechRoms / sizeof *speechRoms, crc)) return VX_SPEECH;
 	return VX_CONTROLLER;
 }
 
@@ -478,8 +481,32 @@ static inline int32_t levelSum(const struct VxMachine* m, const uint8_t level[3]
 	return psgLevels[level[0]] + psgLevels[level[1]] + psgLevels[level[2]] + m->shAudio * DAC_LEVEL;
 }
 
+// The speech add-on's SP0256-AL2: its own ROM at speech address $1000, nothing else
+#define SP0256_NAME(x) vxSpeech##x
+#define SP0256_BUS const struct Vx
+#define SP0256_ROM(o, a) ((unsigned) (a) - 0x1000u < VX_SPEECH_ROM && (o)->speechRomIn ? (o)->speechRom[(a) - 0x1000u] : 0)
+#include "sp0256.inc"
+#undef SP0256_NAME
+#undef SP0256_BUS
+#undef SP0256_ROM
+
+// The speech for a sample of the sound (VX_SOUND_TICK cycles on): the chip run on to it, between its
+// last two samples, at half its full swing (as the PSG is at half the Intellivision's scale)
+static __attribute__((noinline)) int32_t speechSample(struct Vx* o) {
+	struct VxMachine* const m = &o->m;
+	m->speechPhase += VX_SOUND_TICK;
+	while (m->speechPhase >= VX_SPEECH_SAMPLE) {
+		m->speechPhase -= VX_SPEECH_SAMPLE;
+		int16_t sample = 0;
+		vxSpeechRun(o, &m->speech, &sample, 1);
+		m->speechLast = m->speechNow;
+		m->speechNow = sample;
+	}
+	return (m->speechLast + (m->speechNow - m->speechLast) * m->speechPhase / VX_SPEECH_SAMPLE) / 2;
+}
+
 // A run of PSG steps at one output, added to the samples it falls in, each through a DC blocker (a
-// high-pass at about 15 Hz)
+// high-pass at about 15 Hz), with the speech add-on's sound after it
 static void soundOut(struct Vx* o, int32_t sum, unsigned run) {
 	struct VxMachine* const m = &o->m;
 	unsigned const per = VX_SOUND_TICK / VX_PSG_STEP;
@@ -495,6 +522,7 @@ static void soundOut(struct Vx* o, int32_t sum, unsigned run) {
 			m->soundSteps = 0;
 			m->dcLevel += (sample * 256 - m->dcLevel) / 512;
 			int32_t out = sample - m->dcLevel / 256;
+			if (o->port2 == VX_SPEECH) out += speechSample(o);
 			out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
 			if (o->soundFrames < VX_SOUND_MAX) {
 				o->samples[o->soundFrames * 2] = o->samples[o->soundFrames * 2 + 1] = (int16_t) out;
@@ -509,10 +537,12 @@ static void soundRun(struct Vx* o, int32_t cycle);
 
 // The PSG's port A: the first controller's buttons on IO0-IO3 and the second's on IO4-IO7 (each held
 // low); with the light pen or the imager in the second outlet, IO4-IO6 pulled up and IO7 as it drives it;
-// with the light pen in the first, IO0-IO2 pulled up and IO3 low while it sees the beam
+// with the light pen in the first, IO0-IO2 pulled up and IO3 low while it sees the beam; with the speech
+// add-on in the second, IO5 its chip's LRQ (low while it takes an allophone) and the rest pulled up
 static inline uint8_t psgPortIn(const struct Vx* o) {
 	uint8_t v;
 	if (o->port2 == VX_CONTROLLER) v = (uint8_t) ~(o->buttons[0] | o->buttons[1] << 4);
+	else if (o->port2 == VX_SPEECH) v = (uint8_t) ((~o->buttons[0] & 0x0F) | (vxSpeechLrq(&o->m.speech) ? 0xF0 : 0xD0));
 	else v = (uint8_t) (~o->buttons[0] & (o->m.io7 ? 0xFF : 0x7F));
 	if (o->port1 == VX_LIGHT_PEN) v = (uint8_t) ((v & 0xF0) | (o->m.firq ? 0x07 : 0x0F));
 	return v;
@@ -542,6 +572,60 @@ static void soundRun(struct Vx* o, int32_t cycle) {
 		}
 		steps -= run;
 		soundOut(o, sum, run);
+	}
+}
+
+// --- The speech add-on in the second outlet (homebrew's VecVoice, note 21): a serial receiver on IO4
+// handing each byte it gets to an SP0256-AL2 as an allophone's address, the chip's LRQ answering on IO5
+
+// IO4 as the PSG drives it: register 14's bit 4 while its port is an output (register 7's bit 6), else
+// pulled up
+static inline uint8_t speechLineLevel(const struct VxMachine* m) {
+	return (uint8_t) (!(m->psg.regs[7] & 0x40) || (m->psg.regs[14] & 0x10));
+}
+
+// The receiver followed to cycle: each bit looked at in its middle, the start bit, the eight data bits
+// (the lowest first) and the stop bit; a byte whose stop bit is high goes to the chip as an allophone,
+// on A1-A6 (A7 and A8 low, as GI's data sheet wires them for the allophones)
+static void speechCatchUp(struct Vx* o, int32_t cycle) {
+	struct VxMachine* const m = &o->m;
+	while (m->speechBit <= 9) {
+		int32_t const at = m->speechStart + (int32_t) ((2 * m->speechBit + 1) * VX_SPEECH_BIT8 / 16);
+		if (at >= cycle) return;
+		unsigned const level = m->speechLine;
+		if (m->speechBit == 0) {
+			// High again by the start bit's middle: a glitch, not a byte
+			if (level) {
+				m->speechBit = 0xFF;
+				return;
+			}
+			m->speechByte = 0;
+		} else if (m->speechBit <= 8) {
+			m->speechByte = (uint8_t) (m->speechByte | level << (m->speechBit - 1));
+		} else {
+			// The stop bit: the byte to the chip, the chip run up to it first; low, a broken byte, lost
+			m->speechBit = 0xFF;
+			if (level) {
+				soundRun(o, at);
+				vxSpeechAld(&m->speech, (uint8_t) (m->speechByte & 0x3F));
+			}
+			return;
+		}
+		m->speechBit++;
+	}
+}
+
+// IO4, perhaps changed at cycle (register 7 or 14 written, or the PSG reset): a fall while the receiver
+// waits begins a byte's start bit
+static void speechLine(struct Vx* o, int32_t cycle) {
+	struct VxMachine* const m = &o->m;
+	speechCatchUp(o, cycle);
+	uint8_t const level = speechLineLevel(m);
+	if (level == m->speechLine) return;
+	m->speechLine = level;
+	if (!level && m->speechBit == 0xFF) {
+		m->speechBit = 0;
+		m->speechStart = cycle;
 	}
 }
 
@@ -724,6 +808,7 @@ static void psgBus(struct Vx* o, int32_t cycle) {
 	} else {
 		soundRun(o, cycle);
 		vxPsgStore(&m->psg, m->psg.address, m->porta);
+		if (o->port2 == VX_SPEECH && (m->psg.address == 7 || m->psg.address == 14)) speechLine(o, cycle);
 	}
 }
 
@@ -771,10 +856,16 @@ static void cb2Out(struct Vx* o, unsigned level, int at) {
 	o->m.blank = (uint8_t) level;
 }
 
-// Port A reads the PSG's register while BDIR is low and BC1 high
+// Port A reads the PSG's register while BDIR is low and BC1 high (with the speech add-on, the chip and
+// its receiver followed to now before its port is read)
 static uint8_t portAIn(struct Vx* o) {
 	struct VxMachine* const m = &o->m;
-	return (m->portb & (PB_BDIR | PB_BC1)) == PB_BC1 ? vxPsgLoad(&m->psg, m->psg.address) : 0xFF;
+	if ((m->portb & (PB_BDIR | PB_BC1)) != PB_BC1) return 0xFF;
+	if (o->port2 == VX_SPEECH && m->psg.address == 14) {
+		soundRun(o, o->viaBase);
+		speechCatchUp(o, o->viaBase);
+	}
+	return vxPsgLoad(&m->psg, m->psg.address);
 }
 
 // PB5 is the comparator: high while the pot the multiplexer's channel selects (the first controller's X
@@ -878,7 +969,7 @@ static __attribute__((noinline)) void followStep(struct Vx* o, int n) {
 			m->penLit = 0;
 		}
 	}
-	if (o->port2 != VX_CONTROLLER) {
+	if (o->port2 == VX_LIGHT_PEN || o->port2 == VX_IMAGER) {
 		unsigned io7 = !(m->psg.regs[7] & 0x40) || (m->psg.regs[14] & 0x80);
 		if (imager) {
 			turnDisc(m, n);
@@ -911,7 +1002,8 @@ void vxRunFrame(struct Vx* o) {
 		m->penLit = 0;
 	}
 	if (o->port1 == VX_LIGHT_PEN && !o->penDown) m->penLit = 0;
-	bool const following = o->port2 != VX_CONTROLLER || o->port1 != VX_CONTROLLER || o->followAlways;
+	bool const following = o->port2 == VX_LIGHT_PEN || o->port2 == VX_IMAGER || o->port1 != VX_CONTROLLER ||
+		o->followAlways;
 	while (m->cycle < VX_FRAME) {
 		o->viaBase = m->cycle;
 		int const n = vxCpuStep(o, &m->cpu);
@@ -933,6 +1025,7 @@ void vxRunFrame(struct Vx* o) {
 	m->wireFell = m->wireFell < -(1 << 30) + VX_FRAME ? -(1 << 30) : m->wireFell - VX_FRAME;
 	m->wirePullFrom = m->wirePullFrom < -(1 << 30) + VX_FRAME ? -(1 << 30) : m->wirePullFrom - VX_FRAME;
 	m->wirePullTo = m->wirePullTo < -(1 << 30) + VX_FRAME ? -(1 << 30) : m->wirePullTo - VX_FRAME;
+	m->speechStart = m->speechStart < -(1 << 30) + VX_FRAME ? -(1 << 30) : m->speechStart - VX_FRAME;
 	m->frame++;
 }
 
@@ -972,7 +1065,7 @@ bool vxLoad(struct Vx* o, const uint8_t* bios, size_t biosSize, const uint8_t* r
 bool vxPlug(struct Vx* o, unsigned port2, unsigned disc) {
 	free(o->eyes);
 	o->eyes = NULL;
-	o->port2 = (uint8_t) (port2 <= VX_IMAGER ? port2 : VX_CONTROLLER);
+	o->port2 = (uint8_t) (port2 <= VX_SPEECH ? port2 : VX_CONTROLLER);
 	o->disc = (uint8_t) (disc <= VX_DISC_NARROW_RED ? disc : VX_DISC_EVEN);
 	if (o->port2 == VX_IMAGER) {
 		o->eyes = calloc(VX_EYE_PLANES, (size_t) o->width * o->height);
@@ -983,6 +1076,11 @@ bool vxPlug(struct Vx* o, unsigned port2, unsigned disc) {
 	}
 	o->pens = o->port1 == VX_LIGHT_PEN || o->port2 == VX_LIGHT_PEN;
 	return true;
+}
+
+void vxSetSpeechRom(struct Vx* o, const uint8_t* rom) {
+	o->speechRomIn = rom != NULL;
+	if (rom) memcpy(o->speechRom, rom, VX_SPEECH_ROM);
 }
 
 void vxPlugFirst(struct Vx* o, unsigned port1) {
@@ -1074,6 +1172,7 @@ void vxUnload(struct Vx* o) {
 	o->pens = false;
 	o->ramCart = o->eepromCart = false;
 	o->ramFrom = o->ramTo = 0;
+	o->speechRomIn = false;
 }
 
 // The reset button: the 6809, the VIA and the PSG; the RAM kept (so the executive skips its title)
@@ -1085,6 +1184,8 @@ void vxReset(struct Vx* o) {
 	vxViaReset(o, &m->via);
 	vxPsgPower(&m->psg);
 	vxCpuReset(o, &m->cpu);
+	// The speech add-on, powered from the outlet, goes on; IO4 goes high with the PSG's port an input
+	if (o->port2 == VX_SPEECH) speechLine(o, m->cycle);
 }
 
 void vxPower(struct Vx* o) {
@@ -1102,6 +1203,11 @@ void vxPower(struct Vx* o) {
 	// IO7 pulled up; the disc stopped a quarter turn past its index mark
 	m->io7 = 1;
 	m->discAngle = (uint64_t) 1 << 62;
+	// The speech add-on's chip stopped and silent, its receiver waiting with IO4 high
+	vxSpeechReset(&m->speech);
+	m->speechLine = 1;
+	m->speechBit = 0xFF;
+	m->speechStart = -(1 << 30);
 	o->linePending = o->penSaw = false;
 	o->ink = 0;
 	if (o->eyes) memset(o->eyes, 0, (size_t) VX_EYE_PLANES * o->width * o->height);
@@ -1226,6 +1332,11 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 	m->wireFell = clampRange(m->wireFell, -(1 << 30), end);
 	m->wirePullFrom = clampRange(m->wirePullFrom, -(1 << 30), 2 * end);
 	m->wirePullTo = clampRange(m->wirePullTo, -(1 << 30), 2 * end);
+	vxSpeechLoaded(&m->speech);
+	m->speechPhase = clampRange(m->speechPhase, 0, VX_SPEECH_SAMPLE - 1);
+	m->speechLine &= 1;
+	if (m->speechBit > 9) m->speechBit = 0xFF;
+	m->speechStart = clampRange(m->speechStart, -(1 << 30), VX_FRAME);
 	return true;
 }
 
@@ -1342,3 +1453,24 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 //    the reset button keeps them, as it did. Zeroed keeps the clear RAM with a seed for the executive's
 //    random numbers. MAME's driver sets only that seed at random, saying that filling all the RAM at
 //    random upsets one game; real RAM comes up undefined all the same, so Random is the console's way.
+// 21. The speech add-on: homebrew's VecVoice, an SP0256-AL2 (Arqulators' shared snd/sp0256, its ROM
+//     GI's) in the second outlet. Nothing published on it is on hand (MAME's list only says two of its
+//     games use it, unemulated), so it's built from what the games do. Two games (a remake of an arcade
+//     maze shooter and a pair of arcade remakes, MAME's verzerk and protyasi, the CRCs in speechRoms)
+//     share one driver: it latches PSG register 7, then sends each byte as serial, 8 data bits lowest
+//     first between a start and a stop bit, timed by timer 1 free-running at 158 cycles a bit (9,494 baud:
+//     9,600 within 1.2%), making the PSG's port an output for a 0 (driving register 14, left at 0, onto
+//     IO0-IO7) and an input again (pulled up) for a 1; it sends a byte only while the executive's button
+//     reading saw one of the second outlet's lines (IO4-IO7) low, and once a frame. The bytes are
+//     allophones of the SP0256-AL2's data sheet (0 to 63, a negative one ending a phrase), whose phrases
+//     read as the games' words. So here a receiver at 9,600 baud reads IO4 (the outlet's first pin) and
+//     gives each byte to the chip through ALD on A1-A6, and the chip's LRQ, low while it takes an address,
+//     is IO5, the line "ready" is read from. Which pins the add-on really uses, and how its receiver
+//     drives A7 and A8, aren't known; IO4 and IO5 are what a third homebrew game uses with the same
+//     driver (it sets register 14 to $EF, driving only IO4, and waits for IO5 low), but the codes it
+//     sends are 128 and up, not the SP0256-AL2's: they look like a SpeakJet's, the chip the later VecVox
+//     is said to have, which isn't emulated (nothing on hand documents it), so Auto picks the add-on only
+//     for the two. The chip
+//     runs at its own 10,000 samples a second, 150 cycles each, mixed at half its swing (as the PSG is at
+//     half the Intellivision's scale) after the DC blocker; it and the receiver are followed to each read
+//     of the PSG's port, and run on with the sound. The console's reset button leaves the add-on as it is.
