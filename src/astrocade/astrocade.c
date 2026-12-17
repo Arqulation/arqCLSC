@@ -703,13 +703,14 @@ static int32_t sampleEnd(int32_t n) {
 	return (n >> 1) * ASTRO_LINE + ((n & 1) ? ASTRO_LINE : ASTRO_LINE / 2);
 }
 
-// The output: the three tones at their volumes, and the noise at its own if its AM is on
-static int32_t soundLevel(const struct AstroMachine* m) {
+// The output: the three tones at their volumes, and the noise at its own if its AM is on; those not
+// muted (bits 0-2 tones A-C, bit 3 the noise)
+static int32_t soundLevel(const struct AstroMachine* m, unsigned muted) {
 	int32_t level = 0;
-	if (m->tone[0]) level += m->sound[6] & 0x0F;
-	if (m->tone[1]) level += m->sound[6] >> 4;
-	if (m->tone[2]) level += m->sound[5] & 0x0F;
-	if ((m->sound[5] & 0x20) && (m->noise & 0x4000)) level += m->sound[7] >> 4;
+	if (m->tone[0] && !(muted & 1)) level += m->sound[6] & 0x0F;
+	if (m->tone[1] && !(muted & 2)) level += m->sound[6] >> 4;
+	if (m->tone[2] && !(muted & 4)) level += m->sound[5] & 0x0F;
+	if ((m->sound[5] & 0x20) && (m->noise & 0x4000) && !(muted & 8)) level += m->sound[7] >> 4;
 	return level;
 }
 
@@ -741,15 +742,29 @@ static void masterPulse(struct AstroMachine* m) {
 	}
 }
 
-// A sample finished: the output's mean over it, less its constant part
+// A sample finished: the output's mean over it, less its constant part. With channels muted, what's
+// heard goes through a filter of its own, kept out of the state (the machine's own always takes every
+// channel, so a state is the same whatever is muted); it starts from its first sample, without a click.
 static void putSample(struct Astro* o, int32_t cycles) {
 	struct AstroMachine* const m = &o->m;
 	int32_t const in = m->sum * SOUND_SCALE / cycles;
 	m->filterOut = (int32_t) ((int64_t) m->filterOut * FILTER_POLE / 4096) + in - m->filterIn;
 	m->filterIn = in;
 	m->sum = 0;
+	int32_t s = m->filterOut;
+	if (o->muted) {
+		int32_t const heard = o->heardSum * SOUND_SCALE / cycles;
+		if (o->muted != o->mutedWas) {
+			o->heardIn = heard;
+			o->heardOut = 0;
+		}
+		o->heardOut = (int32_t) ((int64_t) o->heardOut * FILTER_POLE / 4096) + heard - o->heardIn;
+		o->heardIn = heard;
+		s = o->heardOut;
+	}
+	o->mutedWas = o->muted;
+	o->heardSum = 0;
 	if (o->soundFrames >= ASTRO_SOUND_MAX) return;
-	int32_t const s = m->filterOut;
 	int16_t const v = (int16_t) (s > INT16_MAX ? INT16_MAX : s < INT16_MIN ? INT16_MIN : s);
 	o->samples[o->soundFrames * 2] = o->samples[o->soundFrames * 2 + 1] = v;
 	o->soundFrames++;
@@ -765,7 +780,8 @@ static void runSound(struct Astro* o, int32_t to) {
 		if (end - m->soundAt < step) step = end - m->soundAt;
 		if (m->masterLeft < step) step = m->masterLeft;
 		if (m->noiseLeft < step) step = m->noiseLeft;
-		m->sum += soundLevel(m) * step;
+		m->sum += soundLevel(m, 0) * step;
+		if (o->muted) o->heardSum += soundLevel(m, o->muted) * step;
 		m->soundAt += step;
 		m->masterLeft -= step;
 		m->noiseLeft -= step;
@@ -1427,7 +1443,9 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 //     noise modulation is the register's bits 14-7 reversed, ANDed with port 17H; the noise's own output
 //     is bit 14, at port 17H's top four bits, while port 15H's bit 5 is set.
 // 24. The sound out is the four voices' volumes summed (0-60), averaged over two samples a line (31469
-//     Hz), with an 11 Hz high-pass taking out the constant part; the same in both channels.
+//     Hz), with an 11 Hz high-pass taking out the constant part; the same in both channels. Channel
+//     Selection's switches (tones A-C, the noise) mute only what's heard: the machine's sum and filter,
+//     in its state, take every voice, and what's heard has a filter of its own, so states don't change.
 // 25. The palette is MAME's (above).
 // 26. Not here: the commercial machine, which is the handbook's high-resolution system (16K of screen
 //     RAM, 320 pixels a line): Midway's arcade boards, MAME's arcade driver, not a console.

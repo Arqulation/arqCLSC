@@ -163,6 +163,10 @@ struct Astro {
 	// time), and where the recorder is plugged in (set by astroPower)
 	uint8_t board;
 	bool protect;
+	// The sound's channels muted (any time; bits 0-2 the tones A-C, bit 3 the noise), and what's heard
+	// with them muted: its sum over the sample being made and its filter (none of it saved)
+	uint8_t muted, mutedWas;
+	int32_t heardSum, heardIn, heardOut;
 	uint8_t jack;
 	uint8_t* expRam;
 	uint32_t expSize;
