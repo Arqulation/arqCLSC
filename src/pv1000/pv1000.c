@@ -169,11 +169,12 @@ static void portWrite(struct Pv* o, uint8_t port, uint8_t v) {
 		m->map = v;
 		break;
 	case PORT_DISPLAY: {
-		// The display turned on during an active line before its fetches end: BUSREQ from now to their end
+		// The display turned on during an active line's fetches: BUSREQ from now to their end (turned on
+		// before they start, the line's own fetches hold the Z80 from their start)
 		bool const on = (m->display & DISPLAY_OFF) && !(v & DISPLAY_OFF);
 		m->display = v;
 		int32_t const line = m->clock / PV_LINE, at = m->clock % PV_LINE;
-		if (on && line < ACTIVE_LINES && at < BUSREQ_TO) m->clock = line * PV_LINE + BUSREQ_TO;
+		if (on && line < ACTIVE_LINES && at >= BUSREQ_FROM && at < BUSREQ_TO) m->clock = line * PV_LINE + BUSREQ_TO;
 		break;
 	}
 	default:

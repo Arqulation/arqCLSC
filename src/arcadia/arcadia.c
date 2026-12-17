@@ -490,6 +490,9 @@ void arcRunFrame(struct Arc* o) {
 		soundLine(o);
 	}
 	int32_t const frame = lines * ARC_LINE_PCK;
+	// A pot change whose lines have passed shows now, as on the console, rather than whenever the pots are
+	// next read: its time would otherwise go on falling a frame each frame until it wrapped
+	if (m->potAt != INT32_MAX && m->pck >= m->potAt) potSelect(o);
 	m->pck -= frame;
 	m->pauseFrom -= frame;
 	m->pauseTo -= frame;
@@ -517,6 +520,7 @@ static void makeFonts(struct Arc* o) {
 }
 
 bool arcLoad(struct Arc* o, const uint8_t* rom, size_t size) {
+	// The Emerson's map reaches 12K; a file of up to 16K (an over-dump) is taken, its last 4K never read
 	if (!size || size > (o->model == ARC_PALLADIUM ? 0x7C00u : 0x4000u)) return false;
 	arcUnload(o);
 	o->rom = malloc(size);
@@ -585,6 +589,8 @@ bool arcLoadState(struct Arc* o, const uint8_t* in, size_t size) {
 	if (m->rowLine < 0) m->rowLine = INT32_MAX;
 	m->potSel &= 1;
 	m->noise &= 0x1FF;
+	// A pot change still to show comes at most its lines after now
+	if (m->potAt != INT32_MAX && (m->potAt < 0 || m->potAt > m->pck + POT_LINES * ARC_LINE_PCK)) m->potAt = INT32_MAX;
 	return true;
 }
 

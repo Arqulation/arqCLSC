@@ -2583,6 +2583,26 @@ bool intvLoadState(struct Intv* v, const void* data, size_t size) {
 		m->page[r] &= 15;
 	}
 	m->jlpOn = v->layout.jlp && m->jlpOn;
+	// The CPU's flags are each 0 or 1, and the frame's clock between a few cycles past its start (where
+	// an instruction ends) and its end; the sound's counters within a sample, its DC level a sample's
+	const struct Timing* const t = v->pal ? &palTiming : v->console == INTV_CONSOLE_TUTOR ? &tutorTiming : &ntscTiming;
+	struct Cp1610* const c = &m->cpu;
+	c->s &= 1;
+	c->z &= 1;
+	c->ov &= 1;
+	c->c &= 1;
+	c->intr &= 1;
+	c->sdbd &= 1;
+	c->interruptible &= 1;
+	c->halted &= 1;
+	if (m->cycle < -64 || m->cycle > t->frame) {
+		m->cycle = 0;
+	}
+	m->soundSteps %= INTV_SOUND_DIVIDER / 4;
+	if (m->soundSum < -(1 << 24) || m->soundSum > (1 << 24)) {
+		m->soundSum = 0;
+	}
+	m->dcLevel = m->dcLevel < -(32768 << 8) ? -(32768 << 8) : m->dcLevel > (32767 << 8) ? (32767 << 8) : m->dcLevel;
 	if (v->layout.jlp) {
 		m->jlp[0x23] = v->flash ? JLP_FIRST_ROW : 0;
 		m->jlp[0x24] = v->flash ? (uint16_t) (JLP_FIRST_ROW + v->layout.jlpFlash * 8 - 1) : 0;

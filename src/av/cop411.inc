@@ -45,8 +45,12 @@ static __attribute__((cold, unused)) void COP411_NAME(Loaded)(struct Cop411* c) 
 	c->sio &= 15;
 	c->skl &= 1;
 	c->si &= 1;
-	c->skip = c->skip != 0;
-	c->lbi = c->lbi != 0;
+	// The bools read as bytes and made 0 or 1, since a crafted state's 2 to 255 isn't a bool
+	unsigned char b;
+	memcpy(&b, &c->skip, 1);
+	c->skip = b != 0;
+	memcpy(&b, &c->lbi, 1);
+	c->lbi = b != 0;
 	for (int i = 0; i < 32; i++) {
 		c->ram[i] &= 15;
 	}

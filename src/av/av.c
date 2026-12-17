@@ -303,9 +303,15 @@ bool avLoadState(struct Av* o, const uint8_t* in, size_t size) {
 	struct AvMachine* const m = &o->m;
 	avCpuLoaded(&m->cpu);
 	avSoundLoaded(&m->cop);
-	m->lit = m->lit != 0;
-	m->strobe = m->strobe != 0;
-	m->copHeld = m->copHeld != 0;
+	// The bools read as bytes and made 0 or 1, since a crafted state's 2 to 255 isn't a bool
+	_Static_assert(sizeof(bool) == 1, "a bool is a byte");
+	unsigned char b;
+	memcpy(&b, &m->lit, 1);
+	m->lit = b != 0;
+	memcpy(&b, &m->strobe, 1);
+	m->strobe = b != 0;
+	memcpy(&b, &m->copHeld, 1);
+	m->copHeld = b != 0;
 	// Times kept within the frame
 	if (m->tick < 0 || m->tick > AV_FRAME_TICKS) {
 		m->tick = 0;

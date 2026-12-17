@@ -372,7 +372,7 @@ Space, Tab, Esc, Ctrl, Shift and the arrows as they're marked; Backspace (or Del
 Lock its LOCK, F1 its REPEAT and Home its CLEAR SCREEN (the number pad stays controller 1's keypad).
 
 On the Odyssey², controller 1 is the joystick most games play with (MAME's player 1), the other
-with Swap Joysticks on.
+with Swap Controllers on.
 
 | Button | What it does |
 | --- | --- |
@@ -550,7 +550,7 @@ netplay see the same.
 | Category | Option | Values (default first) |
 | --- | --- | --- |
 | System | Console (Intellivision) | Auto, Intellivision, Intellivision II, Sears Super Video Arcade, TutorVision, Keyboard Component (Auto: the Keyboard Component for a cartridge made for its 6502, the TutorVision for a game made for it, else the console `exec.bin` is for; applies on restart) |
-| | Region (Intellivision) | NTSC, PAL (the European console; the TutorVision and the Keyboard Component are always NTSC; applies on restart) |
+| | Region (Intellivision) | Auto, NTSC, PAL (Auto: the European console for a game whose name says it's European only; the TutorVision and the Keyboard Component are always NTSC; applies on restart) |
 | | GRAM (Intellivision) | 64 Cards, 128 Cards, 256 Cards (more graphics RAM, as jzIntv allows; the TutorVision always has 256; applies on restart) |
 | | ECS (Intellivision) | Auto, On, Off (plugged in for the games whose `.cfg` or LUIGI file says they need it, always or never; applies on restart) |
 | | ECS Keyboard (Intellivision) | Auto, Typing, Music (the keyboard plugged into the ECS: Auto gives the music keyboard to the games known to be played on it; applies on restart) |
@@ -565,9 +565,9 @@ netplay see the same.
 | | Expansion Port (Astrocade) | Auto, None, Blue RAM 4K, Blue RAM 16K, Blue RAM 32K, VIPER System 1 (16K), Lil' WHITE RAM (32K), R&L 64K RAM (44K) (Auto: the 32K Blue RAM for the Blue RAM's BASICs, the VIPER for its BASIC, the R&L board for the two games that need RAM at FFFF, else none; applies on restart) |
 | | RAM Protect (Astrocade) | Off, On (the board's write protect switch; shown with a board) |
 | | Power-On Memory | Zeroed, Random (every console's RAM clear at power on, or with the undefined contents real RAM comes up with; applies on restart) |
-| Video | Resolution (Vectrex) | 1x, 2x, 3x, 4x (360 by 480 times that, the lines drawn at that size; the game runs the same at each) |
-| | Palette | Built-in, File (the console's colours from its palette file in the system folder, see [Palette files](#palette-files); not shown for the Adventure Vision and Vectrex; applies on restart) |
-| | Background Brightness (VC 4000) | Full, Half (the screen and the bars as bright as the objects, or at half brightness as on the Interton itself) |
+| Video | Resolution (Vectrex) | 1x, 2x, 3x, 4x (360 by 480 times that, the lines drawn at that size; the game runs the same at each; every netplay player needs the same; applies on restart) |
+| | Palette | Built-in, File (the console's colours from its palette file in the system folder, see [Palette files](#palette-files); not shown for the Adventure Vision and Vectrex) |
+| | Background Brightness (VC 4000) | Half, Full (the screen and the bars at half brightness as on the Interton itself, or as bright as the objects as on some clones) |
 | | 3D Imager View (Vectrex) | Left Eye, Right Eye, Red-Cyan Anaglyph, Side by Side (one eye's picture in the disc's colours; both in depth through red-cyan glasses, without the colours; both in colour side by side, for a stereo viewer) |
 | | Overlay (Vectrex) | On, Off |
 | | Line Width (Vectrex) | 1 Pixel, 2 Pixels, 3 Pixels, 4 Pixels (the beam's lines and spots that many of the picture's pixels across; each pixel more costs about as much drawing again as the lines take) |
@@ -575,7 +575,7 @@ netplay see the same.
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
 | | On-Screen Keypad | On, On (L2 + R2), Off (opened with the button each console leaves free, or L2 and R2 together on every console; not shown for the Adventure Vision, PV-1000 and Vectrex) |
-| | Swap Joysticks (Odyssey²) | Off, On |
+| | Swap Controllers (Odyssey²) | Off, On |
 | | Controller Port 1 (Vectrex) | Controller, Light Pen (the pen here answers through FIRQ; no game of GCE's was made for it; applies on restart) |
 | | Controller Port 2 (Vectrex) | Auto, Controller, Light Pen, 3D Imager (Auto: the light pen or the 3D Imager for the games made for them, else a controller; applies on restart) |
 | Input: Light Guns and Mice | Light Pen (Vectrex) | Pointer, Light Gun |

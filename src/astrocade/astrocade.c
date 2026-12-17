@@ -1337,7 +1337,13 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 	z80Loaded();
 	// Keep a crafted state's counts in range
 	if (m->clock < 0 || m->clock >= ASTRO_FRAME) m->clock = 0;
-	if (o->x.boxAt > cycleNow(m)) o->x.boxAt = cycleNow(m);
+	// The tape's times are in the past, and the 300-baud box at most a full tape's time (20 minutes) and
+	// its hold behind, so the box catching up can't take longer than playing one through
+	uint64_t const now = cycleNow(m), most = (uint64_t) CYCLES_PER_SECOND * 1200 + ASTRO_TAPE_HOLD;
+	if (o->x.boxAt > now) o->x.boxAt = now;
+	if (now - o->x.boxAt > most) o->x.boxAt = now - most;
+	if (o->x.tapeUsed > now) o->x.tapeUsed = now;
+	if (o->x.tapeSince > now) o->x.tapeSince = now;
 	if (m->sample < 0 || m->sample >= ASTRO_LINES * ASTRO_SOUND_PER_LINE || m->soundAt < 0
 		|| m->soundAt >= sampleEnd(m->sample) || (m->sample && m->soundAt < sampleEnd(m->sample - 1))) {
 		m->sample = 0;

@@ -262,7 +262,8 @@ static void objectLine(struct Vc* o, int i, uint8_t* video) {
 	m->objRow[i] += 8 >> size;
 	if (m->objRow[i] >= 80) {
 		// The image's last line: the completion bit and an interrupt; VCB is taken now, a duplicate
-		// following VCB + 1 lines on (255 none), and so on until vertical reset
+		// following once VCB + 1 lines are skipped, modulo 256 (255 the very next line, the data sheet's
+		// N = 0), and so on until vertical reset
 		m->status |= (uint8_t) (8 >> i);
 		m->intreq = 1;
 		m->objRow[i] = -1;

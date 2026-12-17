@@ -32,6 +32,10 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__x86_64__) || defined(__i386__)
@@ -159,10 +163,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 			{ "TutorVision", NULL }, { "Keyboard Component", NULL }, { NULL, NULL } },
 		"Auto" },
 	{ "arq_clsc_intv_region", "Region", NULL,
-		"NTSC: the American and Japanese consoles, 60 frames a second. PAL: the European ones, 50 a second, "
-		"games a little slower and their music a little higher (the TutorVision and the Keyboard Component are always NTSC). "
-		"Applies on Restart.",
-		NULL, "system", { { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "NTSC" },
+		"Auto: a European console for a game whose name says Europe and not USA, else the American one. NTSC: "
+		"the American and Japanese consoles, 60 frames a second. PAL: the European ones, 50 a second, games a "
+		"little slower and their music a little higher. The TutorVision and the Keyboard Component are always "
+		"NTSC. Applies on Restart.",
+		NULL, "system", { { "Auto", NULL }, { "NTSC", NULL }, { "PAL", NULL }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_intv_gram", "GRAM", NULL,
 		"64 Cards: the console's graphics RAM. 128 or 256 Cards: more of it, as jzIntv lets homebrew have "
 		"(the TutorVision always has 256). Applies on Restart.",
@@ -171,7 +176,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Auto: the Entertainment Computer System plugged in for a game whose .cfg or LUIGI file says it "
 		"needs it (a .rom's claim isn't taken: homebrew often makes it wrongly). On: always, for one that "
 		"needs it but doesn't say so. Off: never. Applies on Restart.",
-		NULL, "system", { { "Auto", NULL }, { "enabled", NULL }, { "disabled", NULL }, { NULL, NULL } }, "Auto" },
+		NULL, "system", { { "Auto", NULL }, { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_intv_ecs_keyboard", "ECS Keyboard", NULL,
 		"Which keyboard is plugged into the ECS. Auto: the music keyboard for the games known to be played "
 		"on it, else the typing keyboard. Applies on Restart.",
@@ -239,18 +244,18 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "system", { { "zeroed", "Zeroed" }, { "random", "Random" }, { NULL, NULL } }, "zeroed" },
 	{ "arq_clsc_vx_resolution", "Resolution", NULL,
 		"How many times 360 by 480 the Vectrex's picture is drawn at, its lines drawn there from the beam's "
-		"own path, sharper on a big screen; the game runs as it does at 1x. 4x takes the most memory and time.",
+		"own path, sharper on a big screen; the game runs as it does at 1x. 4x takes the most memory and time. "
+		"In netplay, every player needs the same Resolution. Applies on Restart.",
 		NULL, "video", { { "1x", NULL }, { "2x", NULL }, { "3x", NULL }, { "4x", NULL }, { NULL, NULL } }, "1x" },
 	{ "arq_clsc_palette", "Palette", NULL,
 		"Built-in: the console's own colours. File: its colours from arq_clsc_<console>.pal in the system "
-		"folder (the README gives the names and format), or the built-in ones if it's missing or wrong. "
-		"Applies on Restart.",
+		"folder (the README gives the names and format), or the built-in ones if it's missing or wrong.",
 		NULL, "video", { { "builtin", "Built-in" }, { "file", "File" }, { NULL, NULL } }, "builtin" },
 	{ "arq_clsc_vc_brightness", "Background Brightness", NULL,
-		"Full: the screen and the background's bars as bright as the objects, as the Fountain and some other "
-		"clones show them. Half: at half brightness, as WinArcadia's guide has the Interton VC 4000 itself show "
-		"them (how much dimmer isn't documented). Only the picture changes, so states aren't affected.",
-		NULL, "video", { { "full", "Full" }, { "half", "Half" }, { NULL, NULL } }, "full" },
+		"Half: the screen and the background's bars dimmer than the objects, as the Interton VC 4000 itself "
+		"shows them. Full: as bright as the objects, as the Fountain and some other clones show them. Only the "
+		"picture changes, so states aren't affected.",
+		NULL, "video", { { "half", "Half" }, { "full", "Full" }, { NULL, NULL } }, "half" },
 	{ "arq_clsc_vx_3d_view", "3D Imager View", NULL,
 		"Left Eye or Right Eye: that eye's picture in the disc's colours, without depth. Red-Cyan Anaglyph: both "
 		"in depth through red-cyan glasses, without the colours. Side by Side: both in colour, for a stereo viewer.",
@@ -278,14 +283,14 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"On: the right stick points at the keypad's keys 1 to 9 as they're laid out, R3 is 5 and L3 is 0. "
 		"Off: the stick does nothing, and X is 0.",
 		NULL, "input", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
-	{ "arq_clsc_o2_swap", "Swap Joysticks", NULL,
-		"Off: controller 1 is the joystick most one-player games read. On: the other one, for games played "
-		"with it.",
+	{ "arq_clsc_o2_swap", "Swap Controllers", NULL,
+		"Off: controller 1 is the joystick most one-player games read. On: it's the other joystick, for the "
+		"games played with it.",
 		NULL, "input", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 	{ "arq_clsc_vx_port1", "Controller Port 1", NULL,
-		"What's plugged into the first controller's port: its controller, or a light pen, which FIRQ answers "
-		"(no game of GCE's was made for that: their pen goes in port 2). With the pen here, port 2 can't have "
-		"one too, and controller 1 is the second controller. Applies on Restart.",
+		"What's plugged into the first controller port: a controller, or a light pen for homebrew made for one "
+		"there (GCE's own pen games use port 2). With the pen here, port 2 can't have a pen too, and "
+		"controller 1 plays port 2's controller. Applies on Restart.",
 		NULL, "input", { { "controller", "Controller" }, { "pen", "Light Pen" }, { NULL, NULL } }, "controller" },
 	{ "arq_clsc_vx_port2", "Controller Port 2", NULL,
 		"What's plugged into the second controller's port. Auto: the light pen or the 3D imager for the games "
@@ -308,8 +313,8 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "input_guns", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ "arq_clsc_astro_pen", "Light Pen", NULL,
 		"Off: nothing in the light pen's socket, as no cartridge is known to want one. Pointer: the mouse or "
-		"touchscreen, the trigger held while the button is or the screen is touched. Light Gun: the gun and "
-		"its trigger.",
+		"touchscreen, the pen's trigger pressed while the button is held or the screen touched. Light Gun: "
+		"the gun, its trigger the pen's.",
 		NULL, "input_guns", { { "disabled", "Off" }, { "pointer", "Pointer" }, { "lightgun", "Light Gun" }, { NULL, NULL } },
 		"disabled" },
 	{ "arq_clsc_astro_crosshair", "Light Pen Crosshair", NULL,
@@ -317,9 +322,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"hand is.",
 		NULL, "input_guns", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ "arq_clsc_intv_emu_link", "Emu-Link", NULL,
-		"jzIntv's calls from a homebrew program to the emulator: which emulator, the controllers, and files "
-		"in \"<game> (Emu-Link)\" in the save folder. Auto: on for a program that makes them; Off: SIN does "
-		"nothing, as on the console. Applies on Restart.",
+		"Lets a homebrew program made for jzIntv's Emu-Link ask the emulator for things a console can't give: "
+		"which emulator it is, the controllers, and files kept in \"<game> (Emu-Link)\" in the save folder. "
+		"Auto: on for a program that uses it. Off: never, as on the console. Applies on Restart.",
 		NULL, "media", { { "Auto", NULL }, { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "Auto" },
 	{ "arq_clsc_channel_selection", "Channel Selection", NULL,
 		"Shows a switch below for each channel, to hear one or a few on their own for ripping music or a "
@@ -333,9 +338,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 };
 
 static struct retro_core_option_v2_category categories[] = {
-	{ "system", "System", "The console's model and region." },
-	{ "video", "Video", "Palette files, the VC 4000's background, and the Vectrex's resolution, lines, 3D imager pictures and overlays." },
-	{ "input", "Input", "Which controller plays first, the keypad, the Vectrex's controller ports and the on-screen keypad." },
+	{ "system", "System", "The console's model and region, its add-ons and expansion RAM, and its memory at power on." },
+	{ "video", "Video", "Palettes, the VC 4000's background, and the Vectrex's resolution, lines, 3D imager pictures and overlays." },
+	{ "input", "Input", "Which controller plays first, the Intellivision's keypad, the Vectrex's controller ports and the on-screen keypad." },
 	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's and the Astrocade's light pens." },
 	{ "media", "Media and Saves", "The Intellivision's Emu-Link and the files it keeps." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
@@ -1194,6 +1199,9 @@ static void vxUseScale(void) {
 	vxOverlay = vxOverlayFor(vxGamePath);
 }
 
+static bool paletteFromFile;
+static void setColors(void);
+
 static void readOptions(void) {
 	swapControllers = optionIs(environ_cb, "arq_clsc_intv_swap", "enabled");
 	swapJoysticks = optionIs(environ_cb, "arq_clsc_o2_swap", "enabled");
@@ -1222,20 +1230,19 @@ static void readOptions(void) {
 	}
 	intv.muted = muted;
 	vc.halfBright = optionIs(environ_cb, "arq_clsc_vc_brightness", "half");
+	bool const fromFile = optionIs(environ_cb, "arq_clsc_palette", "file");
+	if (fromFile != paletteFromFile) {
+		paletteFromFile = fromFile;
+		if (loaded) {
+			setColors();
+		}
+	}
 	vxOverlayOn = !optionIs(environ_cb, "arq_clsc_vx_overlay", "disabled");
 	vxPenGun = optionIs(environ_cb, "arq_clsc_vx_pen", "lightgun");
 	vxCrosshair = !optionIs(environ_cb, "arq_clsc_vx_crosshair", "disabled");
 	vxSetSpot(&vx, vxOptionNumber("arq_clsc_vx_line_width", 1), vxOptionNumber("arq_clsc_vx_glow", 0));
-	unsigned const scale = vxOptionNumber("arq_clsc_vx_resolution", 1);
-	if (scale != vxScale) {
-		vxScale = scale;
-		if (loaded && machine == MACHINE_VX) {
-			vxUseScale();
-			struct retro_system_av_info info;
-			retro_get_system_av_info(&info);
-			environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &info.geometry);
-		}
-	}
+	// The resolution is read when a game loads only: the picture is part of the state, so a change during
+	// play would change the state's size under rewind, run-ahead and netplay
 	// Off unless chosen, as when the frontend gives no value
 	astroPenGun = optionIs(environ_cb, "arq_clsc_astro_pen", "lightgun");
 	bool const pen = astroPenGun || optionIs(environ_cb, "arq_clsc_astro_pen", "pointer");
@@ -1815,7 +1822,12 @@ static void linkStart(const char* game) {
 			taken = taken || !strcasecmp(intv.link->file[g].name, sorted[i]);
 		}
 		FILE* file = NULL;
+		// A link is left alone, so the program reads only files in its own folder
+#ifdef _WIN32
 		if (taken || stat(path, &info) || !S_ISREG(info.st_mode)) {
+#else
+		if (taken || lstat(path, &info) || !S_ISREG(info.st_mode)) {
+#endif
 			continue;
 		}
 		if (f == INTV_LINK_FILES || info.st_size > INTV_LINK_FILE_SIZE || !(file = fopen(path, "rb"))) {
@@ -1865,7 +1877,16 @@ static void linkKeep(void) {
 		}
 		mkdir(linkFolder, 0755);
 		snprintf(path, sizeof(path), "%s/%s", linkFolder, files[f].name);
+		// Not through a link someone has left there, so the program writes only in its own folder
+#ifdef _WIN32
 		FILE* const file = fopen(path, "wb");
+#else
+		int const fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+		FILE* const file = fd >= 0 ? fdopen(fd, "wb") : NULL;
+		if (fd >= 0 && !file) {
+			close(fd);
+		}
+#endif
 		bool const written = file && fwrite(files[f].data, 1, files[f].length, file) == files[f].length;
 		if (file) {
 			fclose(file);
@@ -3456,7 +3477,9 @@ static uint8_t* biosIn(const char* mameZip, const char* loose, const char* inZip
 			if (i == 1) {
 				snprintf(path, sizeof(path), "%s/%s", system, mameZip);
 			} else {
-				snprintf(path, sizeof(path), "%s/%.*s.zip", system, (int) (strlen(noIntro) - 4), noIntro);
+				// The name without its extension, whatever its length
+				const char* const dot = strrchr(noIntro, '.');
+				snprintf(path, sizeof(path), "%s/%.*s.zip", system, (int) (dot ? (size_t) (dot - noIntro) : strlen(noIntro)), noIntro);
 			}
 			data = path_is_valid(path) ? archiveRead(path, i == 1 ? inZip : noIntro, &size) : NULL;
 		}
@@ -3836,6 +3859,10 @@ static void insertTape(void) {
 }
 
 static bool tapeSetEject(bool ejected) {
+	// Nothing to do with a tape once its game is gone (a frontend may keep the callbacks)
+	if (!loaded || !hasRecorder()) {
+		return false;
+	}
 	if (ejected && !tapeOut) {
 		keepTape();
 		recorderEject();
@@ -3869,6 +3896,10 @@ static unsigned tapeGetCount(void) {
 // The game's own tape stays; another's path is set, or it's taken from the list
 static bool tapeReplace(unsigned index, const struct retro_game_info* info) {
 	if (!index || index >= tapeCount) {
+		return false;
+	}
+	// The tape in the recorder goes from the list only once it's out, so its recording is kept first
+	if (!info && index == tapeIndex && !tapeOut) {
 		return false;
 	}
 	if (info) {
@@ -3994,8 +4025,6 @@ static bool europeanName(const char* path) {
 // as many as the console has; blank lines, anything after a ;, and lines starting with a # that a hex
 // digit doesn't follow are left out. jzIntv's palette files (#rrggbb or three numbers, ; comments)
 // read the same. A file that's missing or wrong leaves the built-in colours, with a message saying why.
-static bool paletteFromFile;
-
 static int hexDigit(char c) {
 	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
 }
@@ -4109,6 +4138,62 @@ static void giveColors(uint32_t (*color)(int), const char* console) {
 	for (int i = 0; i < 16; i++) {
 		colorLow[i] = (uint8_t) colors[i];
 		colorHigh[i] = (uint8_t) (colors[i] >> 8);
+	}
+}
+
+static uint16_t to565(uint32_t c) {
+	return (uint16_t) ((c >> 19 & 0x1F) << 11 | (c >> 10 & 0x3F) << 5 | (c >> 3 & 0x1F));
+}
+
+// The machine's colours, its own or its palette file's, as the Palette option says (at load, and again
+// when the option changes)
+static void setColors(void) {
+	switch (machine) {
+	case MACHINE_INTV: giveColors(intv.pal ? intvPalColor : intvColor, "intv"); break;
+	// The Jopac's picture goes out through its RGB socket; the others' through their TV encoders
+	case MACHINE_O2: giveColors(o2.console == O2_CONSOLE_JOPAC ? o2RgbColor : o2Color, "o2"); break;
+	case MACHINE_ARC:
+		memcpy(arcColors, arcBuiltIn, sizeof(arcColors));
+		userPalette("arc", arcColors, ARC_COLORS);
+		break;
+	case MACHINE_VC:
+		memcpy(vcColors, vcBuiltIn, sizeof(vcColors));
+		userPalette("vc", vcColors, VC_COLORS);
+		break;
+	case MACHINE_PV:
+		memcpy(pvColors, pvBuiltIn, sizeof(pvColors));
+		userPalette("pv", pvColors, PV_COLORS);
+		break;
+	case MACHINE_CHF:
+		memcpy(chfColors, chfBuiltIn, sizeof(chfColors));
+		userPalette("chf", chfColors, CHF_COLORS);
+		break;
+	case MACHINE_ASTRO:
+		for (unsigned i = 0; i < ASTRO_COLORS; i++) {
+			astroColors[i] = to565(astroPalette[i]);
+		}
+		userPalette("astro", astroColors, ASTRO_COLORS);
+		break;
+	case MACHINE_S2:
+		for (unsigned i = 0; i < S2_COLORS; i++) {
+			s2Colors565[i] = to565(s2Colors(&s2)[i]);
+		}
+		userPalette("s2", s2Colors565, S2_COLORS);
+		break;
+	case MACHINE_SCV:
+		for (unsigned i = 0; i < SCV_COLORS; i++) {
+			scvColors[i] = to565(scvPalette[i]);
+		}
+		userPalette("scv", scvColors, SCV_COLORS);
+		break;
+	case MACHINE_CV:
+		for (unsigned i = 0; i < CV_COLORS; i++) {
+			cvColors[i] = to565(cvPalette[i]);
+		}
+		userPalette("cv", cvColors, CV_COLORS);
+		break;
+	default:
+		break;
 	}
 }
 
@@ -4256,7 +4341,7 @@ static bool loadO2(const struct retro_game_info* game, const uint8_t* data, size
 		setUpTapes(game->path);
 	}
 	// The Jopac's picture goes out through its RGB socket; the others' through their TV encoders
-	giveColors(o2.console == O2_CONSOLE_JOPAC ? o2RgbColor : o2Color, "o2");
+	setColors();
 	return true;
 }
 
@@ -4651,8 +4736,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			machine = MACHINE_INTV;
 			return false;
 		}
-		memcpy(arcColors, arcBuiltIn, sizeof(arcColors));
-		userPalette("arc", arcColors, ARC_COLORS);
+		setColors();
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -4677,8 +4761,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		vcPower(&vc);
 		refreshVcMemory();
-		memcpy(vcColors, vcBuiltIn, sizeof(vcColors));
-		userPalette("vc", vcColors, VC_COLORS);
+		setColors();
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -4721,8 +4804,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		struct retro_memory_map chfMap = { chfRegions, regions };
 		environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &chfMap);
-		memcpy(chfColors, chfBuiltIn, sizeof(chfColors));
-		userPalette("chf", chfColors, CHF_COLORS);
+		setColors();
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -4762,11 +4844,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			return false;
 		}
 		s2Power(&s2);
-		for (unsigned i = 0; i < S2_COLORS; i++) {
-			uint32_t const c = s2Colors(&s2)[i];
-			s2Colors565[i] = (uint16_t) ((c >> 19 & 0x1F) << 11 | (c >> 10 & 0x3F) << 5 | (c >> 3 & 0x1F));
-		}
-		userPalette("s2", s2Colors565, S2_COLORS);
+		setColors();
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -4789,11 +4867,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			machine = MACHINE_INTV;
 			return false;
 		}
-		for (unsigned i = 0; i < CV_COLORS; i++) {
-			uint32_t const c = cvPalette[i];
-			cvColors[i] = (uint16_t) ((c >> 19 & 0x1F) << 11 | (c >> 10 & 0x3F) << 5 | (c >> 3 & 0x1F));
-		}
-		userPalette("cv", cvColors, CV_COLORS);
+		setColors();
 		cvPower(&cv);
 		cvSlideHeld[0] = cvSlideHeld[1] = false;
 		// Where achievements find the RAM: the chip's 128 words, from 0
@@ -4832,11 +4906,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			machine = MACHINE_INTV;
 			return false;
 		}
-		for (unsigned i = 0; i < SCV_COLORS; i++) {
-			uint32_t const c = scvPalette[i];
-			scvColors[i] = (uint16_t) ((c >> 19 & 0x1F) << 11 | (c >> 10 & 0x3F) << 5 | (c >> 3 & 0x1F));
-		}
-		userPalette("scv", scvColors, SCV_COLORS);
+		setColors();
 		bool const pal = optionIs(environ_cb, "arq_clsc_scv_region", "PAL") ||
 			(!optionIs(environ_cb, "arq_clsc_scv_region", "NTSC") && !noGame && europeanName(game->path));
 		scvPower(&scv, pal);
@@ -4926,11 +4996,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			machine = MACHINE_INTV;
 			return false;
 		}
-		for (unsigned i = 0; i < ASTRO_COLORS; i++) {
-			uint32_t const c = astroPalette[i];
-			astroColors[i] = (uint16_t) (((c >> 19) & 0x1F) << 11 | ((c >> 10) & 0x3F) << 5 | ((c >> 3) & 0x1F));
-		}
-		userPalette("astro", astroColors, ASTRO_COLORS);
+		setColors();
 		astroPower(&astro);
 		memset(astroKnob, 0x80, sizeof(astroKnob));
 		astroAimX = astroAimY = -1;
@@ -4960,8 +5026,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			return false;
 		}
 		pvPower(&pv);
-		memcpy(pvColors, pvBuiltIn, sizeof(pvColors));
-		userPalette("pv", pvColors, PV_COLORS);
+		setColors();
 		loaded = true;
 		readOptions();
 		giveDescriptors();
@@ -4989,12 +5054,12 @@ bool retro_load_game(const struct retro_game_info* game) {
 		return true;
 	}
 	struct IntvLayout layout;
+	memset(&layout, 0, sizeof(layout));
 	uint8_t* rom = NULL;
 	size_t romSize = 0;
 	uint8_t* ecs = NULL;
-	if (kcCart) {
-		memset(&layout, 0, sizeof(layout));
-	} else {
+	// (a Keyboard Component cartridge, or a file that couldn't be read, keeps the empty layout)
+	if (!kcCart) {
 		ok = ok && ((unpackedCfg && intvLayoutFromCfg(data, size, unpackedCfg, unpackedCfgSize, &layout, &rom, &romSize)) ||
 			intvLayoutFor(data, size, &layout, &rom, &romSize));
 	}
@@ -5096,7 +5161,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	// The region's read here, as the console's timing can't change while it runs (the TutorVision only
 	// NTSC); and how much GRAM it has
 	intv.console = (uint8_t) (kc ? INTV_CONSOLE_INTV : console);
-	intv.pal = intv.console != INTV_CONSOLE_TUTOR && optionIs(environ_cb, "arq_clsc_intv_region", "PAL");
+	intv.pal = intv.console != INTV_CONSOLE_TUTOR && !kc && (optionIs(environ_cb, "arq_clsc_intv_region", "PAL") ||
+		(!optionIs(environ_cb, "arq_clsc_intv_region", "NTSC") && game && europeanName(game->path)));
 	intv.gramCards = optionIs(environ_cb, "arq_clsc_intv_gram", "256") ? 256 : optionIs(environ_cb, "arq_clsc_intv_gram", "128") ? 128 : 64;
 	ok = ok && intvLoad(&intv, exec, grom, rom, romSize, &layout, ecs, voice) &&
 		(!kc || intvLoadKc(&intv, kc, kcCart ? data : NULL, kcCart ? size : 0));
@@ -5119,7 +5185,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		return false;
 	}
-	giveColors(intv.pal ? intvPalColor : intvColor, "intv");
+	setColors();
 	// Emu-Link, for a program that uses it (or always, or never, as the option says), with the game's files
 	bool const link = optionIs(environ_cb, "arq_clsc_intv_emu_link", "enabled") ||
 		(!optionIs(environ_cb, "arq_clsc_intv_emu_link", "disabled") && intvLinkWanted(&intv));
@@ -5180,6 +5246,11 @@ void retro_unload_game(void) {
 		linkStop();
 		intvUnload(&intv);
 	}
+	// The next game starts with no tapes and nothing of this one's in the achievements' memory
+	tapeCount = 0;
+	tapeIndex = 0;
+	tapeOut = true;
+	memset(achievementMemory, 0, sizeof(achievementMemory));
 	loaded = false;
 	machine = MACHINE_INTV;
 	oskUse(NULL, 0);
@@ -5187,7 +5258,8 @@ void retro_unload_game(void) {
 
 unsigned retro_get_region(void) {
 	bool const pal = machine == MACHINE_O2 ? o2.pal : machine == MACHINE_ARC ? arc.pal : machine == MACHINE_VC ? true
-		: machine == MACHINE_CHF ? chf.pal : machine == MACHINE_S2 ? s2.model == S2_MPT02 : machine == MACHINE_INTV && intv.pal;
+		: machine == MACHINE_CHF ? chf.pal : machine == MACHINE_S2 ? s2.model == S2_MPT02 : machine == MACHINE_SCV ? scv.pal
+		: machine == MACHINE_INTV && intv.pal;
 	return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
