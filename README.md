@@ -136,7 +136,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     `videopacp.zip`, or No-Intro's `[BIOS] Philips Videopac+ (Europe).bin`) and the EF9340/41's
     character set (MAME's `ef9340_1.zip`): Thomson's EF9340 and EF9341, a teletext display of 40
     characters by 24 rows and a service row, with its mosaics, double height and width, blinking,
-    the cursor, boxing, concealing and underlining, and its 2K of extended characters; the 8243 whose
+    the cursor, boxing, concealing and underlining, and its 2K of extended characters, with its busy
+    flag timed as the data sheet has it (the windows its display leaves free); the 8243 whose
     ports pick which of each chip's colours show and which collide with the 8245's objects; the
     cartridge's B pin; and the larger keyboard.
   - The Videopac C52, the French Videopac, as Console says, with its BIOS in the system folder
@@ -920,8 +921,8 @@ says which files the table knows.
 - Odyssey²: the PAL console's character height and sound aren't checked against one; the Chess
   Module is known only from MAME's description of it, and the service test cartridges' LED digits too. The Voice's speech isn't checked against a real
   module, only against MAME's.
-- Videopac+: the EF9340 draws each line as the 8245 does, at its HBLANK, and takes each transfer at
-  once (busy never reads set). One of the 16K board's games stops at times, as MAME notes it does there
+- Videopac+: the EF9340 draws each line as the 8245 does, at its HBLANK, and does each transfer at
+  once; only its busy flag is timed (where its windows fall in the 8245's line is a choice). One of the 16K board's games stops at times, as MAME notes it does there
   too. The C52, the Jopac and the Odyssey³ are known only from MAME's description of them (their
   clocks, the Odyssey³'s picture placing and keyboard), checked against no console; the Jopac's
   colours are the 8245's RGB levels, as MAME has them.

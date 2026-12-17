@@ -242,6 +242,9 @@ struct O2 {
 	// keeps the 8245's colours to where the EF9340 shows a character
 	bool plus, bPin;
 	uint8_t plusCharset[0xA00];
+	// The EF9341's busy flag: the frame's dot at which the EF9340's access automaton takes the transfer or
+	// command last asked for, until when it reads busy (saved after o2Machine on the Videopac+)
+	int32_t plusBusy;
 	// Held: the keyboard's keys (a bit for each column, by row) and the joysticks' bits (O2_*), the one
 	// P20-P22 = 0 picks first, which MAME calls left
 	uint8_t keys[8];
