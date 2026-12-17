@@ -965,7 +965,8 @@ says which files the table knows.
   interfaces were checked by saving a program and loading it back (the box also with a tape made for
   the test). The boards' range switch (moving 6000-7FFF to the
   cartridge's 2000) and the VIPER's keyboard aren't there (nor in MAME: the VIPER's BASIC runs from the
-  keypad); the R&L board is its full 44K, and the Blue RAM's utility, which drives something unknown on
+  keypad; no VIPER manual or schematic was found to give its keys and their codes); the R&L board
+  is its full 44K, and the Blue RAM's utility, which drives something unknown on
   its I/O chip, doesn't start. The sound's noise and vibrato are MAME's, and the palette is MAME's.
   Achievements see the 4K of screen RAM, not a board's.
 - Studio II: the beeper's tone is MAME's 300 Hz (no schematic or measurement was found). The 1861's

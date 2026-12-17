@@ -1035,7 +1035,7 @@ static uint8_t portRead(struct Astro* o, uint16_t port) {
 	case 0x14: case 0x15: case 0x16: case 0x17: return (uint8_t) (o->keypad >> (6 * (p - 0x14)) & 0x3F);
 	case 0x1C: case 0x1D: case 0x1E: case 0x1F: return o->knob[p - 0x1C];
 	case 0x48: case 0x49: case 0x4A:
-		// The VIPER's keyboard (not here) as if no key were pressed
+		// The VIPER's keyboard (not here, note 28) as if no key were pressed
 		return o->board == ASTRO_EXP_VIPER ? 0 : 0xFF;
 	default: return p >= 0x80 && blueRam(o) ? pioRead(o, p & 0x7F) : 0xFF;
 	}
@@ -1458,9 +1458,16 @@ bool astroLoadState(struct Astro* o, const uint8_t* in, size_t size) {
 //     the Lil' WHITE RAM's mirror, and the RAM protect switch. The Blue RAM's INS8154 has its 128 bytes
 //     right after the board's RAM, as those notes say (MAME leaves them out), and the switch doesn't
 //     guard them. The boards' range switch, the VIPER's keyboard and the R&L board's switches for each
-//     2K aren't here (nor in MAME). The VIPER's BASIC reads its keyboard at I/O 48H (bit 6 a key
-//     waiting) and 4AH (its bits, one a read, in bit 0): those read 0 with the VIPER in, no key waiting,
-//     as MAME's unmapped ports read; else the BASIC waits for ever for a key that isn't let go. Which
+//     2K aren't here (nor in MAME). The VIPER's keyboard isn't here either: no document of the VIPER
+//     System 1 (manual, schematic) was at hand, so its keys, their layout and codes aren't known. Its
+//     BASIC's routine (at 3BD6 in the cartridge's image) shows only how it's read: I/O 48H's bit 6 set
+//     while a key is waiting; then nine reads of 4AH, each giving one bit in bit 0, the first eight a
+//     code from its lowest bit and the ninth a flag kept with it; a write to C0H after (and after the
+//     bit falls again) to let it go. The code looks like ASCII (20H and over taken as typed; under 20H
+//     through a table, which keeps 0DH and turns 08H into 1FH). That isn't enough to say which keys
+//     there are, what each sends or what the ninth bit is, so 48H-4AH read 0 with the
+//     VIPER in, no key waiting, as MAME's unmapped ports read; else the BASIC waits for ever for a key
+//     that isn't let go. Its BASIC is typed on the keypad, as the other BASICs are. Which
 //     board Auto gives a cartridge is a choice: the 32K Blue RAM for the Blue RAM's BASICs, the VIPER
 //     for its BASIC, the R&L board for the two games that call the BIOS before setting their stack
 //     pointer (the call's return goes to FFFF).
