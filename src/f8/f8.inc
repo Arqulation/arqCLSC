@@ -14,6 +14,13 @@
 //   F8_VECTOR(m)          the 16-bit address the interrupting 3851 or 3853 puts out when the CPU
 //                         acknowledges it (its low byte with ROMC 0F, its high byte with 13); its call is
 //                         the acknowledgment, after which the device drops its request
+// and may define, for a machine whose 3851 PSUs sit beside a 3852 DMI or 3853 SMI (see note 9):
+//   F8_XDC_SWAPS(m)       nonzero if a 3852 or 3853 holds a DC1 for XDC to swap with its DC0 (else
+//                         XDC changes nothing; the default, 1, swaps)
+//   F8_DATA_READ(m, c)    the byte memory gives at the data counters, c's dc0 (the 3852's or 3853's)
+//                         and dc0p (the 3851s'); the default reads F8_READ at dc0
+//   F8_DC0_BUS(m, c)      the DC0 the devices put on the data bus for LR Q,DC and LR H,DC; the default
+//                         dc0
 // and gets F8_NAME(Step)(m, c), which runs one instruction, takes an interrupt after it if one is due, and
 // gives the clock periods they took, F8_NAME(Reset)(c), which does what EXT RES (or power on) does and gives
 // its clock periods, and F8_NAME(Loaded)(c) to call after a save state is put back into c (a crafted one
@@ -51,6 +58,16 @@
 
 #include <stdbool.h>
 
+#ifndef F8_XDC_SWAPS
+#define F8_XDC_SWAPS(m) ((void) (m), 1)
+#endif
+#ifndef F8_DATA_READ
+#define F8_DATA_READ(m, c) F8_READ((m), (c)->dc0)
+#endif
+#ifndef F8_DC0_BUS
+#define F8_DC0_BUS(m, c) ((void) (m), (c)->dc0)
+#endif
+
 #define F8_SHORT 4
 #define F8_LONG 6
 // The 16-bit value of two scratchpad bytes, upper first
@@ -65,11 +82,17 @@ static inline uint8_t F8_NAME(Fetch)(F8_BUS* m, struct F8* c) {
 	return v;
 }
 
-// The byte at DC0, which then counts on (ROMC 02, a long cycle)
+// The byte at DC0, which then counts on (ROMC 02, a long cycle), in every device
 static inline uint8_t F8_NAME(Data)(F8_BUS* m, struct F8* c) {
-	uint8_t const v = (uint8_t) F8_READ(m, c->dc0);
+	uint8_t const v = (uint8_t) F8_DATA_READ(m, c);
 	c->dc0 = (uint16_t) (c->dc0 + 1);
+	c->dc0p = (uint16_t) (c->dc0p + 1);
 	return v;
+}
+
+// DC0 loaded, in every device alike (ROMC 16 and 19, 11 and 0E)
+static inline void F8_NAME(LoadDc0)(struct F8* c, uint16_t v) {
+	c->dc0 = c->dc0p = v;
 }
 
 // The status from an ALU result v: Z if it's 0, S the complement of its bit 7, O and C as given; ICB kept
@@ -257,24 +280,28 @@ static inline int F8_NAME(Step)(F8_BUS* m, struct F8* c) {
 			c->pc0 = F8_PAIR(c, F8_QU);
 			clocks = 2 * F8_LONG;
 			break;
-		case 0x0E: // LR Q,DC: DC0's upper byte into QU (ROMC 06), its lower into QL (09)
-			c->r[F8_QU] = (uint8_t) (c->dc0 >> 8);
-			c->r[F8_QL] = (uint8_t) c->dc0;
+		case 0x0E: { // LR Q,DC: DC0's upper byte into QU (ROMC 06), its lower into QL (09)
+			uint16_t const dc = (uint16_t) F8_DC0_BUS(m, c);
+			c->r[F8_QU] = (uint8_t) (dc >> 8);
+			c->r[F8_QL] = (uint8_t) dc;
 			clocks = 2 * F8_LONG;
 			break;
+		}
 		case 0x0F: // LR DC,Q: QU into DC0's upper byte (ROMC 16), QL into its lower (19)
-			c->dc0 = F8_PAIR(c, F8_QU);
+			F8_NAME(LoadDc0)(c, F8_PAIR(c, F8_QU));
 			clocks = 2 * F8_LONG;
 			break;
 		case 0x10: // LR DC,H (ROMC 16, 19)
-			c->dc0 = F8_PAIR(c, F8_HU);
+			F8_NAME(LoadDc0)(c, F8_PAIR(c, F8_HU));
 			clocks = 2 * F8_LONG;
 			break;
-		case 0x11: // LR H,DC (ROMC 06, 09)
-			c->r[F8_HU] = (uint8_t) (c->dc0 >> 8);
-			c->r[F8_HL] = (uint8_t) c->dc0;
+		case 0x11: { // LR H,DC (ROMC 06, 09)
+			uint16_t const dc = (uint16_t) F8_DC0_BUS(m, c);
+			c->r[F8_HU] = (uint8_t) (dc >> 8);
+			c->r[F8_HL] = (uint8_t) dc;
 			clocks = 2 * F8_LONG;
 			break;
+		}
 		case 0x12: // SR 1, a 0 shifted in
 			F8_NAME(Logic)(c, (uint8_t) (c->a >> 1));
 			break;
@@ -291,9 +318,11 @@ static inline int F8_NAME(Step)(F8_BUS* m, struct F8* c) {
 			c->a = F8_NAME(Data)(m, c);
 			clocks = F8_LONG;
 			break;
-		case 0x17: // ST: the accumulator to DC0, which counts on (ROMC 05)
+		case 0x17: // ST: the accumulator to DC0, which counts on (ROMC 05); a 3851 holds only ROM, so the
+			// write goes to the 3852's or 3853's DC0
 			F8_WRITE(m, c->dc0, c->a);
 			c->dc0 = (uint16_t) (c->dc0 + 1);
+			c->dc0p = (uint16_t) (c->dc0p + 1);
 			clocks = F8_LONG;
 			break;
 		case 0x18: // COM
@@ -386,19 +415,20 @@ static inline int F8_NAME(Step)(F8_BUS* m, struct F8* c) {
 			(void) F8_NAME(Fetch)(m, c);
 			uint8_t const lower = (uint8_t) F8_READ(m, c->pc0);
 			(void) F8_NAME(Fetch)(m, c);
-			c->dc0 = (uint16_t) (upper << 8 | lower);
+			F8_NAME(LoadDc0)(c, (uint16_t) (upper << 8 | lower));
 			clocks = 2 * F8_LONG + 2 * F8_SHORT;
 			break;
 		}
 		case 0x2B: // NOP
 			break;
-		case 0x2C: { // XDC (ROMC 1D)
-			uint16_t const dc0 = c->dc0;
-			c->dc0 = c->dc1;
-			c->dc1 = dc0;
+		case 0x2C: // XDC (ROMC 1D): a 3852's or 3853's DC0 and DC1 swapped; a 3851's DC0 kept
+			if (F8_XDC_SWAPS(m)) {
+				uint16_t const dc0 = c->dc0;
+				c->dc0 = c->dc1;
+				c->dc1 = dc0;
+			}
 			clocks = F8_SHORT;
 			break;
-		}
 		case 0x88: // AM (ROMC 02, as for the rest of 88-8D)
 			c->a = F8_NAME(Add)(c, c->a, F8_NAME(Data)(m, c), 0);
 			clocks = F8_LONG;
@@ -423,8 +453,9 @@ static inline int F8_NAME(Step)(F8_BUS* m, struct F8* c) {
 			(void) F8_NAME(Add)(c, F8_NAME(Data)(m, c), (uint8_t) ~c->a, 1);
 			clocks = F8_LONG;
 			break;
-		case 0x8E: // ADC: the accumulator, as a signed number, added to DC0 (ROMC 0A)
+		case 0x8E: // ADC: the accumulator, as a signed number, added to DC0 (ROMC 0A), in every device
 			c->dc0 = (uint16_t) (c->dc0 + c->a - ((c->a & 0x80u) << 1));
+			c->dc0p = (uint16_t) (c->dc0p + c->a - ((c->a & 0x80u) << 1));
 			clocks = F8_LONG;
 			break;
 		case 0x8F: // BR7: taken unless ISAR's low digit is 7, with no cycle to test first
@@ -471,9 +502,13 @@ static inline int F8_NAME(Step)(F8_BUS* m, struct F8* c) {
 // 8. Reset keeps the accumulator, W's other bits, ISAR, the scratchpad, DC0 and DC1, which the manuals
 //    don't name, and gives the 14 periods of the sequence (S 1C, L 08, S 00); it is the moment EXT RES
 //    goes high again (the idle while it's held low isn't modelled). MAME's reset counts only the fetch.
-// 9. One DC0 for every device: XDC swaps it with DC1 as a 3852 or 3853 does. A 3851 has no DC1 and keeps
-//    its DC0 through XDC (the Guide, 2.6.2 and 6.41), so two devices could answer one address; that isn't
-//    followed. MAME the same.
+// 9. Two DC0s: the 3852's or 3853's (dc0, with its DC1) and the 3851 PSUs' (dc0p), which move in step
+//    but for XDC: a 3851 has no DC1 and keeps its DC0 through it (the Guide, 2.6.2 and 6.41). A machine
+//    with no 3852 or 3853 has no DC1 at all, and XDC changes nothing (F8_XDC_SWAPS 0). After XDC the two
+//    DC0s can differ, and each device answers a memory read at its own DC0 when that's in its address
+//    space, and puts its own DC0 on the bus for LR Q,DC and LR H,DC (the Guide's warning in 2.6.2): the
+//    machine decides what that gives (F8_DATA_READ, F8_DC0_BUS). ST writes at dc0, the 3851s holding
+//    only ROM. MAME keeps one DC0, swapped by XDC on every machine.
 // 10. The I/O macros carry the accumulator's bytes; the pins' inversion and the latch ORed into an input
 //    are the machine's (the Guide's 6.16 example, port 10's pins at C8 giving 37, is a machine's
 //    complement). MAME leaves them to its machines too.
@@ -483,5 +518,8 @@ static inline int F8_NAME(Step)(F8_BUS* m, struct F8* c) {
 
 #undef F8_SHORT
 #undef F8_LONG
+#undef F8_XDC_SWAPS
+#undef F8_DATA_READ
+#undef F8_DC0_BUS
 #undef F8_PAIR
 #undef F8_ISAR_STEP

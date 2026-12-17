@@ -332,8 +332,41 @@ static unsigned plusExtended(uint8_t a, uint8_t b, unsigned row) {
 	return address;
 }
 
+// The EF9340's timing for the busy flag (the data sheet's): a window is 4 of its clocks (8 dots) and a
+// line 56 of them, window 12 starting where its picture does (15 dots into the 8245's line); its display
+// automaton holds the RAMs from window 12 to before window 52 on the lines it shows, while R's bit 0 is
+// set, and its access automaton looks at the mailbox at every fourth window's start when the RAMs are
+// free to it. The lines the 8245 has past 56 windows fall to window 55.
+enum { PLUS_WINDOW = 8, PLUS_WINDOWS = 56, PLUS_SHOWN_FROM = 12, PLUS_SHOWN_TO = 52, PLUS_SLOT = 4 };
+
+// An access to TB (or a command) sets busy until the access automaton next reads the mailbox
+static void plusAccess(struct O2* o) {
+	const struct Timing* const t = timing(o);
+	const struct O2Plus* const p = &o->m.plus;
+	int const top = o->console == O2_CONSOLE_ODYSSEY3 ? 15 : 5;
+	int const shownLines = (p->r & 0x40) ? 250 : 210;
+	// The EF9340's line and dot within it: its window 0 starts 81 dots before the 8245's line
+	int32_t const lead = PLUS_SHOWN_FROM * PLUS_WINDOW - 15;
+	int32_t line = (o->m.dot + lead) / t->lineDots;
+	int32_t const at = (o->m.dot + lead) % t->lineDots;
+	int window = (at / PLUS_WINDOW < PLUS_WINDOWS ? at / PLUS_WINDOW : PLUS_WINDOWS - 1) / PLUS_SLOT * PLUS_SLOT + PLUS_SLOT;
+	for (;;) {
+		if (window >= PLUS_WINDOWS) {
+			window = 0;
+			line++;
+		}
+		bool const shown = (p->r & 0x01) && line - top >= 0 && line - top < shownLines;
+		if (!shown || window < PLUS_SHOWN_FROM || window >= PLUS_SHOWN_TO) {
+			break;
+		}
+		window = PLUS_SHOWN_TO;
+	}
+	o->plusBusy = line * t->lineDots + window * PLUS_WINDOW - lead;
+}
+
 // The EF9341's two registers by its pins: C/T (1 for the command register pair) and B/A (1 for TB); a
-// write to TB starts what it asks for: a command, or a transfer to or from the RAMs by the mode
+// write to TB starts what it asks for: a command, or a transfer to or from the RAMs by the mode. What it
+// asks for is done at once, the busy flag only timed (see the notes)
 static void plusWrite(struct O2* o, unsigned command, unsigned b, uint8_t value) {
 	struct O2Plus* const p = &o->m.plus;
 	if (!b) {
@@ -341,6 +374,7 @@ static void plusWrite(struct O2* o, unsigned command, unsigned b, uint8_t value)
 		return;
 	}
 	p->tb = value;
+	plusAccess(o);
 	if (command) {
 		switch (value & 0xE0) {
 		case 0x00: // Begin row: column 0 of TA's row
@@ -389,17 +423,18 @@ static void plusWrite(struct O2* o, unsigned command, unsigned b, uint8_t value)
 	}
 }
 
-// Reads: TA, TB, the status (bit 7 busy, never here: each transfer is done at once) and 0; a read of TB
-// gives it and then starts a read from the RAMs by the mode, into TA and TB
+// Reads: TA, TB, the status (bit 7 busy) and 0; a read of TB gives it and then starts a read from the
+// RAMs by the mode, into TA and TB
 static uint8_t plusRead(struct O2* o, unsigned command, unsigned b) {
 	struct O2Plus* const p = &o->m.plus;
 	if (command) {
-		return 0;
+		return !b && o->m.dot < o->plusBusy ? 0x80 : 0;
 	}
 	if (!b) {
 		return p->ta;
 	}
 	uint8_t const value = p->tb;
+	plusAccess(o);
 	unsigned const at = plusAddress(p->x, p->y);
 	switch (p->mode & 0xE0) {
 	case 0x20: // Read, then the next column
@@ -1232,6 +1267,7 @@ void o2Power(struct O2* o) {
 	// The 8243's ports start high
 	o->m.plus.mixPlus = o->m.plus.mix8245 = 0xFF;
 	o->dotFraction = 0;
+	o->plusBusy = 0;
 	memset(&o->led, 0, sizeof(o->led));
 	o2ChessPower(o);
 	o2ComputerPower(o);
@@ -1292,6 +1328,9 @@ static inline __attribute__((always_inline)) void runFrame(struct O2* o, bool fr
 		voiceRun(o, frame);
 	}
 	m->dot -= frame;
+	if (o->plus) {
+		o->plusBusy = o->plusBusy > frame ? o->plusBusy - frame : 0;
+	}
 	// The modules' clocks (each runs only when it's plugged in)
 	if (o->speech) {
 		m->voice.dot -= frame;
@@ -1322,7 +1361,8 @@ static const char stateMagic[8] = { 'A', 'R', 'Q', 'O', '2', 'S', 'T', '2' };
 // on the consoles that have them (so the others' states are as they were)
 size_t o2StateSize(const struct O2* o) {
 	return sizeof(stateMagic) + sizeof(struct O2Machine) + (o->console == O2_CONSOLE_JOPAC ? sizeof(o->dotFraction) : 0) +
-		(o->computerRom ? sizeof(o->computer) : 0) + (o->computerHigh ? 0x4000 : 0) + (o->ledDigits ? sizeof(o->led) : 0);
+		(o->computerRom ? sizeof(o->computer) : 0) + (o->computerHigh ? 0x4000 : 0) + (o->ledDigits ? sizeof(o->led) : 0) +
+		(o->plus ? sizeof(o->plusBusy) : 0);
 }
 
 void o2SaveState(const struct O2* o, uint8_t* out) {
@@ -1343,6 +1383,10 @@ void o2SaveState(const struct O2* o, uint8_t* out) {
 	}
 	if (o->ledDigits) {
 		memcpy(out, &o->led, sizeof(o->led));
+		out += sizeof(o->led);
+	}
+	if (o->plus) {
+		memcpy(out, &o->plusBusy, sizeof(o->plusBusy));
 	}
 }
 
@@ -1367,12 +1411,20 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 	}
 	if (o->ledDigits) {
 		memcpy(&o->led, more, sizeof(o->led));
+		more += sizeof(o->led);
+	}
+	if (o->plus) {
+		memcpy(&o->plusBusy, more, sizeof(o->plusBusy));
 	}
 	o2CpuLoaded(&o->m.cpu);
 	o2VoiceLoaded(&o->m.voice.chip);
 	int32_t const frame = o2FrameDots(o);
 	if (o->m.dot < 0 || o->m.dot >= frame) {
 		o->m.dot = 0;
+	}
+	// Busy lasts at most 44 windows, less than two lines
+	if (o->plusBusy < 0 || o->plusBusy > o->m.dot + 2 * timing(o)->lineDots) {
+		o->plusBusy = 0;
 	}
 	uint32_t add, threshold;
 	voiceRate(o, &add, &threshold);
@@ -1408,8 +1460,15 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 //   differ: the data sheet has a delimiter at a boxing zone's border show half of itself and underline
 //   every alphanumeric character, extended ones too; MAME shows all or none of it and underlines only
 //   the built-in ones: as the data sheet. It has the blink at "0.5 Hz"; MAME turns its phase every 25
-//   frames at 50 Hz (a 1 Hz cycle): as MAME, the figure being unclear. A transfer is done at once
-//   (MAME too), so busy never reads set.
+//   frames at 50 Hz (a 1 Hz cycle): as MAME, the figure being unclear. The busy flag (the status's bit
+//   7) is timed as the data sheet has it: set by a command or a TB access, it reads set until the
+//   EF9340's access automaton takes the mailbox, which it looks at every four windows (8 dots each)
+//   when the display automaton doesn't hold the RAMs: at most 4 windows with the display off, 44 while
+//   it draws a line (from window 12 to 52). Where the windows fall in the 8245's line is taken from
+//   where the picture starts (window 12 at 15 dots in); the data sheet gives no tie to the 8245. What
+//   was asked is still done at once (MAME does all at once, busy never set), so a game that doesn't
+//   wait for busy to fall gets what it wrote rather than a transfer lost, which no game here is known
+//   to rely on; the time it waits is now the console's.
 // - The board of Videopac 31 and 40 (O2_BOARD_DATA) is known only from MAME's 4in1.cpp: no document
 //   or other source has it. So are the 16K board (rally.cpp), with how the 12K dumps sit on it (MAME's
 //   software list loads them at $0000 and again at $1000), and the 12K homebrew's (ktaa.cpp).

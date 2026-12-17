@@ -117,6 +117,10 @@ static struct Scv scv;
 static uint16_t scvColors[SCV_COLORS];
 static struct Cv cv;
 static uint16_t cvColors[CV_COLORS];
+// The Cassette Vision's light gun: whether one is in its connector and on what (the pointer or the light
+// gun), whether its cross is drawn, and where it points (-1 off the picture)
+static bool cvGun = true, cvGunGun, cvCrosshair = true;
+static int cvAimX = -1, cvAimY = -1;
 // The console the game is for
 static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF, MACHINE_ASTRO, MACHINE_S2, MACHINE_VX, MACHINE_SCV, MACHINE_CV } machine;
 static bool loaded;
@@ -327,6 +331,15 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Shows a cross where the light pen points, as a mouse or a touch can't be seen the way a pen in the "
 		"hand is.",
 		NULL, "input_guns", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_clsc_cv_gun", "Light Gun", NULL,
+		"What's in the console's gun connector. Pointer: the mouse or touchscreen, the trigger pulled while the "
+		"button is held or the screen touched. Light Gun: the gun. Off: nothing.",
+		NULL, "input_guns", { { "pointer", "Pointer" }, { "lightgun", "Light Gun" }, { "disabled", "Off" }, { NULL, NULL } },
+		"pointer" },
+	{ "arq_clsc_cv_crosshair", "Light Gun Crosshair", NULL,
+		"Shows a cross where the light gun points, as a mouse or a touch can't be seen the way a gun in the "
+		"hand is.",
+		NULL, "input_guns", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ "arq_clsc_intv_emu_link", "Emu-Link", NULL,
 		"Lets a homebrew program made for jzIntv's Emu-Link ask the emulator for things a console can't give: "
 		"which emulator it is, the controllers, and files kept in \"<game> (Emu-Link)\" in the save folder. "
@@ -361,7 +374,7 @@ static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The console's model and region, its add-ons and expansion RAM, and its memory at power on." },
 	{ "video", "Video", "Palettes, the VC 4000's background, and the Vectrex's resolution, lines, 3D imager pictures and overlays." },
 	{ "input", "Input", "Which controller plays first, the Intellivision's keypad, the Vectrex's controller ports and the on-screen keypad." },
-	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's and the Astrocade's light pens." },
+	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's and the Astrocade's light pens and the Cassette Vision's light gun." },
 	{ "media", "Media and Saves", "The Intellivision's Emu-Link and the files it keeps." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
 	{ NULL, NULL, NULL },
@@ -388,7 +401,12 @@ static bool showOptions(void) {
 			(!strncmp(d->key, "arq_clsc_scv_", 13) && machine != MACHINE_SCV) ||
 			(!strncmp(d->key, "arq_clsc_vx_", 12) && machine != MACHINE_VX) ||
 			(!strncmp(d->key, "arq_clsc_vc_", 12) && machine != MACHINE_VC) ||
-			(!strncmp(d->key, "arq_clsc_astro_", 15) && machine != MACHINE_ASTRO))) {
+			(!strncmp(d->key, "arq_clsc_astro_", 15) && machine != MACHINE_ASTRO) ||
+			(!strncmp(d->key, "arq_clsc_cv_", 12) && machine != MACHINE_CV))) {
+			show = false;
+		}
+		// The Cassette Vision's crosshair only with its light gun
+		if (!strcmp(d->key, "arq_clsc_cv_crosshair") && optionIs(environ_cb, "arq_clsc_cv_gun", "disabled")) {
 			show = false;
 		}
 		// The on-screen keypad only on a console with keys beyond the pad's
@@ -1041,6 +1059,23 @@ static void giveDescriptors(void) {
 		for (size_t i = 0; i < sizeof(consoleButtons) / sizeof(*consoleButtons); i++) {
 			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, consoleButtons[i].id, consoleButtons[i].name };
 		}
+		if (cvGun) {
+			static const struct {
+				unsigned device, id;
+				const char* name;
+			} gunInputs[] = {
+				{ RETRO_DEVICE_POINTER, RETRO_DEVICE_ID_POINTER_X, "Light Gun X" },
+				{ RETRO_DEVICE_POINTER, RETRO_DEVICE_ID_POINTER_Y, "Light Gun Y" },
+				{ RETRO_DEVICE_POINTER, RETRO_DEVICE_ID_POINTER_PRESSED, "Light Gun Trigger" },
+				{ RETRO_DEVICE_LIGHTGUN, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X, "Light Gun X" },
+				{ RETRO_DEVICE_LIGHTGUN, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y, "Light Gun Y" },
+				{ RETRO_DEVICE_LIGHTGUN, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER, "Light Gun Trigger" },
+			};
+			for (size_t i = 0; i < sizeof(gunInputs) / sizeof(*gunInputs); i++) {
+				descriptors[count++] = (struct retro_input_descriptor) { 0, gunInputs[i].device, 0, gunInputs[i].id,
+					gunInputs[i].name };
+			}
+		}
 		giveWith(descriptors, count);
 		return;
 	}
@@ -1295,6 +1330,17 @@ static void readOptions(void) {
 	// The resolution is read when a game loads only: the picture is part of the state, so a change during
 	// play would change the state's size under rewind, run-ahead and netplay
 	// Off unless chosen, as when the frontend gives no value
+	// The Cassette Vision's gun on the pointer unless chosen otherwise
+	bool const gun = !optionIs(environ_cb, "arq_clsc_cv_gun", "disabled");
+	cvGunGun = optionIs(environ_cb, "arq_clsc_cv_gun", "lightgun");
+	cvCrosshair = !optionIs(environ_cb, "arq_clsc_cv_crosshair", "disabled");
+	if (gun != cvGun) {
+		cvGun = gun;
+		cvAimX = cvAimY = -1;
+		if (loaded && machine == MACHINE_CV) {
+			giveDescriptors();
+		}
+	}
 	astroPenGun = optionIs(environ_cb, "arq_clsc_astro_pen", "lightgun");
 	bool const pen = astroPenGun || optionIs(environ_cb, "arq_clsc_astro_pen", "pointer");
 	astroCrosshair = !optionIs(environ_cb, "arq_clsc_astro_crosshair", "disabled");
@@ -2363,8 +2409,11 @@ static void runChf(void) {
 // its right side (the other lever, Push 3 and 4, the upper and lower right knobs); controller 1's Start,
 // Select and X are start, select and option, and L and R move the slide switch a step. The knobs and the
 // slide stay where they're left, in the states (as the frontend's inputs aren't), with whether L and R
-// were held, so a run-ahead or netplay replay moves the slide on the same frame.
+// were held, so a run-ahead or netplay replay moves the slide on the same frame. The light gun in the
+// console's connector is the pointer or the light gun (port 1's), as the Light Gun option has it.
 static bool cvSlideHeld[2];
+static bool aimPen(bool gun, int width, int height, int* aimX, int* aimY, bool* down);
+static void drawCrosshair(int width, int height, int aimX, int aimY, bool down);
 static void runCv(void) {
 	static const uint16_t lever[2][2] = { { CV_LEVER1_LEFT, CV_LEVER1_RIGHT }, { CV_LEVER2_LEFT, CV_LEVER2_RIGHT } };
 	static const uint16_t push[2][2] = { { CV_PUSH1, CV_PUSH2 }, { CV_PUSH3, CV_PUSH4 } };
@@ -2397,6 +2446,15 @@ static void runCv(void) {
 		}
 		cvSlideHeld[i] = now;
 	}
+	// The light gun: where it points as the beam passes, and its trigger
+	bool gunDown = false;
+	if (cvGun) {
+		(void) aimPen(cvGunGun, CV_WIDTH, CV_HEIGHT, &cvAimX, &cvAimY, &gunDown);
+	}
+	cv.gun = cvGun;
+	cv.gunX = cvGun ? cvAimX : -1;
+	cv.gunY = cvGun ? cvAimY : -1;
+	cv.gunTrigger = gunDown;
 	oskApply();
 	cvRunFrame(&cv);
 	if (cv.soundFrames) {
@@ -2411,6 +2469,9 @@ static void runCv(void) {
 	}
 	for (unsigned i = 0; i < CV_WIDTH * CV_HEIGHT; i++) {
 		video[i] = cvColors[cv.picture[i] % CV_COLORS];
+	}
+	if (cvGun && cvCrosshair) {
+		drawCrosshair(CV_WIDTH, CV_HEIGHT, cvAimX, cvAimY, gunDown);
 	}
 	oskDrawOn(CV_WIDTH, CV_HEIGHT);
 	video_cb(video, CV_WIDTH, CV_HEIGHT, CV_WIDTH * sizeof(uint16_t));
@@ -4927,6 +4988,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		setColors();
 		cvPower(&cv);
 		cvSlideHeld[0] = cvSlideHeld[1] = false;
+		cvAimX = cvAimY = -1;
 		// Where achievements find the RAM: the chip's 128 words, from 0
 		static struct retro_memory_descriptor cvRegion;
 		cvRegion = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, cv.m.ram, 0, 0, 0, 0, sizeof(cv.m.ram), NULL };

@@ -355,6 +355,7 @@ int main(void) {
 		PROGRAM(0x0100, 0x2A, 0x23, 0x17);
 		check("DCI cycles", step(), 24);
 		check("DCI 2317", cpu.dc0, 0x2317);
+		check("DCI the PSUs' DC0", cpu.dc0p, 0x2317);
 		check("DCI PC0", cpu.pc0, 0x0103);
 		check("DCI reads", bench.reads, 5);
 		static const uint16_t dciReads[5] = { 0x0100, 0x0101, 0x0101, 0x0102, 0x0102 };
@@ -543,10 +544,11 @@ int main(void) {
 		check("ST keeps W", cpu.w, 0x0F);
 		// 6.41 XDC
 		PROGRAM(0x0100, 0x2C, 0x2C);
-		cpu.dc0 = 0xABCD, cpu.dc1 = 0x1234;
+		cpu.dc0 = 0xABCD, cpu.dc1 = 0x1234, cpu.dc0p = 0xABCD;
 		check("XDC cycles", step(), 8);
 		check("XDC DC0", cpu.dc0, 0x1234);
 		check("XDC DC1", cpu.dc1, 0xABCD);
+		check("XDC keeps the PSUs' DC0", cpu.dc0p, 0xABCD);
 		step();
 		check("XDC again DC0", cpu.dc0, 0xABCD);
 		// 6.42 XI, 6.43 XM, 6.44 XS

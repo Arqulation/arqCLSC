@@ -28,9 +28,9 @@ struct F8 {
 	// The program counter, the stack register, the data counter and the auxiliary data counter. These
 	// aren't on the 3850: each 3851 PSU, 3852 DMI and 3853 SMI keeps its own, and every ROMC state that
 	// changes them changes them all alike, so they move in step and one copy stands for all. The one
-	// exception: a 3851 has no DC1 and ignores XDC, so after XDC its DC0 differs from a 3853's; this copy
-	// follows the 3853's (see the notes in f8.inc).
-	uint16_t pc0, pc1, dc0, dc1;
+	// exception: a 3851 has no DC1 and ignores XDC, so after XDC its DC0 differs from a 3852's or
+	// 3853's. dc0 and dc1 are the 3852's or 3853's, dc0p the 3851s' DC0 (see the notes in f8.inc).
+	uint16_t pc0, pc1, dc0, dc1, dc0p;
 	// Nothing more: Step runs whole instructions, taking an interrupt within the same call, so nothing
 	// from the middle of one is kept.
 };

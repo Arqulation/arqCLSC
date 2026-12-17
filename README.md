@@ -143,7 +143,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     `videopacp.zip`, or No-Intro's `[BIOS] Philips Videopac+ (Europe).bin`) and the EF9340/41's
     character set (MAME's `ef9340_1.zip`): Thomson's EF9340 and EF9341, a teletext display of 40
     characters by 24 rows and a service row, with its mosaics, double height and width, blinking,
-    the cursor, boxing, concealing and underlining, and its 2K of extended characters; the 8243 whose
+    the cursor, boxing, concealing and underlining, and its 2K of extended characters, with its busy
+    flag timed as the data sheet has it (the windows its display leaves free); the 8243 whose
     ports pick which of each chip's colours show and which collide with the 8245's objects; the
     cartridge's B pin; and the larger keyboard.
   - The Videopac C52, the French Videopac, as Console says, with its BIOS in the system folder
@@ -231,7 +232,9 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     picture's line count, with the beeper's decay; the hand controllers' eight ways and the console's
     four buttons.
   - Cartridges of 2K to 6K, the 2102 RAM on two of them, the 2K of RAM at 2800 that the chess cartridge
-    and homebrew games have, and the multicart's banks. NTSC (60 frames a second) or PAL (50), by the
+    and homebrew games have, and the multicart's banks; the 3853 SMI on the cartridges that carry one
+    (the 4K ones, those with RAM, and homebrew), with its timer and interrupt, and XDC as the parts
+    have it (the 3853's two data counters swapped, the PSUs' one kept). NTSC (60 frames a second) or PAL (50), by the
     cartridge, its name or the option.
 - Astrocade games (`.bin`, known by the CRCs of MAME's list, or by a folder or name that says
   `astrocade`, `astrocde` or `bally`), and the BIOS's own four; its BIOS goes in the system folder:
@@ -329,7 +332,11 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     notes on it: its instructions at 1.43 MHz, one a clock; its 75 dots across and 239 lines
     (interlaced), the sprites' patterns with their bent and repeated rows, the line buffers, the
     colours and the background; its two square-wave tones; the console's push buttons, levers, knobs
-    and slide switch, wired to the chip as each cartridge wires them.
+    and slide switch, wired to the chip as each cartridge wires them; the light gun in the console's
+    connector, on the mouse, the touchscreen or a light gun, for the cartridge that reads it (its
+    latch catching the beam as it passes where the gun points). The uPD778's cartridge carries its
+    own reverberating circuit on the chip's REV pin, charged by the push buttons, which is modelled;
+    the uPD774 runs as the uPD777, as nothing tells them apart.
 - Super Cassette Vision games (`.bin`, or MAME's sets, those in two parts put together; known by the
   CRCs of MAME's list, or a folder or name that says `scv` or `super cassette vision`); its ROMs go in
   the system folder: MAME's `scv.zip`, or `upd7801g.s01`, `epochtv.chr.s02` and `upd1771c-017.s03`
@@ -511,7 +518,10 @@ On the Cassette Vision, each controller is one side of the console:
 | Start, Select, X (controller 1) | Start, select and option |
 | L, R (controller 1) | Move the slide switch a step left or right |
 
-The knobs and the slide switch stay where they're left, and are kept in the save states.
+The knobs and the slide switch stay where they're left, and are kept in the save states. With Light Gun
+set to Pointer (the default) or Light Gun, a light gun is in the console's connector: the mouse or the
+touchscreen (its trigger pulled while the button is held or the screen touched), or the light gun with
+its trigger; a crosshair shows where it points (Light Gun Crosshair). Only one cartridge reads it.
 
 On the Super Cassette Vision, controller 1 also has the console's keypad and Pause button:
 
@@ -596,6 +606,8 @@ netplay see the same.
 | | Light Pen Crosshair (Vectrex) | On, Off |
 | | Light Pen (Astrocade) | Off, Pointer, Light Gun (no cartridge is known to want one) |
 | | Light Pen Crosshair (Astrocade) | On, Off |
+| | Light Gun (Cassette Vision) | Pointer, Light Gun, Off |
+| | Light Gun Crosshair (Cassette Vision) | On, Off |
 | Media and Saves | Emu-Link (Intellivision) | Auto, On, Off (Auto: on for a program that makes Emu-Link's calls; Off: SIN does nothing, as on the console; applies on restart) |
 | Advanced | Channel Selection | Off, On (shows a switch for each sound channel: the Intellivision's A, B and C; the Vectrex's A, B and C, each with the noise mixed into it; the Astrocade's three tones and noise) |
 | | ECS Channel A, B, C and Intellivoice (Intellivision) | On, Off (switches under Channel Selection: the ECS's PSG's channels with the ECS in, the Intellivoice's speech with it in) |
@@ -925,8 +937,8 @@ says which files the table knows.
 - Odyssey²: the PAL console's character height and sound aren't checked against one; the Chess
   Module is known only from MAME's description of it, and the service test cartridges' LED digits too. The Voice's speech isn't checked against a real
   module, only against MAME's.
-- Videopac+: the EF9340 draws each line as the 8245 does, at its HBLANK, and takes each transfer at
-  once (busy never reads set). One of the 16K board's games stops at times, as MAME notes it does there
+- Videopac+: the EF9340 draws each line as the 8245 does, at its HBLANK, and does each transfer at
+  once; only its busy flag is timed (where its windows fall in the 8245's line is a choice). One of the 16K board's games stops at times, as MAME notes it does there
   too. The C52, the Jopac and the Odyssey³ are known only from MAME's description of them (their
   clocks, the Odyssey³'s picture placing and keyboard), checked against no console; the Jopac's
   colours are the 8245's RGB levels, as MAME has them.
@@ -958,8 +970,11 @@ says which files the table knows.
   Brightness's Half dims the screen and the bars by half, a guess at the amount. The Elektor TV Games
   Computer, the VC 4000's kin with a monitor and a cassette, isn't there (see the comparison's notes).
 - Channel F: a write to the video RAM takes effect at once (a real console needs a short wait after
-  each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' and the 3853's
-  timers and interrupts aren't there (no known game uses them). The tones' decay is MAME's
+  each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' timers and
+  interrupts aren't there (their vectors are mask options nobody has published; no known game uses
+  them). The 3853's timer and interrupt follow Fairchild's User's Guide, but no known game uses them
+  to check against; what the 3853 holds at power is a choice. One 2K cartridge is taken to carry a
+  3853 too, as its program needs XDC to swap (see the notes in `src/channelf/channelf.c`). The tones' decay is MAME's
   measurement and the beeper's least sounding time its estimate. Achievements see the F8's 64 bytes
   of scratchpad and a cartridge's RAM (its 2K, or a 2102's bits) at RetroAchievements' addresses, but
   not the video RAM.
@@ -1027,7 +1042,10 @@ says which files the table knows.
   a sprite's first word ignores its PRIO bit is inferred from the games; three cartridges' wiring isn't
   in the designer's table and is taken from how their programs read the controls (see the notes at the
   end of `src/cv/cv.c`). The sound's filtering and the knobs' range aren't measured on a console. The
-  chip's gun port is never driven, as nothing here has a gun.
+  light gun's latch and trigger are read from the instruction table and the wiring, as the notes don't
+  describe them, and how bright a dot it sees is a choice. No NEC document sets the uPD774 and uPD778
+  apart from the uPD777; the uPD778 cartridge's reverberating circuit is taken from the designer's
+  drawing of it, its effect on the REV pin inferred.
 - Super Cassette Vision: Epoch published nothing. The video chip's timing, its hold on the CPU, its
   registers and its sprites follow a probe of a real one; the rest follows MAME, and the European
   console, which nobody has measured, is taken to be the Japanese one at MAME's crystal and 294 lines.
