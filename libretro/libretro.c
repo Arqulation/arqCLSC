@@ -360,12 +360,15 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_clsc_channel_intv_ecs_b", "ECS Channel B", NULL, "The ECS's PSG's second channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_intv_ecs_c", "ECS Channel C", NULL, "The ECS's PSG's third channel.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_intv_voice", "Intellivoice", NULL, "The Intellivoice's speech.", NULL, "advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_intv_tape", "Tape Audio", NULL, "The Keyboard Component's tape's audio tracks.", NULL, "advanced",
+		CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_vx_a", "Channel A", NULL, "The PSG's first channel, its tone and the noise mixed into it.", NULL,
 		"advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_vx_b", "Channel B", NULL, "The PSG's second channel, its tone and the noise mixed into it.", NULL,
 		"advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_vx_c", "Channel C", NULL, "The PSG's third channel, its tone and the noise mixed into it.", NULL,
 		"advanced", CHANNEL_VALUES, "On" },
+	{ "arq_clsc_channel_vx_speech", "Speech", NULL, "The speech add-on's chip.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_astro_a", "Tone A", NULL, "The I/O chip's first tone.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_astro_b", "Tone B", NULL, "The I/O chip's second tone.", NULL, "advanced", CHANNEL_VALUES, "On" },
 	{ "arq_clsc_channel_astro_c", "Tone C", NULL, "The I/O chip's third tone.", NULL, "advanced", CHANNEL_VALUES, "On" },
@@ -425,9 +428,14 @@ static bool showOptions(void) {
 		if (loaded && !strcmp(d->key, "arq_clsc_intv_ecs_keyboard") && machine == MACHINE_INTV && !intv.ecs) {
 			show = false;
 		}
-		// The ECS's PSG's switches only with the ECS, the Intellivoice's only with it
+		// The ECS's PSG's switches only with the ECS, the Intellivoice's only with it, the tape's only with
+		// the Keyboard Component; the Vectrex's speech only with its add-on
 		if (loaded && machine == MACHINE_INTV && ((!strncmp(d->key, "arq_clsc_channel_intv_ecs_", 26) && !intv.ecs) ||
-			(!strcmp(d->key, "arq_clsc_channel_intv_voice") && !intv.voice))) {
+			(!strcmp(d->key, "arq_clsc_channel_intv_voice") && !intv.voice) ||
+			(!strcmp(d->key, "arq_clsc_channel_intv_tape") && !intv.kc))) {
+			show = false;
+		}
+		if (loaded && machine == MACHINE_VX && !strcmp(d->key, "arq_clsc_channel_vx_speech") && vx.port2 != VX_SPEECH) {
 			show = false;
 		}
 		// The module's RAM only with the module
@@ -1300,11 +1308,12 @@ static void readOptions(void) {
 		keypadStick = stick;
 		giveDescriptors();
 	}
-	// The PSG's channels (bits 0-2), the ECS's PSG's (3-5) and the Intellivoice (6), as intv.h has them
-	static const char* const channels[7] = { "a", "b", "c", "ecs_a", "ecs_b", "ecs_c", "voice" };
+	// The PSG's channels (bits 0-2), the ECS's PSG's (3-5), the Intellivoice (6) and the Keyboard
+	// Component's tape (7), as intv.h has them
+	static const char* const channels[8] = { "a", "b", "c", "ecs_a", "ecs_b", "ecs_c", "voice", "tape" };
 	bool const selecting = optionIs(environ_cb, "arq_clsc_channel_selection", "On");
 	uint8_t muted = 0;
-	for (int i = 0; i < 7; i++) {
+	for (int i = 0; i < 8; i++) {
 		char key[40];
 		snprintf(key, sizeof(key), "arq_clsc_channel_intv_%s", channels[i]);
 		if (selecting && optionIs(environ_cb, key, "Off")) {
@@ -1319,6 +1328,9 @@ static void readOptions(void) {
 		if (selecting && optionIs(environ_cb, key, "Off")) {
 			muted |= (uint8_t) (1u << i);
 		}
+	}
+	if (selecting && optionIs(environ_cb, "arq_clsc_channel_vx_speech", "Off")) {
+		muted |= VX_MUTE_SPEECH;
 	}
 	vx.muted = muted;
 	static const char* const astroChannels[4] = { "a", "b", "c", "noise" };

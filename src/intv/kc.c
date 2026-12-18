@@ -537,7 +537,8 @@ static void kcDraw(struct Intv* v) {
 
 __attribute__((noinline)) void kcFrameEnd(struct Intv* v, int32_t frame) {
 	kcRun(v, frame);
-	if (v->kc->audio && v->kc->marks) {
+	// The tape's audio tracks only add to the sound, so muted they're just not mixed
+	if (v->kc->audio && v->kc->marks && !(v->muted & INTV_MUTE_TAPE)) {
 		tapeAudioMix(v);
 	}
 	v->kc->s.cycle -= frame;

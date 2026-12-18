@@ -610,7 +610,8 @@ netplay see the same.
 | | Light Gun Crosshair (Cassette Vision) | On, Off |
 | Media and Saves | Emu-Link (Intellivision) | Auto, On, Off (Auto: on for a program that makes Emu-Link's calls; Off: SIN does nothing, as on the console; applies on restart) |
 | Advanced | Channel Selection | Off, On (shows a switch for each sound channel: the Intellivision's A, B and C; the Vectrex's A, B and C, each with the noise mixed into it; the Astrocade's three tones and noise) |
-| | ECS Channel A, B, C and Intellivoice (Intellivision) | On, Off (switches under Channel Selection: the ECS's PSG's channels with the ECS in, the Intellivoice's speech with it in) |
+| | ECS Channel A, B, C, Intellivoice and Tape Audio (Intellivision) | On, Off (switches under Channel Selection: the ECS's PSG's channels with the ECS in, the Intellivoice's speech with it in, the Keyboard Component's tape audio tracks with it) |
+| | Speech (Vectrex) | On, Off (a switch under Channel Selection with the speech add-on in) |
 
 3D Imager View starts as Left Eye: it shows the games' colours on any screen without glasses. The
 anaglyph gives the depth instead, as red-cyan glasses can't also show the games' colours. Overlay is on,

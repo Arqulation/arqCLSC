@@ -571,7 +571,11 @@ static void soundOut(struct Vx* o, int32_t sum, unsigned run) {
 			m->soundSteps = 0;
 			m->dcLevel += (sample * 256 - m->dcLevel) / 512;
 			int32_t out = sample - m->dcLevel / 256;
-			if (o->port2 == VX_SPEECH) out += speechSample(o);
+			// The speech add-on's chip runs on muted or not, so only what's heard changes
+			if (o->port2 == VX_SPEECH) {
+				int32_t const speech = speechSample(o);
+				if (!(o->muted & VX_MUTE_SPEECH)) out += speech;
+			}
 			out = out > 32767 ? 32767 : out < -32768 ? -32768 : out;
 			if (o->soundFrames < VX_SOUND_MAX) {
 				o->samples[o->soundFrames * 2] = o->samples[o->soundFrames * 2 + 1] = (int16_t) out;
@@ -1527,7 +1531,6 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 //     driver (it sets register 14 to $EF, driving only IO4, and waits for IO5 low), but the codes it
 //     sends are 128 and up, not the SP0256-AL2's: they look like a SpeakJet's, the chip the later VecVox
 //     is said to have, which isn't emulated (nothing on hand documents it), so Auto picks the add-on only
-//     for the two. The chip
-//     runs at its own 10,000 samples a second, 150 cycles each, mixed at half its swing (as the PSG is at
+//     for the two. The chip runs at its own 10,000 samples a second, 150 cycles each, mixed at half its swing (as the PSG is at
 //     half the Intellivision's scale) after the DC blocker; it and the receiver are followed to each read
 //     of the PSG's port, and run on with the sound. The console's reset button leaves the add-on as it is.

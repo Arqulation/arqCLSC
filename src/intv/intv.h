@@ -256,7 +256,7 @@ struct IntvMachine {
 enum { INTV_UART_IDLE, INTV_UART_SAVING, INTV_UART_LOADING, INTV_UART_PRINTING };
 #define INTV_NO_RECORD 0xFFFFFFFFu
 
-enum { INTV_MUTE_PSGS = 0x3F, INTV_MUTE_VOICE = 1 << 6 };
+enum { INTV_MUTE_PSGS = 0x3F, INTV_MUTE_VOICE = 1 << 6, INTV_MUTE_TAPE = 1 << 7 };
 struct Intv {
 	struct IntvMachine m;
 	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
@@ -289,7 +289,7 @@ struct Intv {
 	int16_t sound[INTV_SOUND_MAX * 2];
 	int soundFrames;
 	// Sound muted (INTV_MUTE_*: the PSG's channel n bit n, the ECS's PSG's bit 3 + n, the
-	// Intellivoice bit 6), the sound alone: the machine runs the same and its state's bytes stay the
+	// Intellivoice bit 6, the Keyboard Component's tape audio bit 7), the sound alone: the machine runs the same and its state's bytes stay the
 	// same, what's heard summed and its DC level followed apart (heardSum, heardDcLevel; not saved)
 	uint8_t muted;
 	int32_t heardSum, heardDcLevel;

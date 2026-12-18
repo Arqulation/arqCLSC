@@ -46,6 +46,8 @@ enum { VX_EVENTS = 32 };
 // panel's) has in it: that controller, the light pen, the 3D imager or the speech add-on (homebrew's
 // VecVoice: an SP0256-AL2 taking allophones sent to it as serial bytes)
 enum { VX_CONTROLLER, VX_LIGHT_PEN, VX_IMAGER, VX_SPEECH };
+// Struct Vx's muted bit for the speech add-on (bits 0-2 the PSG's channels)
+enum { VX_MUTE_SPEECH = 1 << 3 };
 // The speech add-on: its SP0256-AL2's ROM (2K); the chip's samples, one every 150 cycles (its 3.12 MHz
 // crystal over 312: 10,000 a second); the serial bytes' bit time, 1.5 MHz over 9,600 baud, in eighths
 // of a cycle
@@ -179,7 +181,8 @@ struct Vx {
 	int32_t lineX, lineY, lineTicks;
 	// Whether the pen saw the beam since last asked
 	bool penSaw;
-	// The PSG's channels muted (bit n channel n), for listening to the others: only the sound, not saved
+	// The PSG's channels muted (bit n channel n) and the speech add-on (VX_MUTE_SPEECH), for listening to
+	// the others: only the sound, not saved
 	uint8_t muted;
 	// The speech add-on's SP0256-AL2 ROM, if given (without it the chip is silent, its handshake the same)
 	bool speechRomIn;
