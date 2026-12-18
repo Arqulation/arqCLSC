@@ -197,9 +197,9 @@ static void video(const void* data, unsigned width, unsigned height, size_t pitc
 
 // CORETEST_PCM=<file>: the sound up to the save state, as 16-bit stereo
 static bool dumpingSound;
+static FILE* pcm;
 
 static size_t audioBatch(const int16_t* data, size_t frames) {
-	static FILE* pcm;
 	static bool opened;
 	if (!opened) {
 		opened = true;
@@ -481,6 +481,10 @@ int main(int argc, char** argv) {
 		p_retro_run();
 	}
 	dumpingSound = false;
+	if (pcm) {
+		fclose(pcm); // now, so a sanitizer's early exit cannot cut the file short
+		pcm = NULL;
+	}
 	size_t stateSize = p_retro_serialize_size();
 	void* state = malloc(stateSize);
 	if (!p_retro_serialize(state, stateSize)) {
@@ -531,5 +535,7 @@ int main(int argc, char** argv) {
 	}
 	p_retro_unload_game();
 	p_retro_deinit();
+	free(state);
+	free(data);
 	return same ? 0 : 1;
 }
