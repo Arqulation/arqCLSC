@@ -1,0 +1,90 @@
+# arqCLSC roadmap
+
+Where the core stands and what's left, in the order it's to be done. The README's Known gaps say
+in detail what each console lacks; this file says what's to be done about it.
+
+## Where it stands
+
+Version 1.0 was released on 2026-12-18. Every console planned is in:
+
+- **Intellivision:** with the ECS, the Intellivoice, the JLP board, the Keyboard Component, the LTO
+  Flash's mapper, the Intellivision II, Sears's Super Video Arcade and the TutorVision.
+- **Odyssey² and Videopac:** with The Voice, the Chess Module, the Videopac+, the C52, the Jopac, the
+  Odyssey³ and the Home Computer Module.
+- **Adventure Vision.**
+- **Arcadia 2001 and VC 4000:** both families, the Palladium and the VC 4000's clones.
+- **PV-1000.**
+- **Channel F:** every kind of cartridge, the 3853 included.
+- **Astrocade:** bank-switched cartridges, the expansion RAM boards, the light pen, and both tapes
+  (loading and saving).
+- **Studio II:** with the MPT-02 family and the Visicom.
+- **Vectrex:** the 3D Imager, the light pen, the VecVoice, cartridge RAM, overlays, and a picture of
+  up to four times the console's resolution, drawn from the beam.
+- **Cassette Vision and Super Cassette Vision.**
+
+Before 1.0, 667 games (one version of each title, from the No-Intro sets and MAME's software lists)
+ran 3000 frames each on x86-64, 64-bit ARM and under the sanitizers:
+
+- every game gave the same picture and sound on every build;
+- every save state replayed byte for byte;
+- the sanitizers found nothing.
+
+## 1. Before the next release
+
+- The Android cores and the Android app tried on a device. 1.0's were built and their packages
+  checked, but not run.
+- The same library sweep, on every build, against 1.0's pictures and sound (the kit and its
+  scripts are kept outside the repository).
+
+## 2. Waiting on a dump
+
+- **Intellivision:** the TutorVision checked against its own ROMs, which aren't public.
+- **Intellivision:** the Keyboard Component's cassettes. Its collectors dumped them to 4-track
+  recordings that haven't been published. Until they are, its tape drive is built from what its ROM
+  asks of it, and its programs' tapes can't be played.
+- **Arcadia 2001:** the UVI's own font, never dumped.
+- **Channel F:** the 3851 PSUs' interrupt vectors, which are mask options no document or dump gives.
+  A PSU timer can't be read back, so without its interrupt it would change nothing.
+
+## 3. Waiting on a document or a measurement
+
+Each of these follows MAME or a reasoned guess, and changes only when a source is found:
+
+- **Channel F:** the wait a console needs after each video RAM write; the picture drawn as the beam
+  reaches each pixel; the tones' decay and the beeper's shortest sound.
+- **Odyssey²:** the PAL console's character height and sound; The Voice against a real module.
+- **Videopac+, C52, Jopac, Odyssey³ and the Home Computer Module:** no Philips or Brandt document.
+- **Adventure Vision:** the mirror's speed, its sync pulse and the LEDs' decay.
+- **Arcadia 2001:** the PAL machines' timing; the MPT-03 group's differences.
+- **VC 4000:** the 2621's vertical reset, bit 5 of 1E80, and the dimmer screen and bars.
+- **PV-1000:** the controllers' delay, the Z80's clock and the display's mid-line noise.
+- **Astrocade:** the light pen's reach; the sound's noise, its vibrato and the palette.
+- **Studio II:** the beeper's tone. For the MPT-02: how CON is wired and where the window sits. For
+  the Visicom: anything of Toshiba's.
+- **Vectrex:** the 3D Imager's motor line and speed; the light pen's reach and glow; whether RAM
+  cartridges had batteries.
+- **Cassette Vision and Super Cassette Vision:** Epoch published nothing. Still open are the European
+  console's timing, and the video chip's memory accesses placed to the clock rather than the
+  instruction.
+
+## 4. Elsewhere
+
+- **The app's netplay with RetroArch:** today the app connects only to another arq_clsc. This is
+  shared app code, so it's an Arqulators task.
+- **The Elektor TV Games Computer:** a kit computer on the VC 4000's chips, left out until there is
+  software on hand to check it with.
+
+## Choices made
+
+Decided on 2026-12-16, choosing what is most natural to a player and closest to the hardware:
+
+- **Keyboard Component:** its tape drive is built from what its ROMs do, not left out.
+- **Odyssey²:**
+  - Auto picks the Jopac for Brandt's Videopac+ games, as they were made for it.
+  - The Jopac shows its RGB colours, as it puts them out.
+  - The C52 is chosen by hand only, as no game needs it.
+  - The Odyssey³'s `-` and `=` are the computer's own.
+- **Tapes in save states:** a save state keeps a tape's position, not what's recorded on it, as a
+  real cassette would.
+- **Vectrex picture:** drawn on the CPU, not the GPU. The picture lives in the save states, so
+  reading it back from the GPU would cost what drawing there saves.
