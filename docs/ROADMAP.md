@@ -69,8 +69,6 @@ Each of these follows MAME or a reasoned guess, and changes only when a source i
 
 ## 4. Elsewhere
 
-- **The app's netplay with RetroArch:** today the app connects only to another arq_clsc. This is
-  shared app code, so it's an Arqulators task.
 - **The Elektor TV Games Computer:** a kit computer on the VC 4000's chips, left out until there is
   software on hand to check it with.
 

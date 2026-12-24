@@ -18,6 +18,7 @@
 #include "vectrex/overlay.h"
 #include "scv/scv.h"
 #include "cv/cv.h"
+#include "machine.h"
 
 #include <zlib.h>
 #include <file/archive_file.h>
@@ -36,7 +37,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #endif
-#if defined(__aarch64__)
+#if defined(__ARM_NEON)
 #include <arm_neon.h>
 #elif defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
@@ -125,11 +126,12 @@ static uint16_t cvColors[CV_COLORS];
 static bool cvGun = true, cvGunGun, cvCrosshair = true;
 static int cvAimX = -1, cvAimY = -1;
 // The console the game is for
-static enum { MACHINE_INTV, MACHINE_O2, MACHINE_AV, MACHINE_ARC, MACHINE_VC, MACHINE_PV, MACHINE_CHF, MACHINE_ASTRO, MACHINE_S2, MACHINE_VX, MACHINE_SCV, MACHINE_CV } machine;
+static enum ClscMachine machine;
+enum ClscMachine clscMachine(void) {
+	return machine;
+}
 static bool loaded;
 static uint16_t colors[16];
-// The 16 colours' low and high bytes, for looking 16 pixels up at once
-static uint8_t colorLow[16], colorHigh[16];
 // The fixed colours drawn for the Arcadia 2001 (its UVI's: bit 0 clear is blue, bit 1 red, bit 2
 // green), the VC 4000 (coded as the Arcadia's; bit 3 at half brightness), the PV-1000 (bit 0 red, bit 1
 // green, bit 2 blue) and the Channel F (black, white, red, green, blue, light grey, light green, light
@@ -1773,54 +1775,96 @@ static void refreshAchievementMemory(void) {
 	}
 }
 
-// The picture's colours (0 to 15) as RGB565: a table lookup of 16 pixels at a time, the colours' low
-// bytes and high bytes looked up apart and interleaved (64-bit ARM's TBL, SSSE3's PSHUFB), else one at
-// a time
+// A picture's colours as RGB565, looked up in a palette of 16 or fewer (palette[pixel & mask], the mask 7
+// or 15), 16 pixels at a time: the colours' low bytes and high bytes looked up apart and interleaved
+// (ARM's TBL, SSSE3's PSHUFB), else one at a time
+static void lookUpScalar(const uint16_t* palette, uint8_t mask, const uint8_t* in, uint16_t* out, size_t n) {
+	for (size_t i = 0; i < n; i++) {
+		out[i] = palette[in[i] & mask];
+	}
+}
+
+#if defined(__ARM_NEON) || defined(__x86_64__) || defined(__i386__)
+static void splitPalette(const uint16_t* palette, unsigned count, uint8_t* low, uint8_t* high) {
+	for (unsigned i = 0; i < count; i++) {
+		low[i] = (uint8_t) palette[i];
+		high[i] = (uint8_t) (palette[i] >> 8);
+	}
+}
+#endif
+
+#if defined(__ARM_NEON)
+static inline uint8x16_t lookUp16(uint8x16_t table, uint8x16_t index) {
 #if defined(__aarch64__)
-static void toRgb565(const uint8_t* in, uint16_t* out, size_t n) {
-	uint8x16_t const low = vld1q_u8(colorLow), high = vld1q_u8(colorHigh);
+	return vqtbl1q_u8(table, index);
+#else
+	uint8x8x2_t const halves = { { vget_low_u8(table), vget_high_u8(table) } };
+	return vcombine_u8(vtbl2_u8(halves, vget_low_u8(index)), vtbl2_u8(halves, vget_high_u8(index)));
+#endif
+}
+
+static void lookUp(const uint16_t* palette, uint8_t mask, const uint8_t* in, uint16_t* out, size_t n) {
+	uint8_t lows[16] = { 0 }, highs[16] = { 0 };
+	splitPalette(palette, mask + 1u, lows, highs);
+	uint8x16_t const low = vld1q_u8(lows), high = vld1q_u8(highs), masks = vdupq_n_u8(mask);
 	size_t i = 0;
 	for (; i + 16 <= n; i += 16) {
-		uint8x16_t const index = vld1q_u8(in + i);
-		uint8x16x2_t const pixels = { { vqtbl1q_u8(low, index), vqtbl1q_u8(high, index) } };
+		uint8x16_t const index = vandq_u8(vld1q_u8(in + i), masks);
+		uint8x16x2_t const pixels = { { lookUp16(low, index), lookUp16(high, index) } };
 		vst2q_u8((uint8_t*) (out + i), pixels);
 	}
-	for (; i < n; i++) {
-		out[i] = colors[in[i]];
-	}
+	lookUpScalar(palette, mask, in + i, out + i, n - i);
 }
-#else
-static void toRgb565Scalar(const uint8_t* in, uint16_t* out, size_t n) {
-	for (size_t i = 0; i < n; i++) {
-		out[i] = colors[in[i]];
-	}
-}
-#if defined(__x86_64__) || defined(__i386__)
-__attribute__((target("ssse3"))) static void toRgb565Ssse3(const uint8_t* in, uint16_t* out, size_t n) {
-	__m128i const low = _mm_loadu_si128((const __m128i*) colorLow);
-	__m128i const high = _mm_loadu_si128((const __m128i*) colorHigh);
+#elif defined(__x86_64__) || defined(__i386__)
+__attribute__((target("ssse3"))) static void lookUpSsse3(const uint16_t* palette, uint8_t mask, const uint8_t* in,
+		uint16_t* out, size_t n) {
+	uint8_t lows[16] = { 0 }, highs[16] = { 0 };
+	splitPalette(palette, mask + 1u, lows, highs);
+	__m128i const low = _mm_loadu_si128((const __m128i*) lows), high = _mm_loadu_si128((const __m128i*) highs);
+	__m128i const masks = _mm_set1_epi8((char) mask);
 	size_t i = 0;
 	for (; i + 16 <= n; i += 16) {
-		__m128i const index = _mm_loadu_si128((const __m128i*) (in + i));
+		__m128i const index = _mm_and_si128(_mm_loadu_si128((const __m128i*) (in + i)), masks);
 		__m128i const l = _mm_shuffle_epi8(low, index), h = _mm_shuffle_epi8(high, index);
 		_mm_storeu_si128((__m128i*) (out + i), _mm_unpacklo_epi8(l, h));
 		_mm_storeu_si128((__m128i*) (out + i + 8), _mm_unpackhi_epi8(l, h));
 	}
-	toRgb565Scalar(in + i, out + i, n - i);
+	lookUpScalar(palette, mask, in + i, out + i, n - i);
 }
 
-static void toRgb565(const uint8_t* in, uint16_t* out, size_t n) {
+static bool hasSsse3(void) {
 	static int ssse3 = -1;
 	if (ssse3 < 0) {
 		__builtin_cpu_init();
-		ssse3 = __builtin_cpu_supports("ssse3");
+		ssse3 = __builtin_cpu_supports("ssse3") != 0;
 	}
-	(ssse3 ? toRgb565Ssse3 : toRgb565Scalar)(in, out, n);
+	return ssse3;
+}
+
+static void lookUp(const uint16_t* palette, uint8_t mask, const uint8_t* in, uint16_t* out, size_t n) {
+	(hasSsse3() ? lookUpSsse3 : lookUpScalar)(palette, mask, in, out, n);
 }
 #else
-#define toRgb565 toRgb565Scalar
+#define lookUp lookUpScalar
 #endif
+
+// The Cassette Vision's, from its 49 colours: 64-bit ARM's TBL reads a table of 64
+static void lookUpCv(const uint8_t* in, uint16_t* out, size_t n) {
+	size_t i = 0;
+#if defined(__aarch64__)
+	uint8_t lows[64] = { 0 }, highs[64] = { 0 };
+	splitPalette(cvColors, CV_COLORS, lows, highs);
+	uint8x16x4_t const low = vld1q_u8_x4(lows), high = vld1q_u8_x4(highs);
+	for (; i + 16 <= n; i += 16) {
+		uint8x16_t const index = vld1q_u8(in + i);
+		uint8x16x2_t const pixels = { { vqtbl4q_u8(low, index), vqtbl4q_u8(high, index) } };
+		vst2q_u8((uint8_t*) (out + i), pixels);
+	}
 #endif
+	for (; i < n; i++) {
+		out[i] = cvColors[in[i] % CV_COLORS];
+	}
+}
 
 // The ECS's printer: what it prints goes on the end of a text file in the save folder, the game's name
 // with " (printer).txt". A byte is kept once however often its frame runs (run-ahead, rewinding,
@@ -2106,7 +2150,7 @@ static void runO2(void) {
 		video_cb(NULL, O2_WIDTH, O2_HEIGHT, O2_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	toRgb565(o2.picture, video, O2_WIDTH * O2_HEIGHT);
+	lookUp(colors, 15, o2.picture, video, O2_WIDTH * O2_HEIGHT);
 	drawO2Led();
 	oskDrawOn(O2_WIDTH, O2_HEIGHT);
 	video_cb(video, O2_WIDTH, O2_HEIGHT, O2_WIDTH * sizeof(uint16_t));
@@ -2158,14 +2202,10 @@ static void runAv(void) {
 		return;
 	}
 	// Red LEDs: each pixel's brightness, red with a touch of green and blue (as MAME has them)
-	static uint16_t red[256];
-	if (!red[255]) {
-		for (int v = 0; v < 256; v++) {
-			red[v] = (uint16_t) ((v >> 3) << 11 | ((v / 16) >> 2) << 5 | ((v / 12) >> 3));
-		}
-	}
+	// (worked out rather than looked up, so the compiler does many at a time; v * 171 >> 14 is v / 96)
 	for (int i = 0; i < AV_WIDTH * AV_HEIGHT; i++) {
-		video[i] = red[av.picture[i]];
+		uint16_t const v = av.picture[i];
+		video[i] = (uint16_t) ((v & 0xF8) << 8 | v >> 6 << 5 | (uint16_t) (v * 171) >> 14);
 	}
 	video_cb(video, AV_WIDTH, AV_HEIGHT, AV_WIDTH * sizeof(uint16_t));
 }
@@ -2279,12 +2319,7 @@ static void runArc(void) {
 		video_cb(NULL, ARC_WIDTH, height, ARC_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	// (a copy of the colours here, which the compiler keeps in registers as it did the constant table)
-	uint16_t palette[ARC_COLORS];
-	memcpy(palette, arcColors, sizeof(palette));
-	for (unsigned i = 0; i < ARC_WIDTH * height; i++) {
-		video[i] = palette[arc.picture[i] & 7];
-	}
+	lookUp(arcColors, ARC_COLORS - 1, arc.picture, video, ARC_WIDTH * height);
 	oskDrawOn(ARC_WIDTH, height);
 	video_cb(video, ARC_WIDTH, height, ARC_WIDTH * sizeof(uint16_t));
 }
@@ -2365,18 +2400,7 @@ static void runVc(void) {
 		video_cb(NULL, VC_WIDTH, VC_HEIGHT, VC_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	uint16_t palette[VC_COLORS];
-	memcpy(palette, vcColors, sizeof(palette));
-	// Two loops, so the usual one looks up a table of 8 (which the compiler can keep in registers)
-	if (vc.halfBright) {
-		for (unsigned i = 0; i < VC_WIDTH * VC_HEIGHT; i++) {
-			video[i] = palette[vc.picture[i] & 15];
-		}
-	} else {
-		for (unsigned i = 0; i < VC_WIDTH * VC_HEIGHT; i++) {
-			video[i] = palette[vc.picture[i] & 7];
-		}
-	}
+	lookUp(vcColors, vc.halfBright ? 15 : 7, vc.picture, video, VC_WIDTH * VC_HEIGHT);
 	oskDrawOn(VC_WIDTH, VC_HEIGHT);
 	video_cb(video, VC_WIDTH, VC_HEIGHT, VC_WIDTH * sizeof(uint16_t));
 }
@@ -2426,11 +2450,7 @@ static void runChf(void) {
 		video_cb(NULL, CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	uint16_t palette[CHF_COLORS];
-	memcpy(palette, chfColors, sizeof(palette));
-	for (unsigned i = 0; i < CHF_WIDTH * CHF_HEIGHT; i++) {
-		video[i] = palette[chf.picture[i] & 7];
-	}
+	lookUp(chfColors, CHF_COLORS - 1, chf.picture, video, CHF_WIDTH * CHF_HEIGHT);
 	oskDrawOn(CHF_WIDTH, CHF_HEIGHT);
 	video_cb(video, CHF_WIDTH, CHF_HEIGHT, CHF_WIDTH * sizeof(uint16_t));
 }
@@ -2498,9 +2518,7 @@ static void runCv(void) {
 		video_cb(NULL, CV_WIDTH, CV_HEIGHT, CV_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	for (unsigned i = 0; i < CV_WIDTH * CV_HEIGHT; i++) {
-		video[i] = cvColors[cv.picture[i] % CV_COLORS];
-	}
+	lookUpCv(cv.picture, video, CV_WIDTH * CV_HEIGHT);
 	if (cvGun && cvCrosshair) {
 		drawCrosshair(CV_WIDTH, CV_HEIGHT, cvAimX, cvAimY, gunDown);
 	}
@@ -2560,9 +2578,7 @@ static void runScv(void) {
 		video_cb(NULL, SCV_WIDTH, SCV_HEIGHT, SCV_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	for (unsigned i = 0; i < SCV_WIDTH * SCV_HEIGHT; i++) {
-		video[i] = scvColors[scv.picture[i] & (SCV_COLORS - 1)];
-	}
+	lookUp(scvColors, SCV_COLORS - 1, scv.picture, video, SCV_WIDTH * SCV_HEIGHT);
 	oskDrawOn(SCV_WIDTH, SCV_HEIGHT);
 	video_cb(video, SCV_WIDTH, SCV_HEIGHT, SCV_WIDTH * sizeof(uint16_t));
 }
@@ -2873,9 +2889,7 @@ static void runS2(void) {
 			video[i] = s2.picture[i] ? on : off;
 		}
 	} else {
-		for (unsigned i = 0; i < S2_WIDTH * height; i++) {
-			video[i] = s2Colors565[s2.picture[i] & (S2_COLORS - 1)];
-		}
+		lookUp(s2Colors565, S2_COLORS - 1, s2.picture, video, S2_WIDTH * height);
 	}
 	oskDrawOn(S2_WIDTH, height);
 	video_cb(video, S2_WIDTH, height, S2_WIDTH * sizeof(uint16_t));
@@ -2885,6 +2899,43 @@ static void runS2(void) {
 // so that run-ahead and netplay turn them the same; and its palette as the frontend's colours
 static uint8_t astroKnob[4];
 static uint16_t astroColors[ASTRO_COLORS];
+
+// The Astrocade's picture from its 256 colours. On 64-bit ARM a line at a time, its colours' low bytes and
+// then their high bytes, each from four tables of 64 (TBL and TBX, which leaves what's outside its table)
+#if defined(__aarch64__)
+static inline void lookUpAstroBytes(const uint8_t* table, const uint8_t* in, uint8_t* out) {
+	uint8x16x4_t const t0 = vld1q_u8_x4(table), t1 = vld1q_u8_x4(table + 64), t2 = vld1q_u8_x4(table + 128),
+		t3 = vld1q_u8_x4(table + 192);
+	for (unsigned i = 0; i < ASTRO_WIDTH; i += 16) {
+		uint8x16_t const index = vld1q_u8(in + i);
+		uint8x16_t v = vqtbl4q_u8(t0, index);
+		v = vqtbx4q_u8(v, t1, veorq_u8(index, vdupq_n_u8(0x40)));
+		v = vqtbx4q_u8(v, t2, veorq_u8(index, vdupq_n_u8(0x80)));
+		v = vqtbx4q_u8(v, t3, veorq_u8(index, vdupq_n_u8(0xC0)));
+		vst1q_u8(out + i, v);
+	}
+}
+
+_Static_assert(ASTRO_WIDTH % 16 == 0, "a line is whole vectors");
+static void lookUpAstro(const uint8_t* in, uint16_t* out) {
+	uint8_t lows[ASTRO_COLORS], highs[ASTRO_COLORS], low[ASTRO_WIDTH], high[ASTRO_WIDTH];
+	splitPalette(astroColors, ASTRO_COLORS, lows, highs);
+	for (unsigned y = 0; y < ASTRO_HEIGHT; y++, in += ASTRO_WIDTH, out += ASTRO_WIDTH) {
+		lookUpAstroBytes(lows, in, low);
+		lookUpAstroBytes(highs, in, high);
+		for (unsigned i = 0; i < ASTRO_WIDTH; i += 16) {
+			uint8x16x2_t const pixels = { { vld1q_u8(low + i), vld1q_u8(high + i) } };
+			vst2q_u8((uint8_t*) (out + i), pixels);
+		}
+	}
+}
+#else
+static void lookUpAstro(const uint8_t* in, uint16_t* out) {
+	for (unsigned i = 0; i < ASTRO_WIDTH * ASTRO_HEIGHT; i++) {
+		out[i] = astroColors[in[i]];
+	}
+}
+#endif
 
 // The Astrocade: each hand controller's stick (the pad or the left stick), trigger (B or A) and knob (the
 // right stick, pushed, points it, and springs back to where L and R, held, have turned it); and the
@@ -2990,9 +3041,7 @@ static void runAstro(void) {
 		video_cb(NULL, ASTRO_WIDTH, ASTRO_HEIGHT, ASTRO_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	for (unsigned i = 0; i < ASTRO_WIDTH * ASTRO_HEIGHT; i++) {
-		video[i] = astroColors[astro.picture[i]];
-	}
+	lookUpAstro(astro.picture, video);
 	if (astroPen && astroCrosshair) {
 		drawCrosshair(ASTRO_WIDTH, ASTRO_HEIGHT, astroAimX, astroAimY, penDown);
 	}
@@ -3030,11 +3079,7 @@ static void runPv(void) {
 		video_cb(NULL, PV_WIDTH, PV_HEIGHT, PV_WIDTH * sizeof(uint16_t));
 		return;
 	}
-	uint16_t palette[PV_COLORS];
-	memcpy(palette, pvColors, sizeof(palette));
-	for (unsigned i = 0; i < PV_WIDTH * PV_HEIGHT; i++) {
-		video[i] = palette[pv.picture[i] & 7];
-	}
+	lookUp(pvColors, PV_COLORS - 1, pv.picture, video, PV_WIDTH * PV_HEIGHT);
 	video_cb(video, PV_WIDTH, PV_HEIGHT, PV_WIDTH * sizeof(uint16_t));
 }
 
@@ -3415,7 +3460,7 @@ void retro_run(void) {
 		video_cb(NULL, width, INTV_HEIGHT, width * sizeof(uint16_t));
 		return;
 	}
-	toRgb565(intv.kc ? intv.kcPicture : intv.picture, video, width * INTV_HEIGHT);
+	lookUp(colors, 15, intv.kc ? intv.kcPicture : intv.picture, video, width * INTV_HEIGHT);
 	oskDrawOn(width, INTV_HEIGHT);
 	video_cb(video, width, INTV_HEIGHT, width * sizeof(uint16_t));
 }
@@ -4329,10 +4374,6 @@ static void giveColors(uint32_t (*color)(int), const char* console) {
 		colors[i] = rgb565(color(i));
 	}
 	userPalette(console, colors, 16);
-	for (int i = 0; i < 16; i++) {
-		colorLow[i] = (uint8_t) colors[i];
-		colorHigh[i] = (uint8_t) (colors[i] >> 8);
-	}
 }
 
 static uint16_t to565(uint32_t c) {
@@ -4986,11 +5027,14 @@ bool retro_load_game(const struct retro_game_info* game) {
 		}
 		chfPower(&chf, pal);
 		// Where achievements find the RAM, at RetroAchievements' addresses: the scratchpad at 100000, a
-		// cartridge's 2K at 2800 on its bus, a 2102's 1K bits (a bit a byte) at 200000
-		static struct retro_memory_descriptor chfRegions[2];
+		// cartridge's 2K at 2800 on its bus, a 2102's 1K bits (a bit a byte) at 200000, and the video RAM (a
+		// pixel a byte, 128 a row, as FreeChaF's) at 300000
+		static struct retro_memory_descriptor chfRegions[3];
 		unsigned regions = 0;
 		chfRegions[regions++] = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, chf.m.cpu.r, 0, 0x100000, 0, 0,
 			sizeof(chf.m.cpu.r), NULL };
+		chfRegions[regions++] = (struct retro_memory_descriptor) { RETRO_MEMDESC_VIDEO_RAM, chf.m.vram, 0, 0x300000, 0, 0,
+			sizeof(chf.m.vram), NULL };
 		if (chf.cart == CHF_CART_2102_24 || chf.cart == CHF_CART_2102_20) {
 			chfRegions[regions++] = (struct retro_memory_descriptor) { 0, chf.m.bits, 0, 0x200000, 0, 0, sizeof(chf.m.bits), NULL };
 		} else if (chf.cart == CHF_CART_RAM || chf.cart == CHF_CART_MULTI || chf.cart == CHF_CART_MULTI_OLD) {

@@ -931,7 +931,6 @@ says which files the table knows.
   Channel F's 2102 cartridges' bits (reached through ports) can't be written by a code.
 - The ECS's cassette keeps the bytes saved, not the sound a tape would hold, and its printer takes
   each byte at once.
-- The app's netplay connects only to another arq_clsc, not to RetroArch.
 - Intellivision: the ECS's music keyboard is plugged in by itself only for the games known to want it
   (by CRC); for any other program built for it, the ECS Keyboard option plugs it in.
 - Philips' Service Test cartridges: their LED digits are drawn over the picture's top right corner.
@@ -977,8 +976,8 @@ says which files the table knows.
   to check against; what the 3853 holds at power is a choice. One 2K cartridge is taken to carry a
   3853 too, as its program needs XDC to swap (see the notes in `src/channelf/channelf.c`). The tones' decay is MAME's
   measurement and the beeper's least sounding time its estimate. Achievements see the F8's 64 bytes
-  of scratchpad and a cartridge's RAM (its 2K, or a 2102's bits) at RetroAchievements' addresses, but
-  not the video RAM.
+  of scratchpad, the video RAM and a cartridge's RAM (its 2K, or a 2102's bits) at RetroAchievements'
+  addresses.
 - PV-1000: the controllers answer at once (the console's take a few dozen of the Z80's clocks), and
   turning the display on in the middle of a line doesn't draw the few pixels of noise the console does.
   The Z80's clock is MAME's (the notes don't give it).

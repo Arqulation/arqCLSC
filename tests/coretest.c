@@ -427,6 +427,7 @@ int main(int argc, char** argv) {
 	struct retro_game_info game = { argv[2], data, size, NULL };
 	if (!p_retro_load_game(noGame ? NULL : &game)) {
 		printf("LOAD FAILED\n");
+		free(data);
 		return 3;
 	}
 	// CORETEST_ADD=path: a disk (or tape) added to the frontend's list, after the core's own

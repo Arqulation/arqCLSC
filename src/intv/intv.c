@@ -1728,7 +1728,7 @@ bool intvLayoutFor(const uint8_t* data, size_t size, struct IntvLayout* layout, 
 	// A .rom: $A8 (the Intellicart's; $41 for the Cuttle Cart 3), the segment count and its complement;
 	// then each segment's first and last 256-word pages, its words (big-endian) and a CRC-16; then the
 	// enable tables and their CRC-16
-	if (size >= 3 && (data[0] == 0xA8 || data[0] == 0x41) && data[1] && data[1] == (uint8_t) ~data[2]) {
+	if (size >= 3 && (data[0] == 0xA8 || data[0] == 0x41) && data[1] && (data[1] ^ data[2]) == 0xFF) {
 		size_t at = 3;
 		uint8_t* words = malloc(0x20000);
 		size_t used = 0;
