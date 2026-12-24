@@ -20,8 +20,8 @@
 // The calls here: 0 (a ping: R0 0, C clear), 8 (the controllers) and 10 to 18 (files). The rest
 // aren't (see the notes).
 
-// The core's name, "AC" (arqCLSC), and its version, 1.0 (major in the high byte)
-enum { LINK_ID = 'A' << 8 | 'C', LINK_VERSION = 0x0100 };
+// The core's name, "AC" (arqCLSC), and its version, 1.1 (major in the high byte)
+enum { LINK_ID = 'A' << 8 | 'C', LINK_VERSION = 0x0101 };
 
 enum { LINK_SIGNATURE = 0x4A5A, LINK_ASK_0 = 0x656D, LINK_ASK_1 = 0x753F };
 
@@ -487,7 +487,7 @@ bool intvLinkWanted(const struct Intv* v) {
 //    allowed, 31 characters at most, 8 descriptors) from examples/macro/el_fileio.mac and
 //    src/file/elfi.h, and their behaviour where those don't say (R0 $FFFF rather than an errno on
 //    failure, a write's check against $FFFF, a word read cut short failing) from what jzIntv does.
-// 2. This core's own choices: the name "AC" and version 1.0 its question answers with (jzIntv answers
+// 2. This core's own choices: the name "AC" and version 1.1 its question answers with (jzIntv answers
 //    "JZ"); names matched in either case; up to 8 files of 32 KiB each, kept in the state (jzIntv
 //    reaches its host's files directly, any number and size); a file emptied by O_TRUNC only when
 //    opened for writing; the controllers as libretro gives them (2 of them, 2 sticks, the D-pad as a
