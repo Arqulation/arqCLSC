@@ -517,7 +517,7 @@ unsigned retro_api_version(void) {
 
 void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
-	info->library_version = "1.0";
+	info->library_version = "1.0.1";
 	// RetroArch unpacks archives itself, so achievements identify the game inside; a frontend that
 	// hands over a whole archive still has it opened here
 	info->library_name = "arqCLSC";
