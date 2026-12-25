@@ -5,7 +5,7 @@ in detail what each console lacks; this file says what's to be done about it.
 
 ## Where it stands
 
-Version 1.0 was released on 2026-12-18. Every console planned is in:
+Version 1.0 was released on 2026-12-18 and 1.1 on 2026-12-24. Every console planned is in:
 
 - **Intellivision:** with the ECS, the Intellivoice, the JLP board, the Keyboard Component, the LTO
   Flash's mapper, the Intellivision II, Sears's Super Video Arcade and the TutorVision.
@@ -22,18 +22,21 @@ Version 1.0 was released on 2026-12-18. Every console planned is in:
   up to four times the console's resolution, drawn from the beam.
 - **Cassette Vision and Super Cassette Vision.**
 
-Before 1.0, 667 games (one version of each title, from the No-Intro sets and MAME's software lists)
+Before 1.0, 666 games (one version of each title, from the No-Intro sets and MAME's software lists)
 ran 3000 frames each on x86-64, 64-bit ARM and under the sanitizers:
 
 - every game gave the same picture and sound on every build;
 - every save state replayed byte for byte;
 - the sanitizers found nothing.
 
+Before 1.1 the same games gave 1.0's picture and sound on x86-64 and 64-bit ARM.
+
 ## 1. Before the next release
 
-- The Android cores and the Android app tried on a device. 1.0's were built and their packages
-  checked, but not run.
-- The same library sweep, on every build, against 1.0's pictures and sound (the kit and its
+- The Android cores and the Android app tried on a device. 1.0's and 1.1's were built, and the
+  app's package checked, but not run.
+- An achievement unlocked in the app with a real account.
+- The same library sweep, on every build, against 1.1's pictures and sound (the kit and its
   scripts are kept outside the repository).
 
 ## 2. Waiting on a dump
