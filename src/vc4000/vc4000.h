@@ -5,6 +5,7 @@
 #define ARQCLSC_VC4000_H
 
 #include "ay8910.h"
+#include "wavtape/wavtape.h"
 #include "s2650/s2650.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -94,6 +95,11 @@ struct VcElektor {
 	bool soundGated;
 	int32_t explosion;
 	uint32_t noise;
+	// The cassette recorder: where the tape was (in PCK since it went in) when it started, when that was and
+	// the port's last use (PCK since power; it runs while the port's used, and on for half a second), the
+	// sample recorded up to, whether it runs and records, and the levels last sent and heard
+	uint64_t tapeAt, tapeSince, tapeUsed, recordedTo;
+	uint8_t motor, recording, tapeOut, tapeIn;
 };
 
 struct Vc {
@@ -102,6 +108,8 @@ struct Vc {
 	bool elektor;
 	struct VcElektor e;
 	uint8_t monitor[VC_MONITOR_SIZE];
+	// Its tape (not saved)
+	struct WavTape tape;
 	// While power on starts the program: it goes in as the monitor hands over to it
 	bool starting;
 	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
@@ -139,6 +147,10 @@ bool vcLoad(struct Vc*, const uint8_t* rom, size_t size);
 bool vcElektorKnows(const uint8_t* file, size_t size);
 // The Elektor with a program; false if the file isn't one. The program is loaded and started at power on.
 bool vcElektorLoad(struct Vc*, const uint8_t monitor[VC_MONITOR_SIZE], const uint8_t* file, size_t size);
+// The Elektor's recorder: a tape put in, rewound (as wavTapeInsert), and taken out; whether it's running
+bool vcTapeInsert(struct Vc*, const uint8_t* wav, size_t size);
+void vcTapeEject(struct Vc*);
+bool vcTapeRunning(const struct Vc*);
 void vcUnload(struct Vc*);
 void vcPower(struct Vc*);
 void vcReset(struct Vc*);

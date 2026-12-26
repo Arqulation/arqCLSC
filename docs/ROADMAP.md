@@ -73,7 +73,7 @@ Each of these follows MAME or a reasoned guess, and changes only when a source i
 ## 4. Elsewhere
 
 - **The Elektor TV Games Computer:** how its explosion sounds, the sound control's other bits and the PSGs'
-  clock, for want of a document, and its cassette.
+  clock, for want of a document, and a real tape to try its recorder with.
 
 ## Choices made
 

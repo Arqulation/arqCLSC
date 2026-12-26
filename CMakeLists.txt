@@ -19,6 +19,7 @@ set(CORE_SOURCES
 	src/av/av.c
 	src/arcadia/arcadia.c
 	src/vc4000/vc4000.c
+	src/wavtape/wavtape.c
 	src/pv1000/pv1000.c
 	src/channelf/channelf.c
 	src/astrocade/astrocade.c

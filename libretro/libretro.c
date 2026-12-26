@@ -814,6 +814,7 @@ static void oskPress(const struct OskKey* k) {
 	case OSK_ARC2: arc.keys[1] |= (uint16_t) code; break;
 	case OSK_VC1: vc.keys[0] |= (uint16_t) code; break;
 	case OSK_VC2: vc.keys[1] |= (uint16_t) code; break;
+	case OSK_VC_RESET: vcReset(&vc); break;
 	case OSK_VC_PANEL: vc.panel |= (uint8_t) code; break;
 	case OSK_CHF: chf.buttons |= (uint8_t) code; break;
 	case OSK_ASTRO: astro.keypad |= code; break;
@@ -2427,6 +2428,10 @@ static void runVc(void) {
 	oskApply();
 	vcRunFrame(&vc);
 	refreshVcMemory();
+	// A recording on the Elektor's tape is kept once the recorder stops
+	if (vc.elektor && vc.tape.changed && !vcTapeRunning(&vc)) {
+		keepTape();
+	}
 	if (vc.soundFrames) {
 		audio_batch_cb(vc.samples, (size_t) vc.soundFrames);
 	}
@@ -3904,7 +3909,7 @@ static uint8_t* besideGame(const char* path, const char* name, size_t wanted) {
 	return NULL;
 }
 
-// The recorder of the Home Computer Module or of the Astrocade, or the Keyboard Component's tape drive,
+// The recorder of the Home Computer Module, of the Astrocade or of the Elektor TV Games Computer, or the Keyboard Component's tape drive,
 // through the frontend's disk control: the recorders' tapes are WAV files, the drive's its own (.kct, as
 // kc.c's notes have it, or a WAV file for its audio tracks alone, kept as a .kct beside it). The first
 // is the game's own in the save folder (a blank one until it's recorded on); the others are files added.
@@ -3927,16 +3932,18 @@ static char tapeBeside[4096];
 // The machine's recorder: whether it has one, its tape changed, put in and taken out
 static bool hasRecorder(void) {
 	return (machine == MACHINE_O2 && o2.computerRom) || (machine == MACHINE_ASTRO && astro.jack != ASTRO_JACK_NONE) ||
-		(machine == MACHINE_INTV && intv.kc);
+		(machine == MACHINE_INTV && intv.kc) || (machine == MACHINE_VC && vc.elektor);
 }
 
 static bool* tapeChanged(void) {
-	return machine == MACHINE_INTV ? intvKcTapeChanged(&intv) : machine == MACHINE_ASTRO ? &astro.tape.changed : &o2.tape.changed;
+	return machine == MACHINE_INTV ? intvKcTapeChanged(&intv) : machine == MACHINE_ASTRO ? &astro.tape.changed
+		: machine == MACHINE_VC ? &vc.tape.changed : &o2.tape.changed;
 }
 
 static bool recorderInsert(const uint8_t* wav, size_t size) {
 	return machine == MACHINE_INTV ? intvKcTapeInsert(&intv, wav, size)
-		: machine == MACHINE_ASTRO ? astroTapeInsert(&astro, wav, size) : o2TapeInsert(&o2, wav, size);
+		: machine == MACHINE_ASTRO ? astroTapeInsert(&astro, wav, size)
+		: machine == MACHINE_VC ? vcTapeInsert(&vc, wav, size) : o2TapeInsert(&o2, wav, size);
 }
 
 static void recorderEject(void) {
@@ -3944,6 +3951,8 @@ static void recorderEject(void) {
 		intvKcTapeEject(&intv);
 	} else if (machine == MACHINE_ASTRO) {
 		astroTapeEject(&astro);
+	} else if (machine == MACHINE_VC) {
+		vcTapeEject(&vc);
 	} else {
 		o2TapeEject(&o2);
 	}
@@ -3973,16 +3982,20 @@ static bool writeWhole(const char* path, const uint8_t* data, size_t size) {
 // The recorder's tape as a WAV file of the core's own; the file it went in from with what's been recorded
 // since, in its format; the tape kept
 static uint8_t* recorderWav(size_t* size) {
-	return machine == MACHINE_ASTRO ? astroTapeWav(&astro, size) : o2TapeWav(&o2, size);
+	return machine == MACHINE_ASTRO ? astroTapeWav(&astro, size)
+		: machine == MACHINE_VC ? wavTapeWav(&vc.tape, size) : o2TapeWav(&o2, size);
 }
 
 static uint8_t* recorderRecorded(const uint8_t* old, size_t size, size_t* recordedSize) {
-	return machine == MACHINE_ASTRO ? astroTapeRecorded(&astro, old, size, recordedSize) : o2TapeRecorded(&o2, old, size, recordedSize);
+	return machine == MACHINE_ASTRO ? astroTapeRecorded(&astro, old, size, recordedSize)
+		: machine == MACHINE_VC ? wavTapeRecorded(&vc.tape, old, size, recordedSize) : o2TapeRecorded(&o2, old, size, recordedSize);
 }
 
 static void recorderKept(void) {
 	if (machine == MACHINE_ASTRO) {
 		astroTapeKept(&astro);
+	} else if (machine == MACHINE_VC) {
+		wavTapeKept(&vc.tape);
 	} else {
 		o2TapeKept(&o2);
 	}
@@ -5071,6 +5084,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &elektorMap);
 		setColors();
 		loaded = true;
+		setUpTapes(game->path);
 		readOptions();
 		giveDescriptors();
 		showOptions();

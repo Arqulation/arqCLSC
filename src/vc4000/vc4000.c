@@ -159,12 +159,105 @@ static bool ramAt(const struct Vc* o, uint16_t a) {
 #pragma GCC diagnostic pop
 #undef AY8910_NAME
 
+// The Elektor's cassette port: the level at 1DFF's bit 7 goes out to the recorder, and 1DBF's bit 7 is what
+// comes from it. The recorder starts at the port's use, records from the first change sent, and stops half a
+// second after the last use (note 8).
+#define TAPE_HOLD ((uint64_t) (VC_PCK / 2))
+
+static uint64_t tapeNow(const struct Vc* o) {
+	return (uint64_t) o->m.frame * (VC_LINES * VC_LINE_PCK) + (uint64_t) o->m.pck;
+}
+
+// The sample at time `now` (the longest tape's end for one past it)
+static uint64_t tapeSample(const struct Vc* o, uint64_t now) {
+	uint64_t const most = wavTapeMost(&o->tape);
+	double const s = (double) (o->e.tapeAt + (now > o->e.tapeSince ? now - o->e.tapeSince : 0)) * o->tape.rate / VC_PCK;
+	return s < (double) most ? (uint64_t) s : most;
+}
+
+static void tapeRecordTo(struct Vc* o, uint64_t sample) {
+	struct VcElektor* const e = &o->e;
+	if (sample <= e->recordedTo) return;
+	if (wavTapeRecord(&o->tape, e->recordedTo, sample, e->tapeOut)) {
+		e->recordedTo = sample;
+	} else {
+		e->recording = 0;
+	}
+}
+
+static void tapeStop(struct Vc* o) {
+	struct VcElektor* const e = &o->e;
+	uint64_t const end = e->tapeUsed + TAPE_HOLD;
+	if (e->recording) tapeRecordTo(o, tapeSample(o, end));
+	e->tapeAt += end > e->tapeSince ? end - e->tapeSince : 0;
+	e->motor = e->recording = 0;
+}
+
+static void tapeUse(struct Vc* o, uint64_t now) {
+	struct VcElektor* const e = &o->e;
+	if (e->motor && now > e->tapeUsed + TAPE_HOLD) tapeStop(o);
+	if (!e->motor) {
+		e->motor = 1;
+		e->tapeSince = now;
+	}
+	e->tapeUsed = now;
+}
+
+static void elektorTapeOut(struct Vc* o, uint8_t level) {
+	struct VcElektor* const e = &o->e;
+	uint64_t const now = tapeNow(o);
+	tapeUse(o, now);
+	if (level == e->tapeOut) return;
+	uint64_t const at = tapeSample(o, now);
+	if (e->recording) {
+		tapeRecordTo(o, at);
+	} else if (o->tape.rate) {
+		e->recording = 1;
+		e->recordedTo = at;
+	}
+	e->tapeOut = level;
+}
+
+static uint8_t elektorTapeIn(struct Vc* o) {
+	enum { LEVEL = 16 };
+	struct VcElektor* const e = &o->e;
+	uint64_t const now = tapeNow(o);
+	tapeUse(o, now);
+	if (e->recording) return e->tapeOut;
+	uint64_t const s = tapeSample(o, now);
+	int const v = s < o->tape.length ? o->tape.samples[s] : 0;
+	if (v > LEVEL) {
+		e->tapeIn = 1;
+	} else if (v < -LEVEL) {
+		e->tapeIn = 0;
+	}
+	return e->tapeIn;
+}
+
+bool vcTapeInsert(struct Vc* o, const uint8_t* wav, size_t size) {
+	if (!wavTapeInsert(&o->tape, wav, size)) return false;
+	struct VcElektor* const e = &o->e;
+	e->tapeAt = e->tapeSince = e->tapeUsed = e->recordedTo = 0;
+	e->motor = e->recording = 0;
+	return true;
+}
+
+void vcTapeEject(struct Vc* o) {
+	wavTapeEject(&o->tape);
+	o->e.recording = 0;
+}
+
+bool vcTapeRunning(const struct Vc* o) {
+	return o->e.motor != 0;
+}
+
 // The Elektor's: the monitor ROM, RAM from 0800 to 1BFF, its PSGs' registers at 1D00-1D1F
 // (1C00 again the same), its keys at 1E80 and the PVI at 1F00. The keys' low four lines read as 1s: note 5.
 static uint8_t elektorRead(struct Vc* o, uint16_t a) {
 	if (a < VC_ELEKTOR_RAM) return o->monitor[a];
 	if (a < VC_ELEKTOR_RAM + VC_ELEKTOR_RAM_SIZE) return o->e.ram[a - VC_ELEKTOR_RAM];
 	if (a >= 0x1F00) return pviRead(o, a & 0xFF);
+	if ((a & 0x1FE3) == 0x1DA3) return elektorTapeIn(o) ? 0xFF : 0x7F;
 	if (a < 0x1E00) return (a & 0xE0) ? 0xFF : elektorPsgLoad(&o->e.psg[a >> 4 & 1], a & 0x0F);
 	if (a >= 0x1E80) return keysRead(o, a & 0x0F) | 0x0F;
 	return 0xFF;
@@ -180,6 +273,8 @@ static void elektorWrite(struct Vc* o, uint16_t a, uint8_t v) {
 		o->e.ram[a - VC_ELEKTOR_RAM] = v;
 	} else if (a >= 0x1C00 && a < 0x1E00 && !(a & 0xE0)) {
 		elektorPsgStore(&o->e.psg[a >> 4 & 1], a & 0x0F, v);
+	} else if ((a & 0x1FE3) == 0x1DE3) {
+		elektorTapeOut(o, v >> 7);
 	} else if (a == 0x1E80) {
 		o->e.soundControl = v;
 		if (v & ELEKTOR_PVI_SOUND) o->e.soundGated = true;
@@ -494,6 +589,7 @@ void vcRunFrame(struct Vc* o) {
 	}
 	m->pck -= VC_LINES * VC_LINE_PCK;
 	m->frame++;
+	if (o->elektor && o->e.motor && tapeNow(o) > o->e.tapeUsed + TAPE_HOLD) tapeStop(o);
 }
 
 // --- Loading, power and states
@@ -556,6 +652,7 @@ bool vcElektorLoad(struct Vc* o, const uint8_t monitor[VC_MONITOR_SIZE], const u
 
 void vcUnload(struct Vc* o) {
 	o->elektor = false;
+	wavTapeEject(&o->tape);
 	free(o->rom);
 	o->rom = NULL;
 	o->romSize = 0;
@@ -652,6 +749,8 @@ bool vcLoadState(struct Vc* o, const uint8_t* in, size_t size) {
 		memcpy(&o->e, in + sizeof stateMagic + sizeof *m, sizeof o->e);
 		elektorPsgLoaded(&o->e.psg[0]);
 		elektorPsgLoaded(&o->e.psg[1]);
+		o->e.motor &= 1;
+		o->e.recording &= 1;
 		if (o->e.psgOwed < 0 || o->e.psgOwed >= VC_LINE_PCK) o->e.psgOwed = 0;
 	}
 	vcCpuLoaded(&m->cpu);
@@ -693,9 +792,13 @@ bool vcLoadState(struct Vc* o, const uint8_t* in, size_t size) {
 //      program that writes 04 sets the PVI's pitch. A program that never does was written for the kit
 //      without the register, so it's heard as there. The explosion's sound (an analogue circuit) is a
 //      guess: noise at full level while on, then falling over a quarter of a second. The other bits (28 and
-//      C7 are written too) aren't known, nor is the PSGs' clock (the 2650's assumed). The cassette port and
-//      the output lines at 1D80-1DFF aren't there: a program is put straight into RAM.
+//      C7 are written too) aren't known, nor is the PSGs' clock (the 2650's assumed). The other lines at
+//      1D80-1DFF have nothing on them.
 //   7. A program starts with the interrupt inhibited, which it can lift itself: ESS-009-3 and ESS-010-9
 //      start with code in the PVI's RAM where their interrupt routine keeps its variables, so an
 //      interrupt before they're done with it runs over them. That the monitor's own PSU for a program is
 //      0 makes this an assumption about how they were started, not something measured.
+//   8. The cassette port is by the monitor's own routines: it sends FF and 0 to 1DFF for a pulse's halves,
+//      and counts the changes of 1DBF's bit 7. The interface passes the signal through, so a recording of a
+//      real tape should do as well, but none was on hand. The recorder's own starting and stopping stands in
+//      for the user's hand on it; changing or resetting rewinds the tape.

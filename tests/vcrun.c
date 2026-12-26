@@ -6,12 +6,14 @@
 // Runs a VC 4000 game for a number of frames, printing a CRC of each frame's picture, and writes the last
 // picture as a PPM and all the sound as raw 16-bit stereo (a sample a line). INPUT names a file of lines
 // "frame what n hex" held from that frame on: keys (controller n's VC_KEY_* bits), panel (n 0; VC_START,
-// VC_SELECT) or stick (controller n's pots, the horizontal one's value then the vertical one's, as 4 hex
-// digits). DUMP names a file to get a line a frame: the frame's number, the 2650's PC, PSU, PSL and
+// VC_SELECT), reset (once, the 2650's) or stick (controller n's pots, the horizontal one's value then the
+// vertical one's, as 4 hex digits). DUMP names a file to get a line a frame: the frame's number, the 2650's PC, PSU, PSL and
 // registers, the PVI's C0-C9 and the objects' HC, HCB, VC and VCB. SHOTS=n keeps every nth frame's
 // picture too, as picture.ppm.<frame>. STATE=n saves a state before frame n, and after the last frame
 // loads it and runs those frames again, saying whether every picture and its sound came out the same.
-// MONITOR names the Elektor TV Games Computer's monitor ROM, to run that with a .tvc or .pgm program.
+// MONITOR names the Elektor TV Games Computer's monitor ROM, to run that with a .tvc or .pgm program;
+// TAPE a WAV file for its recorder (a blank one without), TAPE_OUT where its tape goes after the last frame,
+// and RAM where its RAM does.
 #include "vc4000/vc4000.h"
 
 #include <stdio.h>
@@ -73,6 +75,8 @@ static void applyEvent(struct Vc* o, const struct Event* e) {
 		o->keys[e->n] = (uint16_t) e->value;
 	} else if (!strcmp(e->what, "panel")) {
 		o->panel = (uint8_t) e->value;
+	} else if (!strcmp(e->what, "reset")) {
+		vcReset(o);
 	} else if (!strcmp(e->what, "stick") && e->n >= 0 && e->n < 2) {
 		o->stick[e->n][0] = (uint8_t) (e->value >> 8);
 		o->stick[e->n][1] = (uint8_t) e->value;
@@ -122,6 +126,12 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	vcPower(&vc);
+	if (vc.elektor) {
+		size_t tapeSize = 0;
+		uint8_t* const tape = getenv("TAPE") ? readFile(getenv("TAPE"), &tapeSize) : NULL;
+		if (!vcTapeInsert(&vc, tape, tapeSize)) fprintf(stderr, "bad tape\n");
+		free(tape);
+	}
 	// The input's events, all read at the start so that a state's frames can be run again with them
 	struct Event* events = NULL;
 	size_t eventCount = 0;
@@ -237,6 +247,23 @@ int main(int argc, char** argv) {
 	}
 	if (dump) {
 		fclose(dump);
+	}
+	if (vc.elektor && getenv("TAPE_OUT")) {
+		size_t size = 0;
+		uint8_t* const wav = wavTapeWav(&vc.tape, &size);
+		FILE* const f = wav ? fopen(getenv("TAPE_OUT"), "wb") : NULL;
+		if (f) {
+			fwrite(wav, 1, size, f);
+			fclose(f);
+		}
+		free(wav);
+	}
+	if (vc.elektor && getenv("RAM")) {
+		FILE* const f = fopen(getenv("RAM"), "wb");
+		if (f) {
+			fwrite(vc.e.ram, 1, sizeof vc.e.ram, f);
+			fclose(f);
+		}
 	}
 	vcUnload(&vc);
 	return status;

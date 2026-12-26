@@ -218,6 +218,11 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     28-key keyboard and the sound board's two AY-3-8910s, PVI sound switch and explosion.
   - A program is put straight into RAM and started through the monitor, as from its cassette. Reset
     starts it again. One copy known to have lost its last byte is given it back as it loads.
+  - Its cassette: the monitor saves (WCAS) and loads (RCAS) through a recorder whose tapes are WAV files.
+    The game's own, `<game> (tape).wav` in the save folder, is in it from the start (blank until it's
+    recorded on); others can be added and put in through the frontend's disk control (the app's Tapes),
+    and taking a tape out and putting it back rewinds it. The recorder runs while the port is used and for
+    half a second after. A recording is written back as the Astrocade's is.
 - PV-1000 games (`.bin`, known by the CRCs of MAME's list, which No-Intro's set matches, or by a folder
   or name that says `pv1000` or `pv-1000`); no BIOS:
   - The Z80 (Arqulators' shared one) at 3.58 MHz, held off the bus while the picture's tiles are
@@ -444,8 +449,9 @@ Arcadia's) and no Option button.
 The Elektor TV Games Computer's keyboard is where the VC 4000's keypads are read: its left half (RCAS,
 WCAS, C; BP, REG, 8; PC, MEM, 4; -, +, 0, by rows) is controller 1's 1 to 9, Enter, 0 and Clear, and its
 right half (D, E, F; 9, A, B; 5, 6, 7; 1, 2, 3) controller 2's. Start is its Start; the on-screen keyboard
-(X) has all 28, with its two unmarked keys as UC (in most programs back to the monitor) and LC. Y is LC, and
-Select is RCAS (controller 2's is D): some programs start with it.
+(X) has all 28, with its two unmarked keys as UC (in many programs back to the monitor) and LC. RESET
+goes to the monitor from any program, unlike the frontend's reset, which starts the program again. Y is
+LC, and Select is RCAS (controller 2's is D): some programs start with it.
 
 The Palladium's keypads have 16 unlabelled keys and no side buttons. They're numbered as its manuals
 have them: 1 to 9 where the Arcadia's are, 10, 11 and 12 where its Clear, 0 and Enter are, 13 to 15 in a
@@ -873,8 +879,9 @@ checks the COP411L's instructions against National's data sheet.
 `tests/arcrun.c`), and `s2650test` checks the 2650's instructions, cycles and interrupts against
 Signetics' manual. `vcrun` runs the VC 4000 the same way (`INPUT=` as `arcrun`'s, the sticks'
 horizontal pot first; `STATE=n` checks a save state's replay; `MONITOR=elektor.rom` runs an Elektor
-TV Games Computer program; see the top of `tests/vcrun.c`), and `pvrun` the PV-1000 (`INPUT=` lines
-`frame pad n hex` with the `PV_*` buttons; see the top of `tests/pvrun.c`).
+TV Games Computer program, with `TAPE=` and `TAPE_OUT=` WAV files for its recorder; see the top of
+`tests/vcrun.c`), and `pvrun` the PV-1000 (`INPUT=` lines `frame pad n hex` with the `PV_*` buttons;
+see the top of `tests/pvrun.c`).
 
 `chfrun <bios> <game> <frames> [picture.ppm] [sound.raw]` runs the Channel F the same way (the BIOS's
 2K as one file; `PAL=1`, `INPUT=` lines for the hand controllers and the console's buttons, `STATE=n`;
@@ -984,9 +991,10 @@ says which files the table knows.
   isn't wired to the picture: on a clone it's documented to invert the screen's and bars' colours, but
   on the VC 4000 itself it's said to change their brightness, by an amount not found. Background
   Brightness's Half dims the screen and the bars by half, a guess at the amount.
-- Elektor TV Games Computer: the sound board's explosion is a guess at how it sounds, its other effects
-  (1E80's other bits) aren't known, and its PSGs' clock is taken to be the 2650's; no cassette, so nothing can be saved to tape; programs
-  start with the interrupt inhibited, which two need.
+- Elektor TV Games Computer: the sound board's explosion is a guess at how it sounds, its other
+  effects (1E80's other bits) aren't known, and its PSGs' clock is taken to be the 2650's; its
+  cassette has only been tried with tapes it made; programs start with the interrupt inhibited,
+  which two need.
 - Channel F: a write to the video RAM takes effect at once (a real console needs a short wait after
   each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' timers and
   interrupts aren't there (their vectors are mask options nobody has published; no known game uses
