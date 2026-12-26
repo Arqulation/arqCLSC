@@ -215,7 +215,7 @@ Cassette Vision (with its European version); more consoles of its time are to fo
 - Elektor TV Games Computer programs (`.tvc`, and MAME's `.pgm` snapshots); needs its 2K monitor ROM in
   the system folder: `elektor.rom`, loose or in MAME's `elektor.zip`:
   - The VC 4000's 2650 and PVI with the monitor and the expanded machine's RAM (5K at 0800-1BFF), its
-    28-key keyboard and the sound board's two AY-3-8910s.
+    28-key keyboard and the sound board's two AY-3-8910s, PVI sound switch and explosion.
   - A program is put straight into RAM and started through the monitor, as from its cassette. Reset
     starts it again. One copy known to have lost its last byte is given it back as it loads.
 - PV-1000 games (`.bin`, known by the CRCs of MAME's list, which No-Intro's set matches, or by a folder
@@ -444,7 +444,8 @@ Arcadia's) and no Option button.
 The Elektor TV Games Computer's keyboard is where the VC 4000's keypads are read: its left half (RCAS,
 WCAS, C; BP, REG, 8; PC, MEM, 4; -, +, 0, by rows) is controller 1's 1 to 9, Enter, 0 and Clear, and its
 right half (D, E, F; 9, A, B; 5, 6, 7; 1, 2, 3) controller 2's. Start is its Start; the on-screen keyboard
-(X) has all 28, with the unmarked key (back to the monitor) as MON.
+(X) has all 28, with its two unmarked keys as UC (in most programs back to the monitor) and LC. Y is LC, and
+Select is RCAS (controller 2's is D): some programs start with it.
 
 The Palladium's keypads have 16 unlabelled keys and no side buttons. They're numbered as its manuals
 have them: 1 to 9 where the Arcadia's are, 10, 11 and 12 where its Clear, 0 and Enter are, 13 to 15 in a
@@ -983,8 +984,8 @@ says which files the table knows.
   isn't wired to the picture: on a clone it's documented to invert the screen's and bars' colours, but
   on the VC 4000 itself it's said to change their brightness, by an amount not found. Background
   Brightness's Half dims the screen and the bars by half, a guess at the amount.
-- Elektor TV Games Computer: the sound board's noises (writes to 1E80) aren't there and its PSGs' clock is
-  taken to be the 2650's, as no document here says; no cassette, so nothing can be saved to tape; programs
+- Elektor TV Games Computer: the sound board's explosion is a guess at how it sounds, its other effects
+  (1E80's other bits) aren't known, and its PSGs' clock is taken to be the 2650's; no cassette, so nothing can be saved to tape; programs
   start with the interrupt inhibited, which two need.
 - Channel F: a write to the video RAM takes effect at once (a real console needs a short wait after
   each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' timers and

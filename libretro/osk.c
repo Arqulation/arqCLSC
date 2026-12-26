@@ -131,16 +131,16 @@ const struct OskPage oskArcPad2 = PAGE("KEYPAD 2", arcPad2);
 const struct OskPage oskVcPad1 = PAGE("KEYPAD 1", vcPad1);
 const struct OskPage oskVcPad2 = PAGE("KEYPAD 2", vcPad2);
 
-// The Elektor TV Games Computer's keyboard as on its board, but for its Reset; MON its unmarked key, which
-// programs take as the way back to the monitor. The keys are where the VC 4000's keypads' are read.
+// The Elektor TV Games Computer's keyboard as on its board, but for its Reset; UC and LC its unmarked keys, UC the
+// one programs take as the way back to the monitor. The keys are where the VC 4000's keypads' are read.
 #define ELEK1(label, row, x, width, key) KEY(label, row, x, width, OSK_VC1, VC_KEY_##key)
 #define ELEK2(label, row, x, key) KEY(label, row, x, 2, OSK_VC2, VC_KEY_##key)
 static const struct OskKey elektorKeys[] = {
-	KEY("MON", 0, 0, 4, OSK_VC_PANEL, VC_SELECT), ELEK1("RCAS", 0, 4, 3, 1), ELEK1("WCAS", 0, 7, 3, 2),
+	KEY("UC", 0, 0, 4, OSK_VC_PANEL, VC_ELEKTOR_UC), ELEK1("RCAS", 0, 4, 3, 1), ELEK1("WCAS", 0, 7, 3, 2),
 	ELEK1("C", 0, 10, 2, 3), ELEK2("D", 0, 12, 1), ELEK2("E", 0, 14, 2), ELEK2("F", 0, 16, 3),
 	KEY("START", 1, 0, 4, OSK_VC_PANEL, VC_START), ELEK1("BP", 1, 4, 3, 4), ELEK1("REG", 1, 7, 3, 5),
 	ELEK1("8", 1, 10, 2, 6), ELEK2("9", 1, 12, 4), ELEK2("A", 1, 14, 5), ELEK2("B", 1, 16, 6),
-	ELEK1("PC", 2, 4, 3, 7), ELEK1("MEM", 2, 7, 3, 8),
+	KEY("LC", 2, 0, 4, OSK_VC_PANEL, VC_ELEKTOR_LC), ELEK1("PC", 2, 4, 3, 7), ELEK1("MEM", 2, 7, 3, 8),
 	ELEK1("4", 2, 10, 2, 9), ELEK2("5", 2, 12, 7), ELEK2("6", 2, 14, 8), ELEK2("7", 2, 16, 9),
 	ELEK1("-", 3, 4, 3, ENTER), ELEK1("+", 3, 7, 3, 0),
 	ELEK1("0", 3, 10, 2, CLEAR), ELEK2("1", 3, 12, ENTER), ELEK2("2", 3, 14, 0), ELEK2("3", 3, 16, CLEAR),

@@ -36,6 +36,8 @@ enum {
 };
 // The console's buttons, as read at 1E8B; a button held is 1. (Its Reset button is vcReset.)
 enum { VC_START = 0x40, VC_SELECT = 0x80 };
+// The Elektor's Start is the same; its keys beside it, UC where Select is, and LC
+enum { VC_ELEKTOR_UC = 0x80, VC_ELEKTOR_LC = 0x20 };
 // A stick's pots as the PVI converts them: the data sheet's range, low for left and up, high for right
 // and down, and its middle
 enum { VC_STICK_MIN = 20, VC_STICK_MAX = 225, VC_STICK_CENTRE = 122 };
@@ -86,6 +88,12 @@ struct VcElektor {
 	// The expanded machine's two PSGs, at 1D00 and 1D10, and the clocks they're owed (quarters of a PCK)
 	struct Ay8910 psg[2];
 	int32_t psgOwed;
+	// The sound board's control at 1E80, whether the program has used it to turn the PVI's sound on, and the
+	// explosion: its level (16.16) and noise
+	uint8_t soundControl;
+	bool soundGated;
+	int32_t explosion;
+	uint32_t noise;
 };
 
 struct Vc {

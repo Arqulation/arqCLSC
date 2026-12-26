@@ -970,7 +970,7 @@ static void giveDescriptors(void) {
 				}
 				if (machine == MACHINE_VC) {
 					// The VC 4000 has no Option, and Enter and Clear the other way round
-					if (arcButtons[i].id == RETRO_DEVICE_ID_JOYPAD_Y) continue;
+					if (arcButtons[i].id == RETRO_DEVICE_ID_JOYPAD_Y && !vc.elektor) continue;
 					if (arcButtons[i].id == RETRO_DEVICE_ID_JOYPAD_L) name = "Enter";
 					if (arcButtons[i].id == RETRO_DEVICE_ID_JOYPAD_R) name = "Clear";
 				}
@@ -982,7 +982,8 @@ static void giveDescriptors(void) {
 					case RETRO_DEVICE_ID_JOYPAD_R: name = port ? "3" : "0"; break;
 					case RETRO_DEVICE_ID_JOYPAD_L3: name = port ? "2" : "+"; break;
 					case RETRO_DEVICE_ID_JOYPAD_R3: name = port ? "A" : "REG"; break;
-					case RETRO_DEVICE_ID_JOYPAD_SELECT: continue;
+					case RETRO_DEVICE_ID_JOYPAD_SELECT: name = port ? "D" : "RCAS"; break;
+					case RETRO_DEVICE_ID_JOYPAD_Y: name = "LC"; break;
 					default: break;
 					}
 				}
@@ -2412,6 +2413,12 @@ static void runVc(void) {
 		vc.keys[port] = held;
 		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START)) {
 			vc.panel |= VC_START;
+		}
+		if (vc.elektor && input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y)) {
+			vc.panel |= VC_ELEKTOR_LC;
+		}
+		if (vc.elektor && input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT)) {
+			vc.keys[port] |= VC_KEY_1;
 		}
 		if (!vc.elektor && input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT)) {
 			vc.panel |= VC_SELECT;

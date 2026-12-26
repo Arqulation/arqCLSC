@@ -170,6 +170,9 @@ static uint8_t elektorRead(struct Vc* o, uint16_t a) {
 	return 0xFF;
 }
 
+// 1E80's bits: the PVI's sound on, and the explosion (note 6)
+enum { ELEKTOR_PVI_SOUND = 0x04, ELEKTOR_EXPLOSION = 0x10 };
+
 static void elektorWrite(struct Vc* o, uint16_t a, uint8_t v) {
 	if (a >= 0x1F00) {
 		pviWrite(o, a & 0xFF, v);
@@ -177,6 +180,9 @@ static void elektorWrite(struct Vc* o, uint16_t a, uint8_t v) {
 		o->e.ram[a - VC_ELEKTOR_RAM] = v;
 	} else if (a >= 0x1C00 && a < 0x1E00 && !(a & 0xE0)) {
 		elektorPsgStore(&o->e.psg[a >> 4 & 1], a & 0x0F, v);
+	} else if (a == 0x1E80) {
+		o->e.soundControl = v;
+		if (v & ELEKTOR_PVI_SOUND) o->e.soundGated = true;
 	}
 }
 
@@ -198,7 +204,7 @@ static void busWrite(struct Vc* o, uint16_t a, uint8_t v) {
 	} else if ((a & 0x1700) == 0x1700) {
 		pviWrite(o, a & 0xFF, v);
 	} else if ((a & 0x1780) == 0x1680) {
-		// A sound control at 1E80 that MAME logs and ignores; nothing known to do
+		// The sound control at 1E80, which MAME logs and ignores: known for the Elektor (note 6), not here
 	} else if ((a & 0x1780) != 0x1600 && ramAt(o, a)) {
 		o->m.ram[a & 0x3FF] = v;
 	}
@@ -403,7 +409,17 @@ static const int16_t psgLevels[16] = {
 // The Elektor's line: four samples, each the PVI's level with its PSGs' over that quarter. Their clock is
 // taken to be the 2650's (a quarter of PCK), so a step, 8 of it, is 32 PCK: note 6.
 static void elektorSound(struct Vc* o, int16_t pvi) {
-	enum { STEP = 32 * 4 };
+	enum { STEP = 32 * 4, EXPLOSION_HIGH = 0x3000, EXPLOSION_FALL = 12 };
+	struct VcElektor* const e = &o->e;
+	if (e->soundGated && !(e->soundControl & ELEKTOR_PVI_SOUND)) pvi = 0;
+	if (e->soundControl & ELEKTOR_EXPLOSION) {
+		e->explosion = EXPLOSION_HIGH << 16;
+	} else {
+		e->explosion -= e->explosion >> EXPLOSION_FALL;
+	}
+	// A 17-bit noise register, a step a line
+	e->noise = e->noise ? e->noise >> 1 | ((e->noise ^ e->noise >> 3) & 1) << 16 : 1;
+	int32_t const board = pvi + (e->noise & 1 ? e->explosion >> 16 : 0);
 	for (int q = 0; q < 4; q++) {
 		o->e.psgOwed += VC_LINE_PCK;
 		int32_t sum = 0, steps = 0;
@@ -415,7 +431,8 @@ static void elektorSound(struct Vc* o, int16_t pvi) {
 			}
 		}
 		int16_t* const out = &o->samples[o->soundFrames * 2];
-		out[0] = out[1] = (int16_t) (pvi + sum / steps);
+		int32_t const level = board + sum / steps;
+		out[0] = out[1] = (int16_t) (level > INT16_MAX ? INT16_MAX : level);
 		o->soundFrames++;
 	}
 }
@@ -528,7 +545,8 @@ bool vcElektorLoad(struct Vc* o, const uint8_t monitor[VC_MONITOR_SIZE], const u
 	memcpy(o->rom, file, size);
 	o->romSize = (uint32_t) size;
 	for (size_t i = 0; i < sizeof lost / sizeof *lost; i++)
-		if (lost[i].size == size && lost[i].crc == (uint32_t) crc32(0, file, (uInt) size)) o->rom[o->romSize++] = lost[i].last;
+		if (lost[i].size == size && lost[i].crc == (uint32_t) crc32(0, file, (uInt) size))
+			o->rom[o->romSize++] = lost[i].last;
 	memcpy(o->monitor, monitor, VC_MONITOR_SIZE);
 	o->elektor = true;
 	for (int p = 0; p < 2; p++)
@@ -668,11 +686,15 @@ bool vcLoadState(struct Vc* o, const uint8_t* in, size_t size) {
 //   3. The files (.tvc, .pgm) are as MAME's loader reads them.
 //   4. The PSGs' registers, one address each from 1D00 and 1D10, are what the programs write there.
 //   5. The keys' low four lines read as 1s: ESS-010-5 leaves for the monitor unless 1E8B reads more
-//      than 0, with no key held. Bit 7 there is the keyboard's unmarked top-left key, which programs
-//      take as "back to the monitor".
-//   6. Not known, no document here: the PSGs' clock (the 2650's assumed), what writes to 1E80 do (the
-//      sound board's noises, left out), and which I/O the 1D80-1DFF and 1E00 areas have besides the
-//      monitor's cassette port, which isn't there: a program is put straight into RAM.
+//      than 0, with no key held; WinArcadia's guide says the same. Bits 7 and 5 there are the keys it
+//      calls UC, which programs take as "back to the monitor", and LC.
+//   6. 1E80 is the expanded machine's sound control, by the "TV Games Computer" book's code as WinArcadia's
+//      guide quotes it: 04 is "PVI sound on", 10 "explosion on", 0 off. The monitor writes 0, and every
+//      program that writes 04 sets the PVI's pitch. A program that never does was written for the kit
+//      without the register, so it's heard as there. The explosion's sound (an analogue circuit) is a
+//      guess: noise at full level while on, then falling over a quarter of a second. The other bits (28 and
+//      C7 are written too) aren't known, nor is the PSGs' clock (the 2650's assumed). The cassette port and
+//      the output lines at 1D80-1DFF aren't there: a program is put straight into RAM.
 //   7. A program starts with the interrupt inhibited, which it can lift itself: ESS-009-3 and ESS-010-9
 //      start with code in the PVI's RAM where their interrupt routine keeps its variables, so an
 //      interrupt before they're done with it runs over them. That the monitor's own PSU for a program is
