@@ -472,7 +472,7 @@ On the PV-1000, controllers 1 and 2 are the console's two.
 
 | Button | What it does |
 | --- | --- |
-| D-pad | The stick |
+| D-pad, left stick | The stick |
 | B, A | Attack buttons 1 and 2 |
 | Start, Select | Start, Select |
 
@@ -619,6 +619,7 @@ netplay see the same.
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
 | | On-Screen Keypad | On, On (L2 + R2), Off (opened with the button each console leaves free, or L2 and R2 together on every console; not shown for the Adventure Vision, PV-1000 and Vectrex) |
+| | Left Stick as D-Pad | On, Off (off, the game ignores the left stick; not shown for the consoles that use the stick itself: the Intellivision, Arcadia 2001, VC 4000, Elektor, Vectrex and Cassette Vision) |
 | | Swap Controllers (Odyssey²) | Off, On |
 | | Controller Port 1 (Vectrex) | Controller, Light Pen (the pen here answers through FIRQ; no game of GCE's was made for it; applies on restart) |
 | | Controller Port 2 (Vectrex) | Auto, Controller, Light Pen, 3D Imager, Speech (VecVoice) (Auto: the light pen, the 3D Imager or the speech add-on for the games made for them, else a controller; applies on restart) |

@@ -5,6 +5,7 @@
 #include "files.h"
 #include "options.h"
 #include "osk.h"
+#include "stickdpad.h"
 #include "intv/intv.h"
 #include "o2/o2.h"
 #include "av/av.h"
@@ -153,7 +154,7 @@ static uint16_t video[MOST(MOST(MOST(MOST(INTV_KC_WIDTH * INTV_HEIGHT, O2_WIDTH 
 
 // Controller 1 plays the right hand controller rather than the left; the right stick is the keypad;
 // controller 1 plays the Odyssey²'s other joystick
-static bool swapControllers, keypadStick = true, swapJoysticks;
+static bool swapControllers, keypadStick = true, swapJoysticks, leftStickDpad = true;
 
 #define CHANNEL_VALUES { { "On", NULL }, { "Off", NULL }, { NULL, NULL } }
 
@@ -297,6 +298,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"On: the right stick points at the keypad's keys 1 to 9 as they're laid out, R3 is 5 and L3 is 0. "
 		"Off: the stick does nothing, and X is 0.",
 		NULL, "input", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_clsc_left_stick_dpad", "Left Stick as D-Pad", NULL,
+		"The left stick presses the D-pad too. Off: the game ignores the left stick.",
+		NULL, "input", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ "arq_clsc_o2_swap", "Swap Controllers", NULL,
 		"Off: controller 1 is the joystick most one-player games read. On: it's the other joystick, for the "
 		"games played with it.",
@@ -390,6 +394,13 @@ static struct retro_core_option_v2_category categories[] = {
 
 static struct retro_core_options_v2 options = { categories, optionDefinitions };
 
+// Whether the console uses the left stick itself: as the Intellivision's 16-way disc, as the analog stick
+// of the Arcadia, the VC 4000 and the Vectrex, or to turn a Cassette Vision's knob
+static bool stickOwnJob(void) {
+	return machine == MACHINE_INTV || machine == MACHINE_ARC || machine == MACHINE_VC || machine == MACHINE_VX ||
+		machine == MACHINE_CV;
+}
+
 // The channel switches show under Channel Selection only; each console's options only for its games
 static bool showOptions(void) {
 	bool const channels = optionIs(environ_cb, "arq_clsc_channel_selection", "On");
@@ -415,6 +426,10 @@ static bool showOptions(void) {
 		}
 		// The Cassette Vision's crosshair only with its light gun
 		if (!strcmp(d->key, "arq_clsc_cv_crosshair") && optionIs(environ_cb, "arq_clsc_cv_gun", "disabled")) {
+			show = false;
+		}
+		// The left stick's switch only where it presses the D-pad
+		if (loaded && !strcmp(d->key, "arq_clsc_left_stick_dpad") && stickOwnJob()) {
 			show = false;
 		}
 		// The on-screen keypad only on a console with keys beyond the pad's
@@ -901,6 +916,18 @@ static void giveWith(struct retro_input_descriptor* descriptors, unsigned count)
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
 }
 
+// Names a port's left stick where it presses the D-pad
+static unsigned nameStick(struct retro_input_descriptor* descriptors, unsigned count, unsigned port, const char* x,
+		const char* y) {
+	if (leftStickDpad) {
+		descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+			RETRO_DEVICE_ID_ANALOG_X, x };
+		descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+			RETRO_DEVICE_ID_ANALOG_Y, y };
+	}
+	return count;
+}
+
 static void giveDescriptors(void) {
 	oskSetUp();
 	static const struct {
@@ -931,10 +958,7 @@ static void giveDescriptors(void) {
 		for (size_t i = 0; i < sizeof(avButtons) / sizeof(*avButtons); i++) {
 			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, avButtons[i].id, avButtons[i].name };
 		}
-		descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-			RETRO_DEVICE_ID_ANALOG_X, "Joystick" };
-		descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-			RETRO_DEVICE_ID_ANALOG_Y, "Joystick" };
+		count = nameStick(descriptors, count, 0, "Left / Right", "Up / Down");
 		giveWith(descriptors, count);
 		return;
 	}
@@ -1024,10 +1048,7 @@ static void giveDescriptors(void) {
 			for (size_t i = 0; i < sizeof(chfButtons) / sizeof(*chfButtons); i++) {
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, chfButtons[i].id, chfButtons[i].name };
 			}
-			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-				RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
-			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
+			count = nameStick(descriptors, count, port, "Left / Right", "Up / Down");
 		}
 		giveWith(descriptors, count);
 		return;
@@ -1054,10 +1075,7 @@ static void giveDescriptors(void) {
 			for (size_t i = 0; i < sizeof(scvButtons) / sizeof(*scvButtons); i++) {
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, scvButtons[i].id, scvButtons[i].name };
 			}
-			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-				RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
-			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
+			count = nameStick(descriptors, count, port, "Left / Right", "Up / Down");
 		}
 		for (size_t i = 0; i < sizeof(consoleButtons) / sizeof(*consoleButtons); i++) {
 			descriptors[count++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, consoleButtons[i].id, consoleButtons[i].name };
@@ -1158,10 +1176,7 @@ static void giveDescriptors(void) {
 			for (size_t i = 0; i < sizeof(s2Buttons) / sizeof(*s2Buttons); i++) {
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, s2Buttons[i].id, s2Buttons[i].name };
 			}
-			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-				RETRO_DEVICE_ID_ANALOG_X, "Keys 4 / 6" };
-			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-				RETRO_DEVICE_ID_ANALOG_Y, "Keys 2 / 8" };
+			count = nameStick(descriptors, count, port, "Keys 4 / 6", "Keys 2 / 8");
 		}
 		giveWith(descriptors, count);
 		return;
@@ -1187,10 +1202,7 @@ static void giveDescriptors(void) {
 			for (size_t i = 0; port == 0 && i < sizeof(astroKeys) / sizeof(*astroKeys); i++) {
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, astroKeys[i].id, astroKeys[i].name };
 			}
-			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-				RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
-			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-				RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
+			count = nameStick(descriptors, count, port, "Left / Right", "Up / Down");
 			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
 				RETRO_DEVICE_ID_ANALOG_X, "Knob" };
 		}
@@ -1214,6 +1226,7 @@ static void giveDescriptors(void) {
 			for (size_t i = 0; i < sizeof(pvButtons) / sizeof(*pvButtons); i++) {
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, pvButtons[i].id, pvButtons[i].name };
 			}
+			count = nameStick(descriptors, count, port, "Left / Right", "Up / Down");
 		}
 		giveWith(descriptors, count);
 		return;
@@ -1236,10 +1249,7 @@ static void giveDescriptors(void) {
 			for (size_t i = 0; i < sizeof(o2Buttons) / sizeof(*o2Buttons); i++) {
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, o2Buttons[i].id, o2Buttons[i].name };
 			}
-			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-				RETRO_DEVICE_ID_ANALOG_X, "Joystick" };
-			descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-				RETRO_DEVICE_ID_ANALOG_Y, "Joystick" };
+			count = nameStick(descriptors, count, port, "Left / Right", "Up / Down");
 		}
 		giveWith(descriptors, count);
 		return;
@@ -1331,6 +1341,13 @@ static void readOptions(void) {
 	if (stick != keypadStick) {
 		keypadStick = stick;
 		giveDescriptors();
+	}
+	bool const dpad = !optionIs(environ_cb, "arq_clsc_left_stick_dpad", "disabled");
+	if (dpad != leftStickDpad) {
+		leftStickDpad = dpad;
+		if (loaded) {
+			giveDescriptors();
+		}
 	}
 	// The PSG's channels (bits 0-2), the ECS's PSG's (3-5), the Intellivoice (6) and the Keyboard
 	// Component's tape (7), as intv.h has them
@@ -1623,7 +1640,17 @@ static void readKcKeyboard(void) {
 	}
 }
 
-// The Odyssey²: a pad's joystick (D-pad, or the left stick past halfway) and button, and the keys its
+// The D-pad directions a pad's left stick presses, a bit at each one's RETRO_DEVICE_ID_JOYPAD_* number
+static unsigned dpadStick(unsigned port) {
+	return leftStickDpad ? stickDpadHeld(input_state_cb, port) : 0;
+}
+
+// Whether a pad's button is held, or its direction by the stick (`stick` is dpadStick's)
+static bool padHeld(unsigned port, unsigned id, unsigned stick) {
+	return (stick & (1u << id)) || input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, id);
+}
+
+// The Odyssey²: a pad's joystick (D-pad, or the left stick) and button, and the keys its
 // other buttons press on the keyboard
 static uint8_t readJoystick(unsigned port) {
 	uint8_t bits = 0;
@@ -1635,21 +1662,10 @@ static uint8_t readJoystick(unsigned port) {
 		{ RETRO_DEVICE_ID_JOYPAD_DOWN, O2_DOWN }, { RETRO_DEVICE_ID_JOYPAD_LEFT, O2_LEFT },
 		{ RETRO_DEVICE_ID_JOYPAD_B, O2_FIRE }, { RETRO_DEVICE_ID_JOYPAD_A, O2_FIRE },
 	};
+	unsigned const stick = dpadStick(port);
 	for (size_t i = 0; i < sizeof(directions) / sizeof(*directions); i++) {
-		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, directions[i].id)) {
+		if (padHeld(port, directions[i].id, stick)) {
 			bits |= directions[i].bit;
-		}
-	}
-	int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
-	int const y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
-	if (pushed(x, y)) {
-		// Within 67.5 degrees of an axis counts for it, so diagonals take both
-		double const ax = fabs((double) x), ay = fabs((double) y);
-		if (ax > ay * 0.4142) {
-			bits |= x < 0 ? O2_LEFT : O2_RIGHT;
-		}
-		if (ay > ax * 0.4142) {
-			bits |= y < 0 ? O2_UP : O2_DOWN;
 		}
 	}
 	return bits;
@@ -2196,9 +2212,9 @@ static uint8_t readAvPad(void) {
 		}
 	}
 	// The stick's 4 ways, the nearer axis
-	int const x = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
-	int const y = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
-	if (pushed(x, y)) {
+	if (dpadStick(0)) {
+		int const x = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
+		int const y = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
 		pad |= abs(x) > abs(y) ? (x < 0 ? AV_LEFT : AV_RIGHT) : (y < 0 ? AV_UP : AV_DOWN);
 	}
 	return pad;
@@ -2465,14 +2481,12 @@ static void runChf(void) {
 	chf.buttons = 0;
 	for (unsigned port = 0; port < 2; port++) {
 		uint8_t held = 0;
+		unsigned const stick = dpadStick(port);
 		for (size_t i = 0; i < sizeof(ways) / sizeof(*ways); i++) {
-			if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, ways[i].id)) {
+			if (padHeld(port, ways[i].id, stick)) {
 				held |= ways[i].bit;
 			}
 		}
-		int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
-		int const y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
-		held |= (uint8_t) ((x < -0x4000 ? CHF_LEFT : x > 0x4000 ? CHF_RIGHT : 0) | (y < -0x4000 ? CHF_UP : y > 0x4000 ? CHF_DOWN : 0));
 		chf.pad[port] = held;
 		for (size_t i = 0; i < sizeof(console) / sizeof(*console); i++) {
 			if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, console[i].id)) {
@@ -2574,13 +2588,12 @@ static void runCv(void) {
 // Backspace or Delete for CL
 static void runScv(void) {
 	for (unsigned port = 0; port < 2; port++) {
-		int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
-		int const y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
+		unsigned const stick = dpadStick(port);
 		uint8_t pad = 0;
-		pad |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP) || y < -0x4000 ? SCV_UP : 0;
-		pad |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN) || y > 0x4000 ? SCV_DOWN : 0;
-		pad |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT) || x < -0x4000 ? SCV_LEFT : 0;
-		pad |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT) || x > 0x4000 ? SCV_RIGHT : 0;
+		pad |= padHeld(port, RETRO_DEVICE_ID_JOYPAD_UP, stick) ? SCV_UP : 0;
+		pad |= padHeld(port, RETRO_DEVICE_ID_JOYPAD_DOWN, stick) ? SCV_DOWN : 0;
+		pad |= padHeld(port, RETRO_DEVICE_ID_JOYPAD_LEFT, stick) ? SCV_LEFT : 0;
+		pad |= padHeld(port, RETRO_DEVICE_ID_JOYPAD_RIGHT, stick) ? SCV_RIGHT : 0;
 		pad |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B) ? SCV_BUTTON1 : 0;
 		pad |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A) ? SCV_BUTTON2 : 0;
 		scv.pad[port] = pad;
@@ -2886,14 +2899,12 @@ static void runS2(void) {
 	// The key for each way the pad points (bit 0 up, 1 down, 2 left, 3 right), none for none or opposites
 	static const int8_t pointed[16] = { -1, 2, 8, -1, 4, 1, 7, 4, 6, 3, 9, 6, -1, 2, 8, -1 };
 	for (unsigned port = 0; port < 2; port++) {
+		unsigned const stick = dpadStick(port);
 		unsigned ways = 0;
-		ways |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP) ? 1u : 0u;
-		ways |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN) ? 2u : 0u;
-		ways |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT) ? 4u : 0u;
-		ways |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT) ? 8u : 0u;
-		int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
-		int const y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
-		ways |= (y < -0x4000 ? 1u : y > 0x4000 ? 2u : 0u) | (x < -0x4000 ? 4u : x > 0x4000 ? 8u : 0u);
+		ways |= padHeld(port, RETRO_DEVICE_ID_JOYPAD_UP, stick) ? 1u : 0u;
+		ways |= padHeld(port, RETRO_DEVICE_ID_JOYPAD_DOWN, stick) ? 2u : 0u;
+		ways |= padHeld(port, RETRO_DEVICE_ID_JOYPAD_LEFT, stick) ? 4u : 0u;
+		ways |= padHeld(port, RETRO_DEVICE_ID_JOYPAD_RIGHT, stick) ? 8u : 0u;
 		uint16_t keys = 0;
 		if (pointed[ways] >= 0) {
 			keys |= (uint16_t) S2_KEY(pointed[ways]);
@@ -3021,14 +3032,12 @@ static void runAstro(void) {
 	};
 	for (unsigned port = 0; port < 4; port++) {
 		uint8_t held = 0;
+		unsigned const stick = dpadStick(port);
 		for (size_t i = 0; i < sizeof(ways) / sizeof(*ways); i++) {
-			if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, ways[i].id)) {
+			if (padHeld(port, ways[i].id, stick)) {
 				held |= ways[i].bit;
 			}
 		}
-		int const x = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
-		int const y = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
-		held |= (uint8_t) ((x < -0x4000 ? ASTRO_LEFT : x > 0x4000 ? ASTRO_RIGHT : 0) | (y < -0x4000 ? ASTRO_UP : y > 0x4000 ? ASTRO_DOWN : 0));
 		astro.handle[port] = held;
 		// The games move things left as the knob's reading rises, so L raises it and the stick's right lowers
 		int turned = astroKnob[port];
@@ -3103,8 +3112,9 @@ static void runPv(void) {
 	};
 	for (unsigned port = 0; port < 2; port++) {
 		uint8_t held = 0;
+		unsigned const stick = dpadStick(port);
 		for (size_t i = 0; i < sizeof(buttons) / sizeof(*buttons); i++) {
-			if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[i].id)) {
+			if (padHeld(port, buttons[i].id, stick)) {
 				held |= buttons[i].button;
 			}
 		}
