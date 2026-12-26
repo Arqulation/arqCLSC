@@ -6,7 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
-
 // The PVI's bytes (its F00-FFF): the four objects' descriptors (10 shape bytes, then HC, HCB, VC and VCB),
 // the background's 40 vertical bar bytes and 5 horizontal extension bytes, and the I/O and control bytes:
 // the objects' sizes and colours, the score's format and position, the background's enable and colours,
@@ -75,8 +74,7 @@ double vcFps(const struct Vc* o) {
 }
 
 double vcSoundHz(const struct Vc* o) {
-	(void) o;
-	return VC_PCK / VC_LINE_PCK;
+	return VC_PCK / VC_LINE_PCK * (o->elektor ? 4 : 1);
 }
 
 static bool inList(const uint32_t* list, size_t count, uint32_t crc) {
@@ -154,8 +152,37 @@ static bool ramAt(const struct Vc* o, uint16_t a) {
 // The 2650's 15-bit address: A13 and A14 aren't decoded, and the PVI sees A12 in place of A11 (MAME's
 // notes), so its 256 bytes are at 1700 and 1F00, its CE2 area at 1680 and 1E80, and the cartridge has the
 // rest from 0000 to 1DFF
+#define AY8910_NAME(x) elektorPsg##x
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "ay8910.inc"
+#pragma GCC diagnostic pop
+#undef AY8910_NAME
+
+// The Elektor's: the monitor ROM, RAM from 0800 to 1BFF, its PSGs' registers at 1D00-1D1F
+// (1C00 again the same), its keys at 1E80 and the PVI at 1F00. The keys' low four lines read as 1s: note 5.
+static uint8_t elektorRead(struct Vc* o, uint16_t a) {
+	if (a < VC_ELEKTOR_RAM) return o->monitor[a];
+	if (a < VC_ELEKTOR_RAM + VC_ELEKTOR_RAM_SIZE) return o->e.ram[a - VC_ELEKTOR_RAM];
+	if (a >= 0x1F00) return pviRead(o, a & 0xFF);
+	if (a < 0x1E00) return (a & 0xE0) ? 0xFF : elektorPsgLoad(&o->e.psg[a >> 4 & 1], a & 0x0F);
+	if (a >= 0x1E80) return keysRead(o, a & 0x0F) | 0x0F;
+	return 0xFF;
+}
+
+static void elektorWrite(struct Vc* o, uint16_t a, uint8_t v) {
+	if (a >= 0x1F00) {
+		pviWrite(o, a & 0xFF, v);
+	} else if (a >= VC_ELEKTOR_RAM && a < VC_ELEKTOR_RAM + VC_ELEKTOR_RAM_SIZE) {
+		o->e.ram[a - VC_ELEKTOR_RAM] = v;
+	} else if (a >= 0x1C00 && a < 0x1E00 && !(a & 0xE0)) {
+		elektorPsgStore(&o->e.psg[a >> 4 & 1], a & 0x0F, v);
+	}
+}
+
 static uint8_t busRead(struct Vc* o, uint16_t a) {
 	a &= 0x1FFF;
+	if (o->elektor) return elektorRead(o, a);
 	if ((a & 0x1700) == 0x1700) return pviRead(o, a & 0xFF);
 	if ((a & 0x1780) == 0x1680) return keysRead(o, a & 0x0F);
 	if ((a & 0x1780) == 0x1600) return 0xFF;
@@ -166,7 +193,9 @@ static uint8_t busRead(struct Vc* o, uint16_t a) {
 
 static void busWrite(struct Vc* o, uint16_t a, uint8_t v) {
 	a &= 0x1FFF;
-	if ((a & 0x1700) == 0x1700) {
+	if (o->elektor) {
+		elektorWrite(o, a, v);
+	} else if ((a & 0x1700) == 0x1700) {
 		pviWrite(o, a & 0xFF, v);
 	} else if ((a & 0x1780) == 0x1680) {
 		// A sound control at 1E80 that MAME logs and ignores; nothing known to do
@@ -366,6 +395,31 @@ static void drawLine(struct Vc* o, int32_t line) {
 	}
 }
 
+// Each PSG level's output, GI's steps of 3 dB; six channels and the PVI's square stay within range
+static const int16_t psgLevels[16] = {
+	0, 20, 28, 40, 57, 80, 113, 160, 226, 320, 453, 640, 905, 1280, 1810, 2560,
+};
+
+// The Elektor's line: four samples, each the PVI's level with its PSGs' over that quarter. Their clock is
+// taken to be the 2650's (a quarter of PCK), so a step, 8 of it, is 32 PCK: note 6.
+static void elektorSound(struct Vc* o, int16_t pvi) {
+	enum { STEP = 32 * 4 };
+	for (int q = 0; q < 4; q++) {
+		o->e.psgOwed += VC_LINE_PCK;
+		int32_t sum = 0, steps = 0;
+		for (; o->e.psgOwed >= STEP; o->e.psgOwed -= STEP, steps++) {
+			for (int n = 0; n < 2; n++) {
+				uint8_t level[3];
+				elektorPsgStep(&o->e.psg[n], level);
+				sum += psgLevels[level[0]] + psgLevels[level[1]] + psgLevels[level[2]];
+			}
+		}
+		int16_t* const out = &o->samples[o->soundFrames * 2];
+		out[0] = out[1] = (int16_t) (pvi + sum / steps);
+		o->soundFrames++;
+	}
+}
+
 // One line's sound: the square wave flips every N + 1 lines, N the period in 1FC7 (0 is off), a change
 // to it waiting for the next flip
 static void soundLine(struct Vc* o) {
@@ -382,15 +436,29 @@ static void soundLine(struct Vc* o) {
 		m->soundCount++;
 	}
 	int16_t const sample = (int16_t) (m->soundPeriod && m->soundLevel ? SOUND_HIGH : 0);
-	if (o->soundFrames >= VC_SOUND_MAX) return;
+	if (o->soundFrames + 4 > VC_SOUND_MAX) return;
+	if (o->elektor) {
+		elektorSound(o, sample);
+		return;
+	}
 	int16_t* const out = &o->samples[o->soundFrames * 2];
 	out[0] = out[1] = sample;
 	o->soundFrames++;
 }
 
+static void elektorProgram(struct Vc* o);
+
 // Runs the 2650 to PCK `to`
 static void run(struct Vc* o, int32_t to) {
 	struct VcMachine* const m = &o->m;
+	if (o->starting) {
+		// The monitor hands over through the last of its register-restoring code, in its RAM at 08BB
+		while (m->pck < to) {
+			if (o->starting && (m->cpu.pc & 0x1FFF) == 0x08BB) elektorProgram(o);
+			m->pck += vcCpuStep(o, &m->cpu) * VC_CYCLE_PCK;
+		}
+		return;
+	}
 	while (m->pck < to)
 		m->pck += vcCpuStep(o, &m->cpu) * VC_CYCLE_PCK;
 }
@@ -436,7 +504,40 @@ bool vcLoad(struct Vc* o, const uint8_t* rom, size_t size) {
 	return true;
 }
 
+bool vcElektorKnows(const uint8_t* file, size_t size) {
+	if (size > 5 && file[0] == 2) {
+		size_t const from = (size_t) file[1] << 8 | file[2], start = (size_t) file[3] << 8 | file[4];
+		return from >= VC_ELEKTOR_RAM && from + size - 5 <= 0x2000 && start >= from && start < from + size - 5;
+	}
+	if (size >= 0x904 && size <= 0x2000 && file[0] == 0) {
+		size_t const start = (size_t) file[1] << 8 | file[2];
+		return start >= 0x8C0 && start < size;
+	}
+	return false;
+}
+
+// Copies of programs known to have lost their last byte, by size and CRC, and the byte. The one here ends
+// within the branch that closes its starting code; the same code whole in ESS-010-9 has the byte.
+static const struct { uint32_t size, crc; uint8_t last; } lost[] = { { 5874, 0x00D8860D, 0x52 } };
+
+bool vcElektorLoad(struct Vc* o, const uint8_t monitor[VC_MONITOR_SIZE], const uint8_t* file, size_t size) {
+	if (!vcElektorKnows(file, size)) return false;
+	vcUnload(o);
+	o->rom = malloc(size + 1);
+	if (!o->rom) return false;
+	memcpy(o->rom, file, size);
+	o->romSize = (uint32_t) size;
+	for (size_t i = 0; i < sizeof lost / sizeof *lost; i++)
+		if (lost[i].size == size && lost[i].crc == (uint32_t) crc32(0, file, (uInt) size)) o->rom[o->romSize++] = lost[i].last;
+	memcpy(o->monitor, monitor, VC_MONITOR_SIZE);
+	o->elektor = true;
+	for (int p = 0; p < 2; p++)
+		o->stick[p][0] = o->stick[p][1] = VC_STICK_CENTRE;
+	return true;
+}
+
 void vcUnload(struct Vc* o) {
+	o->elektor = false;
 	free(o->rom);
 	o->rom = NULL;
 	o->romSize = 0;
@@ -444,6 +545,54 @@ void vcUnload(struct Vc* o) {
 
 void vcReset(struct Vc* o) {
 	vcCpuReset(&o->m.cpu);
+}
+
+// Runs the Elektor `frames` frames with these keys held
+static void hold(struct Vc* o, int frames, uint8_t panel, uint16_t keys) {
+	o->panel = panel;
+	o->keys[0] = keys;
+	o->keys[1] = 0;
+	while (frames-- > 0)
+		vcRunFrame(o);
+}
+
+// The Elektor's program put where its file says, as the monitor hands over to it: later than from a tape,
+// so that what the monitor shows with the PVI doesn't go over the variables programs keep in its RAM
+static void elektorProgram(struct Vc* o) {
+	o->starting = false;
+	uint8_t const* const f = o->rom;
+	bool const tvc = f[0] == 2;
+	uint32_t const from = tvc ? (uint32_t) f[1] << 8 | f[2] : 0;
+	uint8_t const* const bytes = tvc ? f + 5 : f;
+	uint32_t const count = tvc ? o->romSize - 5 : o->romSize;
+	for (uint32_t i = tvc ? 0 : 0x8C0; i < count; i++) {
+		// A snapshot's bytes from the I/O area are only what was read there
+		if (from + i < 0x1C00 || from + i >= 0x1F00) busWrite(o, (uint16_t) (from + i), bytes[i]);
+	}
+}
+
+// Power on to the program's first instructions, as a player gets there: the monitor comes up, Start
+// readies it, and with the start address in its PC (08BE, where loading a tape puts it) PC then + run it
+static void elektorStart(struct Vc* o) {
+	uint16_t const keys[2] = { o->keys[0], o->keys[1] };
+	uint8_t const panel = o->panel;
+	hold(o, 10, 0, 0);
+	hold(o, 5, VC_START, 0);
+	hold(o, 10, 0, 0);
+	bool const tvc = o->rom[0] == 2;
+	busWrite(o, 0x08BE, o->rom[tvc ? 3 : 1]);
+	busWrite(o, 0x08BF, o->rom[tvc ? 4 : 2]);
+	// The PSU it gives the program: the interrupt inhibited (note 7)
+	busWrite(o, 0x08B4, S2650_II);
+	hold(o, 5, 0, VC_KEY_7);
+	hold(o, 5, 0, 0);
+	o->starting = true;
+	for (int i = 0; i < 10 && o->starting; i++)
+		hold(o, 1, 0, VC_KEY_0);
+	o->starting = false;
+	o->keys[0] = keys[0];
+	o->keys[1] = keys[1];
+	o->panel = panel;
 }
 
 void vcPower(struct Vc* o) {
@@ -457,23 +606,36 @@ void vcPower(struct Vc* o) {
 	}
 	for (int i = 0; i < 4; i++)
 		m->objRow[i] = -1;
+	if (o->elektor) {
+		memset(&o->e, 0, sizeof o->e);
+		if (o->randomRam) ramFillBytes(o->e.ram, sizeof o->e.ram, 0xFF, RAMFILL_CART);
+		elektorPsgPower(&o->e.psg[0]);
+		elektorPsgPower(&o->e.psg[1]);
+	}
 	vcReset(o);
+	if (o->elektor) elektorStart(o);
 }
 
 size_t vcStateSize(const struct Vc* o) {
-	(void) o;
-	return sizeof stateMagic + sizeof(struct VcMachine);
+	return sizeof stateMagic + sizeof(struct VcMachine) + (o->elektor ? sizeof(struct VcElektor) : 0);
 }
 
 void vcSaveState(const struct Vc* o, uint8_t* out) {
 	memcpy(out, stateMagic, sizeof stateMagic);
 	memcpy(out + sizeof stateMagic, &o->m, sizeof o->m);
+	if (o->elektor) memcpy(out + sizeof stateMagic + sizeof o->m, &o->e, sizeof o->e);
 }
 
 bool vcLoadState(struct Vc* o, const uint8_t* in, size_t size) {
 	if (size < vcStateSize(o) || memcmp(in, stateMagic, sizeof stateMagic)) return false;
 	struct VcMachine* const m = &o->m;
 	memcpy(m, in + sizeof stateMagic, sizeof *m);
+	if (o->elektor) {
+		memcpy(&o->e, in + sizeof stateMagic + sizeof *m, sizeof o->e);
+		elektorPsgLoaded(&o->e.psg[0]);
+		elektorPsgLoaded(&o->e.psg[1]);
+		if (o->e.psgOwed < 0 || o->e.psgOwed >= VC_LINE_PCK) o->e.psgOwed = 0;
+	}
 	vcCpuLoaded(&m->cpu);
 	// Keep a crafted state's counts in range
 	if (m->pck < 0 || m->pck >= VC_LINES * VC_LINE_PCK) m->pck = 0;
@@ -498,3 +660,20 @@ bool vcLoadState(struct Vc* o, const uint8_t* in, size_t size) {
 // - Power-On Memory's Random (ramfill.h) fills the PVI's bytes below its I/O and control bytes (the
 //   objects, their scratch bytes and the background: RAM to the 2650) and a cartridge's 1K of RAM. The
 //   I/O and control bytes at C0-CF are left clear, as the data sheet doesn't say what they come up as.
+// - The Elektor TV Games Computer:
+//   1. Its map is the expanded machine's, as RetroAchievements lists it (RAM 0800-1BFF, two 256-byte I/O
+//      areas at 1D00 and 1E00, 1D00's mirrored at 1C00, the PVI at 1F00), which the library's programs
+//      need: a dozen are larger than the kit's first 2K. MAME has RAM to 15FF and the PVI again at 1700.
+//   2. The keys' places are MAME's; the programs agree.
+//   3. The files (.tvc, .pgm) are as MAME's loader reads them.
+//   4. The PSGs' registers, one address each from 1D00 and 1D10, are what the programs write there.
+//   5. The keys' low four lines read as 1s: ESS-010-5 leaves for the monitor unless 1E8B reads more
+//      than 0, with no key held. Bit 7 there is the keyboard's unmarked top-left key, which programs
+//      take as "back to the monitor".
+//   6. Not known, no document here: the PSGs' clock (the 2650's assumed), what writes to 1E80 do (the
+//      sound board's noises, left out), and which I/O the 1D80-1DFF and 1E00 areas have besides the
+//      monitor's cassette port, which isn't there: a program is put straight into RAM.
+//   7. A program starts with the interrupt inhibited, which it can lift itself: ESS-009-3 and ESS-010-9
+//      start with code in the PVI's RAM where their interrupt routine keeps its variables, so an
+//      interrupt before they're done with it runs over them. That the monitor's own PSU for a program is
+//      0 makes this an assumption about how they were started, not something measured.

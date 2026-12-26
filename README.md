@@ -3,7 +3,8 @@
 A libretro core, with its own standalone app, for classic consoles of the late 1970s and early
 1980s, for ARM and x86 handhelds. It runs the Mattel Intellivision, the Magnavox Odyssey² (Philips
 Videopac G7000) and the Philips Videopac+ (G7400), the Entex Adventure Vision, the Emerson Arcadia
-2001 and the Interton VC 4000 (with their clones), the Casio PV-1000, the Fairchild Channel F (with
+2001 and the Interton VC 4000 (with their clones, and the VC 4000's kin the Elektor TV Games
+Computer), the Casio PV-1000, the Fairchild Channel F (with
 its European versions), the Bally Astrocade, the RCA Studio II (with its colour clones, the Victory
 MPT-02 and the Toshiba Visicom), the GCE Vectrex, the Epoch Cassette Vision and the Epoch Super
 Cassette Vision (with its European version); more consoles of its time are to follow, one at a time.
@@ -211,6 +212,12 @@ Cassette Vision (with its European version); more consoles of its time are to fo
   - The screen and the background's bars as bright as the objects, as the Fountain and some other clones
     show them, or at half brightness, as WinArcadia's guide says the Interton itself does (Background
     Brightness).
+- Elektor TV Games Computer programs (`.tvc`, and MAME's `.pgm` snapshots); needs its 2K monitor ROM in
+  the system folder: `elektor.rom`, loose or in MAME's `elektor.zip`:
+  - The VC 4000's 2650 and PVI with the monitor and the expanded machine's RAM (5K at 0800-1BFF), its
+    28-key keyboard and the sound board's two AY-3-8910s.
+  - A program is put straight into RAM and started through the monitor, as from its cassette. Reset
+    starts it again. One copy known to have lost its last byte is given it back as it loads.
 - PV-1000 games (`.bin`, known by the CRCs of MAME's list, which No-Intro's set matches, or by a folder
   or name that says `pv1000` or `pv-1000`); no BIOS:
   - The Z80 (Arqulators' shared one) at 3.58 MHz, held off the bus while the picture's tiles are
@@ -434,6 +441,11 @@ real ones), and either one presses the console's buttons.
 The VC 4000 is the same, with L Enter and R Clear (its keypads have them the other way round from the
 Arcadia's) and no Option button.
 
+The Elektor TV Games Computer's keyboard is where the VC 4000's keypads are read: its left half (RCAS,
+WCAS, C; BP, REG, 8; PC, MEM, 4; -, +, 0, by rows) is controller 1's 1 to 9, Enter, 0 and Clear, and its
+right half (D, E, F; 9, A, B; 5, 6, 7; 1, 2, 3) controller 2's. Start is its Start; the on-screen keyboard
+(X) has all 28, with the unmarked key (back to the monitor) as MON.
+
 The Palladium's keypads have 16 unlabelled keys and no side buttons. They're numbered as its manuals
 have them: 1 to 9 where the Arcadia's are, 10, 11 and 12 where its Clear, 0 and Enter are, 13 to 15 in a
 row above 1, 16 and 3, and 16 between 1 and 3.
@@ -546,6 +558,7 @@ It opens with a button the console leaves free, or, where none is free, L2 and R
 | Intellivision | X (R3 with Keypad on Right Stick off) | Both hand controllers' keypads, the ECS's keyboard or music keyboard, the Keyboard Component's keyboard |
 | Odyssey², Videopac+, Odyssey³ | L2 + R2 | The console's keyboard (with the Videopac+'s and the Odyssey³'s extra keys) |
 | Arcadia 2001, VC 4000 | X | Both controllers' keypads |
+| Elektor TV Games Computer | X | Its keyboard |
 | Palladium | L2 + R2 | Both controllers' 16-key keypads |
 | Channel F | R2 | The console's buttons |
 | Astrocade | R3 | The console's 24-key keypad |
@@ -639,7 +652,8 @@ hardware runs it:
   its extended characters' RAM; the Chess Module's and the Home Computer Module's RAM.
 - Adventure Vision: the 8048's 64 bytes, the 1K of RAM and the COP411L's 32 digits.
 - Arcadia 2001: the UVI's 512 bytes and its eight programmable characters.
-- VC 4000: the PVI's objects and background, and a cartridge's RAM.
+- VC 4000: the PVI's objects and background, and a cartridge's RAM. Elektor TV Games Computer: the PVI's,
+  and its RAM.
 - PV-1000: its 2K. Channel F: the CPU's scratchpad, the video RAM and a cartridge's RAM.
 - Astrocade: the 4K, an expansion board's RAM and the Blue RAM's I/O chip's 128 bytes.
 - Studio II: the 512 bytes (the Visicom's 256) and the MPT-02's and the Visicom's colour RAM.
@@ -772,6 +786,7 @@ What a code writes, and how to turn a search's offset into its address:
 | Adventure Vision | 00-3F: the 8048's own 64 bytes; 40-43F: the 1K (its 000-3FF) | the same |
 | Arcadia 2001 | 1800-18FF and 1A00-1AFF, and their mirrors | 1800 + offset (offsets 000-0FF and 200-2FF) |
 | VC 4000 | a cartridge's RAM at 1800-1BFF (1000 and up, mirrored), the PVI's bytes at 1F00-1FBF | 1800 + offset |
+| Elektor TV Games Computer | its RAM at 0800-1BFF, the PVI's bytes at 1F00-1FBF | 0800 + offset |
 | PV-1000 | B800-BFFF (and its mirrors from 8000) | B800 + offset |
 | Channel F | 00-3F: the F8's 64 bytes of scratchpad (its register numbers, beside the address space); a cartridge's RAM at 2800-2FFF | the same (the search sees the scratchpad) |
 | Astrocade | 4000-4FFF; an expansion board's RAM where it's mapped | 4000 + offset |
@@ -855,10 +870,10 @@ checks the COP411L's instructions against National's data sheet.
 `arcrun <game> <frames> [picture.ppm] [sound.raw]` does the same for the Arcadia 2001 (`PAL=1`, and
 `INPUT=` with lines for the keys, the console's buttons and the sticks; see the top of
 `tests/arcrun.c`), and `s2650test` checks the 2650's instructions, cycles and interrupts against
-Signetics' manual. `vcrun` runs the VC 4000 the same way
-(`INPUT=` as `arcrun`'s, the sticks' horizontal pot first; `STATE=n` checks a save state's replay; see the
-top of `tests/vcrun.c`), and `pvrun` the PV-1000 (`INPUT=` lines `frame pad n hex` with the
-`PV_*` buttons; see the top of `tests/pvrun.c`).
+Signetics' manual. `vcrun` runs the VC 4000 the same way (`INPUT=` as `arcrun`'s, the sticks'
+horizontal pot first; `STATE=n` checks a save state's replay; `MONITOR=elektor.rom` runs an Elektor
+TV Games Computer program; see the top of `tests/vcrun.c`), and `pvrun` the PV-1000 (`INPUT=` lines
+`frame pad n hex` with the `PV_*` buttons; see the top of `tests/pvrun.c`).
 
 `chfrun <bios> <game> <frames> [picture.ppm] [sound.raw]` runs the Channel F the same way (the BIOS's
 2K as one file; `PAL=1`, `INPUT=` lines for the hand controllers and the console's buttons, `STATE=n`;
@@ -967,8 +982,10 @@ says which files the table knows.
   data sheet and MAME where the 2621 sync generator's timing isn't documented here. Bit 5 of 1E80
   isn't wired to the picture: on a clone it's documented to invert the screen's and bars' colours, but
   on the VC 4000 itself it's said to change their brightness, by an amount not found. Background
-  Brightness's Half dims the screen and the bars by half, a guess at the amount. The Elektor TV Games
-  Computer, the VC 4000's kin with a monitor and a cassette, isn't there (see the comparison's notes).
+  Brightness's Half dims the screen and the bars by half, a guess at the amount.
+- Elektor TV Games Computer: the sound board's noises (writes to 1E80) aren't there and its PSGs' clock is
+  taken to be the 2650's, as no document here says; no cassette, so nothing can be saved to tape; programs
+  start with the interrupt inhibited, which two need.
 - Channel F: a write to the video RAM takes effect at once (a real console needs a short wait after
   each, or it leaves gaps), the picture is taken a row at a time, and the 3851 PSUs' timers and
   interrupts aren't there (their vectors are mask options nobody has published; no known game uses
@@ -1106,7 +1123,8 @@ the pots, the noise, the Palladium's keypads) and its **2650** (BSD-3-Clause), a
 For the VC 4000: Signetics' 2636 PVI data sheet (Valvo's preliminary specification), and, read for
 behaviour without code taken, **MAME 0.289's VC 4000 driver** (GPL-2.0-or-later: Peter Trauner and Robbbert,
 with thanks to Manfred Schneider) and its **s2636** (BSD-3-Clause, Vas Crabb), and its software lists
-(CC0: the VC 4000's and its clones'); and WinArcadia's coding guide (the half-bright background).
+(CC0: the VC 4000's and its clones'); and WinArcadia's coding guide (the half-bright background). For the
+Elektor TV Games Computer: MAME's **elektor driver** and RetroAchievements' memory map, read the same way.
 
 For the PV-1000 (Casio published nothing): the hardware notes on the Obscure nesdev wiki's Casio PV-1000
 pages (measured timings, the gate array's registers, the picture's fetches, the sound's mixing and

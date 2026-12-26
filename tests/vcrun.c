@@ -11,6 +11,7 @@
 // registers, the PVI's C0-C9 and the objects' HC, HCB, VC and VCB. SHOTS=n keeps every nth frame's
 // picture too, as picture.ppm.<frame>. STATE=n saves a state before frame n, and after the last frame
 // loads it and runs those frames again, saying whether every picture and its sound came out the same.
+// MONITOR names the Elektor TV Games Computer's monitor ROM, to run that with a .tvc or .pgm program.
 #include "vc4000/vc4000.h"
 
 #include <stdio.h>
@@ -107,7 +108,11 @@ int main(int argc, char** argv) {
 	}
 	size_t gameSize = 0;
 	uint8_t* const game = readFile(argv[1], &gameSize);
-	bool const loaded = game && vcLoad(&vc, game, gameSize);
+	size_t monitorSize = 0;
+	uint8_t* const monitor = getenv("MONITOR") ? readFile(getenv("MONITOR"), &monitorSize) : NULL;
+	bool const loaded = game && (monitor ? monitorSize == VC_MONITOR_SIZE && vcElektorLoad(&vc, monitor, game, gameSize)
+		: vcLoad(&vc, game, gameSize));
+	free(monitor);
 	static const char* const carts[] = { "ROM", "ROM and RAM", "chess" };
 	fprintf(stderr, "cart: %zu bytes%s, %s\n", gameSize, game && vcKnows(game, gameSize) ? ", known" : "",
 		carts[vc.cart]);

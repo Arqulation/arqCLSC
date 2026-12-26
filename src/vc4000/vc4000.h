@@ -4,6 +4,7 @@
 #ifndef ARQCLSC_VC4000_H
 #define ARQCLSC_VC4000_H
 
+#include "ay8910.h"
 #include "s2650/s2650.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -41,11 +42,16 @@ enum { VC_STICK_MIN = 20, VC_STICK_MAX = 225, VC_STICK_CENTRE = 122 };
 // The picture's 3-bit colours, coded as the Arcadia's are: 7 black, 0 white; bit 0 clear is blue, bit 1
 // red, bit 2 green; bit 3 set the same at half brightness
 enum { VC_COLORS = 16 };
-// Most samples in a frame: a line each
-enum { VC_SOUND_MAX = VC_LINES + 4 };
+// Most samples in a frame: a line each on the VC 4000, four a line on the Elektor (its PSGs' tones go higher)
+enum { VC_SOUND_MAX = (VC_LINES + 4) * 4 };
 // The cartridges: 2K or 4K of ROM at 0000; 4K at 0000 with 1K of RAM at 1000 (mirrored to 15FF and at
 // 1800-1DFF); up to 5.5K at 0000-15FF with 1K of RAM at 1800 (the chess cartridges)
 enum { VC_CART_ROM, VC_CART_RAM, VC_CART_CHESS };
+
+// The Elektor TV Games Computer (1979), a kit with the same 2650 and PVI, run by its own 2K monitor ROM and
+// loading its programs from tape into RAM. Its RAM here is the expanded machine's, 0800-1BFF. Its 28 keys
+// are read as the keypads are, seven columns of four at 1E88-1E8E, so VC_KEY_* are those at their places.
+enum { VC_MONITOR_SIZE = 0x800, VC_ELEKTOR_RAM = 0x0800, VC_ELEKTOR_RAM_SIZE = 0x1400 };
 
 // What's saved: everything but the cartridge's ROM
 struct VcMachine {
@@ -74,8 +80,22 @@ struct VcMachine {
 	uint8_t soundPeriod, soundCount, soundLevel;
 };
 
+// The Elektor's own part of what's saved, after VcMachine
+struct VcElektor {
+	uint8_t ram[VC_ELEKTOR_RAM_SIZE];
+	// The expanded machine's two PSGs, at 1D00 and 1D10, and the clocks they're owed (quarters of a PCK)
+	struct Ay8910 psg[2];
+	int32_t psgOwed;
+};
+
 struct Vc {
 	struct VcMachine m;
+	// The Elektor rather than the VC 4000, with its monitor ROM; its program is kept in rom
+	bool elektor;
+	struct VcElektor e;
+	uint8_t monitor[VC_MONITOR_SIZE];
+	// While power on starts the program: it goes in as the monitor hands over to it
+	bool starting;
 	// RAM comes up undefined (ramfill.h) rather than clear: set before power on
 	bool randomRam;
 	// The cartridge: its ROM (at most 6K) and its type (VC_CART_*)
@@ -92,7 +112,7 @@ struct Vc {
 	// the Interton itself show them, rather than as bright as the objects
 	bool halfBright;
 	// The picture (VC_WIDTH by VC_HEIGHT, colours 0-7, or 8-15 the same at half brightness) and the
-	// frame's sound (stereo pairs, a sample a line)
+	// frame's sound (stereo pairs at vcSoundHz)
 	uint8_t picture[VC_WIDTH * VC_HEIGHT];
 	int16_t samples[VC_SOUND_MAX * 2];
 	int soundFrames;
@@ -106,6 +126,11 @@ double vcSoundHz(const struct Vc*);
 bool vcKnows(const uint8_t* rom, size_t size);
 // False for a ROM that's empty or larger than 6K; the ROM is copied, and the sticks centred
 bool vcLoad(struct Vc*, const uint8_t* rom, size_t size);
+// Whether a file is a program for the Elektor (.tvc: 2, the address it loads at, the address it starts at,
+// then its bytes; .pgm: 0, the address it starts at, then memory from 0000 up, taken from 08C0)
+bool vcElektorKnows(const uint8_t* file, size_t size);
+// The Elektor with a program; false if the file isn't one. The program is loaded and started at power on.
+bool vcElektorLoad(struct Vc*, const uint8_t monitor[VC_MONITOR_SIZE], const uint8_t* file, size_t size);
 void vcUnload(struct Vc*);
 void vcPower(struct Vc*);
 void vcReset(struct Vc*);

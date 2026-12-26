@@ -128,7 +128,7 @@ static int cvAimX = -1, cvAimY = -1;
 // The console the game is for
 static enum ClscMachine machine;
 enum ClscMachine clscMachine(void) {
-	return machine;
+	return machine == MACHINE_VC && vc.elektor ? MACHINE_ELEKTOR : machine;
 }
 static bool loaded;
 static uint16_t colors[16];
@@ -521,7 +521,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	// RetroArch unpacks archives itself, so achievements identify the game inside; a frontend that
 	// hands over a whole archive still has it opened here
 	info->library_name = "arqCLSC";
-	info->valid_extensions = "int|bin|rom|luigi|chf|st2|vec|gam|u1|u2|0|1|s01";
+	info->valid_extensions = "int|bin|rom|luigi|chf|st2|vec|gam|tvc|pgm|u1|u2|0|1|s01";
 	info->need_fullpath = false;
 	info->block_extract = false;
 }
@@ -637,6 +637,9 @@ void retro_reset(void) {
 		avReset(&av);
 	} else if (loaded && machine == MACHINE_ARC) {
 		arcReset(&arc);
+	} else if (loaded && machine == MACHINE_VC && vc.elektor) {
+		// Its Reset goes to the monitor; the program is started again
+		vcPower(&vc);
 	} else if (loaded && machine == MACHINE_VC) {
 		vcReset(&vc);
 	} else if (loaded && machine == MACHINE_PV) {
@@ -714,6 +717,10 @@ static void oskSetUp(void) {
 			list[n++] = arc.model == ARC_PALLADIUM ? &oskPalladiumPad2 : &oskArcPad2;
 			break;
 		case MACHINE_VC:
+			if (vc.elektor) {
+				list[n++] = &oskElektorKeys;
+				break;
+			}
 			list[n++] = &oskVcPad1;
 			list[n++] = &oskVcPad2;
 			break;
@@ -807,6 +814,7 @@ static void oskPress(const struct OskKey* k) {
 	case OSK_ARC2: arc.keys[1] |= (uint16_t) code; break;
 	case OSK_VC1: vc.keys[0] |= (uint16_t) code; break;
 	case OSK_VC2: vc.keys[1] |= (uint16_t) code; break;
+	case OSK_VC_PANEL: vc.panel |= (uint8_t) code; break;
 	case OSK_CHF: chf.buttons |= (uint8_t) code; break;
 	case OSK_ASTRO: astro.keypad |= code; break;
 	case OSK_S2A: s2.keys[0] |= (uint16_t) code; break;
@@ -965,6 +973,18 @@ static void giveDescriptors(void) {
 					if (arcButtons[i].id == RETRO_DEVICE_ID_JOYPAD_Y) continue;
 					if (arcButtons[i].id == RETRO_DEVICE_ID_JOYPAD_L) name = "Enter";
 					if (arcButtons[i].id == RETRO_DEVICE_ID_JOYPAD_R) name = "Clear";
+				}
+				if (machine == MACHINE_VC && vc.elektor) {
+					// The Elektor's keys at those places
+					switch (arcButtons[i].id) {
+					case RETRO_DEVICE_ID_JOYPAD_B: case RETRO_DEVICE_ID_JOYPAD_A: name = port ? "E" : "WCAS"; break;
+					case RETRO_DEVICE_ID_JOYPAD_L: name = port ? "1" : "-"; break;
+					case RETRO_DEVICE_ID_JOYPAD_R: name = port ? "3" : "0"; break;
+					case RETRO_DEVICE_ID_JOYPAD_L3: name = port ? "2" : "+"; break;
+					case RETRO_DEVICE_ID_JOYPAD_R3: name = port ? "A" : "REG"; break;
+					case RETRO_DEVICE_ID_JOYPAD_SELECT: continue;
+					default: break;
+					}
 				}
 				descriptors[count++] = (struct retro_input_descriptor) { port, RETRO_DEVICE_JOYPAD, 0, arcButtons[i].id, name };
 			}
@@ -2334,8 +2354,18 @@ static uint8_t vcPot(int axis) {
 // For achievements: the cartridge's RAM (1800-1BFF), the keypads' page (1E00-1EFF, as 0) and the PVI's
 // 256 bytes (1F00-1FFF), as the 2650 sees them
 static uint8_t vcMemory[0x600];
+// And the Elektor's, by RetroAchievements' map: its RAM (0800-1BFF), a page unused, its I/O (1D00-1EFF: the
+// PSGs' registers, the rest as 0) and the PVI's bytes
+static uint8_t elektorMemory[0x1800];
 
 static void refreshVcMemory(void) {
+	if (vc.elektor) {
+		memcpy(elektorMemory, vc.e.ram, sizeof(vc.e.ram));
+		memcpy(elektorMemory + 0x1500, vc.e.psg[0].regs, 16);
+		memcpy(elektorMemory + 0x1510, vc.e.psg[1].regs, 16);
+		memcpy(elektorMemory + 0x1700, vc.m.pvi, 0x100);
+		return;
+	}
 	memcpy(vcMemory, vc.m.ram, 0x400);
 	memset(vcMemory + 0x400, 0, 0x100);
 	memcpy(vcMemory + 0x500, vc.m.pvi, 0x100);
@@ -2383,7 +2413,7 @@ static void runVc(void) {
 		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START)) {
 			vc.panel |= VC_START;
 		}
-		if (input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT)) {
+		if (!vc.elektor && input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT)) {
 			vc.panel |= VC_SELECT;
 		}
 	}
@@ -3159,6 +3189,8 @@ static bool cheatTarget(unsigned a, struct CheatTarget* t) {
 	t->word = NULL;
 	t->mask = 0xFF;
 	switch (machine) {
+	case MACHINE_ELEKTOR: // Only what clscMachine says: it's MACHINE_VC here
+		return false;
 	case MACHINE_INTV:
 		return intvCheatTarget(a, t);
 	case MACHINE_O2:
@@ -3190,7 +3222,9 @@ static bool cheatTarget(unsigned a, struct CheatTarget* t) {
 		if (a >= 0x8000) {
 			break;
 		}
-		if ((b & 0x1700) == 0x1700) {
+		if (vc.elektor) {
+			t->byte = b >= 0x800 && b < 0x1C00 ? &vc.e.ram[b - 0x800] : b >= 0x1F00 && b < 0x1FC0 ? &vc.m.pvi[b & 0xFF] : NULL;
+		} else if ((b & 0x1700) == 0x1700) {
 			t->byte = (b & 0xFF) < 0xC0 ? &vc.m.pvi[b & 0xFF] : NULL;
 		} else if ((b & 0x1700) != 0x1600 && (vc.cart == VC_CART_CHESS ? b >= 0x1800 : vc.cart == VC_CART_RAM && b >= 0x1000)) {
 			t->byte = &vc.m.ram[b & 0x3FF];
@@ -3625,14 +3659,18 @@ static uint8_t* joinParts(const char* archive, size_t* size) {
 	return joined;
 }
 
+// The type of the file last unpacked from an archive, .tvc or .pgm, or nothing for any other
+static char unpackedType[8];
+
 static bool unpack(const struct retro_game_info* game, const uint8_t** data, size_t* size) {
+	unpackedType[0] = 0;
 	free(unpacked);
 	unpacked = NULL;
 	free(unpackedCfg);
 	unpackedCfg = NULL;
 	unpackedCfgSize = 0;
 	if (game->path && path_is_compressed_file(game->path)) {
-		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom|luigi|chf|st2|vec|gam");
+		struct string_list* games = file_archive_get_file_list(game->path, "int|bin|rom|luigi|chf|st2|vec|gam|tvc|pgm");
 		if (!games || !games->size) {
 			unpacked = cvJoin(game->path, size);
 			if (!unpacked) {
@@ -3647,6 +3685,10 @@ static bool unpack(const struct retro_game_info* game, const uint8_t** data, siz
 				}
 			}
 			unpacked = archiveRead(game->path, games->elems[pick].data, size);
+			const char* const type = strrchr(games->elems[pick].data, '.');
+			if (type && (!strcasecmp(type, ".tvc") || !strcasecmp(type, ".pgm"))) {
+				snprintf(unpackedType, sizeof(unpackedType), "%s", strcasecmp(type, ".tvc") ? ".pgm" : ".tvc");
+			}
 			unpackedCfg = unpacked ? cfgFor(game->path, games->elems[pick].data, &unpackedCfgSize) : NULL;
 		}
 		string_list_free(games);
@@ -4654,6 +4696,18 @@ static bool vcPath(const char* path) {
 	return strstr(lower, "vc4000") || strstr(lower, "vc 4000") || strstr(lower, "vc-4000") || strstr(lower, "interton");
 }
 
+// Whether a game's path names the Elektor TV Games Computer, or a program for it (in an archive too)
+static bool elektorPath(const char* path) {
+	char lower[4096];
+	size_t n = 0;
+	for (; path && path[n] && n < sizeof(lower) - 1; n++) {
+		lower[n] = (char) tolower((unsigned char) path[n]);
+	}
+	lower[n] = 0;
+	return strstr(lower, "elektor") || (n > 4 && (!strcmp(lower + n - 4, ".tvc") || !strcmp(lower + n - 4, ".pgm"))) ||
+		(n > 4 && (!strcmp(unpackedType, ".tvc") || !strcmp(unpackedType, ".pgm")));
+}
+
 // Whether a game's path names the Channel F (MAME's list's name for it, the console's, its maker's)
 static bool chfPath(const char* path) {
 	char lower[4096];
@@ -4971,6 +5025,43 @@ bool retro_load_game(const struct retro_game_info* game) {
 			machine = MACHINE_INTV;
 			return false;
 		}
+		setColors();
+		loaded = true;
+		readOptions();
+		giveDescriptors();
+		showOptions();
+		bool achievements = true;
+		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
+		return true;
+	}
+	// The Elektor TV Games Computer's, by the file's type and what it says of itself
+	if (ok && !kcCart && elektorPath(game->path) && vcElektorKnows(data, size)) {
+		machine = MACHINE_VC;
+		uint8_t* const monitor = biosIn("elektor.zip", "elektor.rom", "elektor.rom", "elektor.rom", VC_MONITOR_SIZE);
+		ok = monitor && vcElektorLoad(&vc, monitor, data, size);
+		free(unpacked);
+		unpacked = NULL;
+		free(unpackedCfg);
+		unpackedCfg = NULL;
+		if (!ok) {
+			struct retro_message message = { monitor ? "arqCLSC: this Elektor TV Games Computer program couldn't be loaded"
+				: "arqCLSC: the Elektor TV Games Computer needs its monitor ROM in the system folder: elektor.rom, or MAME's "
+				"elektor.zip", 480 };
+			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+			free(monitor);
+			machine = MACHINE_INTV;
+			return false;
+		}
+		free(monitor);
+		vcPower(&vc);
+		refreshVcMemory();
+		// Where achievements find the RAM, the I/O and the PVI, at the 2650's addresses
+		static struct retro_memory_descriptor elektorRegions[3];
+		elektorRegions[0] = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, vc.e.ram, 0, 0x0800, 0, 0, sizeof(vc.e.ram), NULL };
+		elektorRegions[1] = (struct retro_memory_descriptor) { 0, elektorMemory + 0x1500, 0, 0x1D00, 0, 0, 0x200, NULL };
+		elektorRegions[2] = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, vc.m.pvi, 0, 0x1F00, 0, 0, sizeof(vc.m.pvi), NULL };
+		struct retro_memory_map elektorMap = { elektorRegions, 3 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &elektorMap);
 		setColors();
 		loaded = true;
 		readOptions();
@@ -5661,7 +5752,7 @@ void* retro_get_memory_data(unsigned id) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? arcMemory : NULL;
 	}
 	if (machine == MACHINE_VC) {
-		return id == RETRO_MEMORY_SYSTEM_RAM ? vcMemory : NULL;
+		return id == RETRO_MEMORY_SYSTEM_RAM ? (vc.elektor ? elektorMemory : vcMemory) : NULL;
 	}
 	if (machine == MACHINE_PV) {
 		// The 2K of RAM, as the Z80 sees it at $B800-$BFFF
@@ -5714,7 +5805,7 @@ size_t retro_get_memory_size(unsigned id) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(arcMemory) : 0;
 	}
 	if (machine == MACHINE_VC) {
-		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(vcMemory) : 0;
+		return id == RETRO_MEMORY_SYSTEM_RAM ? (vc.elektor ? sizeof(elektorMemory) : sizeof(vcMemory)) : 0;
 	}
 	if (machine == MACHINE_PV) {
 		return id == RETRO_MEMORY_SYSTEM_RAM ? sizeof(pv.m.ram) : 0;

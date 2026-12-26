@@ -72,8 +72,8 @@ Each of these follows MAME or a reasoned guess, and changes only when a source i
 
 ## 4. Elsewhere
 
-- **The Elektor TV Games Computer:** a kit computer on the VC 4000's chips, left out until there is
-  software on hand to check it with.
+- **The Elektor TV Games Computer:** its sound board's noises and PSG clock, for want of a document, and
+  its cassette.
 
 ## Choices made
 
