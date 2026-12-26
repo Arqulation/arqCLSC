@@ -13,6 +13,7 @@ Version 1.0 was released on 2026-12-18 and 1.1 on 2026-12-24. Every console plan
   Odyssey³ and the Home Computer Module.
 - **Adventure Vision.**
 - **Arcadia 2001 and VC 4000:** both families, the Palladium and the VC 4000's clones.
+- **Elektor TV Games Computer** (added since 1.1): with its sound board, and its cassette for loading and saving.
 - **PV-1000.**
 - **Channel F:** every kind of cartridge, the 3853 included.
 - **Astrocade:** bank-switched cartridges, the expansion RAM boards, the light pen, and both tapes
@@ -35,7 +36,8 @@ Before 1.1 the same games gave 1.0's picture and sound on x86-64 and 64-bit ARM.
 
 - The Android cores and the Android app tried on a device. 1.0's and 1.1's were built, and the
   app's package checked, but not run.
-- An achievement unlocked in the app with a real account.
+- An achievement unlocked in the app with a real account. The core's own have been, in RetroArch, with
+  an Elektor program.
 - The same library sweep, on every build, against 1.1's pictures and sound (the kit and its
   scripts are kept outside the repository).
 
@@ -60,6 +62,8 @@ Each of these follows MAME or a reasoned guess, and changes only when a source i
 - **Adventure Vision:** the mirror's speed, its sync pulse and the LEDs' decay.
 - **Arcadia 2001:** the PAL machines' timing; the MPT-03 group's differences.
 - **VC 4000:** the 2621's vertical reset, bit 5 of 1E80, and the dimmer screen and bars.
+- **Elektor TV Games Computer:** how its explosion sounds, the sound control's other bits and the PSGs'
+  clock; its recorder against a real tape.
 - **PV-1000:** the controllers' delay, the Z80's clock and the display's mid-line noise.
 - **Astrocade:** the light pen's reach; the sound's noise, its vibrato and the palette.
 - **Studio II:** the beeper's tone. For the MPT-02: how CON is wired and where the window sits. For
@@ -69,11 +73,6 @@ Each of these follows MAME or a reasoned guess, and changes only when a source i
 - **Cassette Vision and Super Cassette Vision:** Epoch published nothing. Still open are the European
   console's timing, and the video chip's memory accesses placed to the clock rather than the
   instruction.
-
-## 4. Elsewhere
-
-- **The Elektor TV Games Computer:** how its explosion sounds, the sound control's other bits and the PSGs'
-  clock, for want of a document, and a real tape to try its recorder with.
 
 ## Choices made
 
