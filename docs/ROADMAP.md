@@ -13,7 +13,7 @@ Version 1.0 was released on 2026-12-18 and 1.1 on 2026-12-24. Every console plan
   Odyssey³ and the Home Computer Module.
 - **Adventure Vision.**
 - **Arcadia 2001 and VC 4000:** both families, the Palladium and the VC 4000's clones.
-- **Elektor TV Games Computer** (added since 1.1): with its sound board, and its cassette for loading and saving.
+- **Elektor TV Games Computer** (new in 1.2): with its sound board, and its cassette for loading and saving.
 - **PV-1000.**
 - **Channel F:** every kind of cartridge, the 3853 included.
 - **Astrocade:** bank-switched cartridges, the expansion RAM boards, the light pen, and both tapes
@@ -30,15 +30,15 @@ ran 3000 frames each on x86-64, 64-bit ARM and under the sanitizers:
 - every save state replayed byte for byte;
 - the sanitizers found nothing.
 
-Before 1.1 the same games gave 1.0's picture and sound on x86-64 and 64-bit ARM.
+Before 1.1 and 1.2 the same games gave the release before's picture and sound on x86-64 and 64-bit ARM.
 
 ## 1. Before the next release
 
-- The Android cores and the Android app tried on a device. 1.0's and 1.1's were built, and the
+- The Android cores and the Android app tried on a device. 1.0's to 1.2's were built, and the
   app's package checked, but not run.
 - An achievement unlocked in the app with a real account. The core's own have been, in RetroArch, with
   an Elektor program.
-- The same library sweep, on every build, against 1.1's pictures and sound (the kit and its
+- The same library sweep, on every build, against 1.2's pictures and sound (the kit and its
   scripts are kept outside the repository).
 
 ## 2. Waiting on a dump
