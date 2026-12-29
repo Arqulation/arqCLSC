@@ -222,7 +222,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     The game's own, `<game> (tape).wav` in the save folder, is in it from the start (blank until it's
     recorded on); others can be added and put in through the frontend's disk control (the app's Tapes),
     and taking a tape out and putting it back rewinds it. The recorder runs while the port is used and for
-    half a second after. A recording is written back as the Astrocade's is.
+    half a second after. A recording is written back as the Astrocade's is. It keeps its tape's rate,
+    and one made on a 22 kHz tape doesn't load back: use 44.1 kHz ones, as the core's own are.
 - PV-1000 games (`.bin`, known by the CRCs of MAME's list, which No-Intro's set matches, or by a folder
   or name that says `pv1000` or `pv-1000`); no BIOS:
   - The Z80 (Arqulators' shared one) at 3.58 MHz, held off the bus while the picture's tiles are

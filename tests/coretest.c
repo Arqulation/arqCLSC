@@ -104,7 +104,12 @@ static bool environment(unsigned cmd, void* data) {
 		return true;
 	// CORETEST_SYSTEM=<dir>: where cores find BIOS files
 	// CORETEST_SAVE=<dir>: where cores keep saves (the system folder if not given)
+	// CORETEST_MOVED="frame dir": the save folder is this one from a frame on, as for a netplay guest
 	case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+		if (getenv("CORETEST_MOVED") && frame >= strtoul(getenv("CORETEST_MOVED"), NULL, 10) && strchr(getenv("CORETEST_MOVED"), ' ')) {
+			*(const char**) data = strchr(getenv("CORETEST_MOVED"), ' ') + 1;
+			return true;
+		}
 		*(const char**) data = getenv("CORETEST_SAVE") ? getenv("CORETEST_SAVE") : getenv("CORETEST_SYSTEM");
 		return *(const char**) data != NULL;
 	case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:

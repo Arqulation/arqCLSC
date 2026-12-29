@@ -1904,6 +1904,26 @@ static void lookUpCv(const uint8_t* in, uint16_t* out, size_t n) {
 	}
 }
 
+// The core's own files (the printer's text, Emu-Link's files, tapes) are named as the game starts, but the
+// save folder can change while it runs: the app gives another once a netplay host's game is in the
+// console, so that this device's own aren't written over. A path is put in the folder as it is now
+// before it's written to; whether it was moved.
+static bool followSaveFolder(char path[4096]) {
+	const char* folder = NULL;
+	if (!path[0] || !environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) || !folder || !folder[0]) {
+		return false;
+	}
+	const char* const name = path_basename(path);
+	size_t const length = strlen(folder);
+	if (!strncmp(path, folder, length) && path[length] == '/' && name == path + length + 1) {
+		return false;
+	}
+	char moved[4096];
+	snprintf(moved, sizeof(moved), "%s/%s", folder, name);
+	memcpy(path, moved, sizeof(moved));
+	return true;
+}
+
 // The ECS's printer: what it prints goes on the end of a text file in the save folder, the game's name
 // with " (printer).txt". A byte is kept once however often its frame runs (run-ahead, rewinding,
 // netplay's replays), by its number among all the bytes printed.
@@ -1918,6 +1938,7 @@ static void keepPrintout(void) {
 	if (intv.m.printed <= printedKept) {
 		return;
 	}
+	followSaveFolder(printerPath);
 	FILE* f = fopen(printerPath, "ab");
 	for (int i = 0; f && i < intv.printoutLength; i++) {
 		if (first + (uint32_t) i >= printedKept) {
@@ -2057,6 +2078,10 @@ static void linkStart(const char* game) {
 static void linkKeep(void) {
 	if (!intv.link || !linkOnDisk || !linkFolder[0]) {
 		return;
+	}
+	// In another folder, none of them is there yet
+	if (followSaveFolder(linkFolder)) {
+		memset(linkOnDisk, 0, INTV_LINK_FILES * sizeof(*linkOnDisk));
 	}
 	const struct IntvLinkFile* const files = intv.link->file;
 	char path[4200];
@@ -3938,6 +3963,9 @@ static size_t tapeFileSize;
 static uint32_t tapeFileCrc;
 static bool tapeFromFile;
 static char tapeBeside[4096];
+// The save folder as the game started. Once it's another, a recording goes there under the tape's name,
+// and the tape's own file, wherever it is, stays as it was.
+static char tapeSaveFolder[4096];
 
 // The machine's recorder: whether it has one, its tape changed, put in and taken out
 static bool hasRecorder(void) {
@@ -4137,6 +4165,17 @@ static void keepTape(void) {
 	if (!loaded || !hasRecorder() || !*tapeChanged() || tapeOut || tapeIndex >= tapeCount || !tapePaths[tapeIndex][0]) {
 		return;
 	}
+	const char* folder = NULL;
+	if (tapeSaveFolder[0] && environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder && folder[0] &&
+			strcmp(folder, tapeSaveFolder) && followSaveFolder(tapePaths[tapeIndex])) {
+		tapeFromFile = false;
+		tapeBeside[0] = 0;
+		// The Keyboard Component's recordings are .kct files, whatever its tape came from
+		char* const dot = strrchr(tapePaths[tapeIndex], '.');
+		if (machine == MACHINE_INTV && dot && strlen(dot) == 4) {
+			memcpy(dot, ".kct", 4);
+		}
+	}
 	if (machine == MACHINE_INTV) {
 		keepKcTape();
 	} else {
@@ -4268,8 +4307,10 @@ static void setUpTapes(const char* game) {
 	tapeIndex = 0;
 	tapeOut = true;
 	tapePaths[0][0] = 0;
+	tapeSaveFolder[0] = 0;
 	const char* folder = NULL;
 	if (game && environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder && folder[0]) {
+		snprintf(tapeSaveFolder, sizeof(tapeSaveFolder), "%s", folder);
 		const char* name = game;
 		for (const char* p = game; *p; p++) {
 			if (*p == '/' || *p == '\\' || *p == '#') {
@@ -5593,6 +5634,7 @@ void retro_unload_game(void) {
 	} else if (loaded && machine == MACHINE_ARC) {
 		arcUnload(&arc);
 	} else if (loaded && machine == MACHINE_VC) {
+		keepTape();
 		vcUnload(&vc);
 	} else if (loaded && machine == MACHINE_PV) {
 		pvUnload(&pv);
