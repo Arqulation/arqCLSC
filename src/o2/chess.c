@@ -10,6 +10,7 @@
 // holds it reset; the 8048 reaches the latches with P10 and P14 low, reading at $A0-$BF and $E0-$FF and
 // writing at $80-$FF.
 #include "o2.h"
+#include "flags.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -106,7 +107,7 @@ void o2ChessReset(struct O2* o) {
 void o2ChessLoaded(struct O2* o) {
 	chess = o;
 	z80Loaded();
-	o->m.chess.held = o->m.chess.held != 0;
+	flagLoaded(&o->m.chess.held);
 	int64_t const limit = (int64_t) 1 << 40;
 	if (o->m.chess.credit < -limit || o->m.chess.credit > limit) {
 		o->m.chess.credit = 0;

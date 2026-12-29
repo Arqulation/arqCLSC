@@ -22,6 +22,7 @@
 // the 0s' gaps. So the recorder here records the port's level, and gives bit 7 while the tape has held a
 // tone within the last 150 us (half a cycle and more), as the envelope detector this needs would.
 #include "o2.h"
+#include "flags.h"
 #include "ramfill.h"
 
 #include <stdlib.h>
@@ -546,10 +547,11 @@ void o2ComputerLoaded(struct O2* o) {
 	struct O2Computer* const c = &o->computer;
 	computer = o;
 	z80Loaded();
-	c->toConsoleFull = c->toConsoleFull != 0;
-	c->irq = c->irq != 0;
-	c->held = c->held != 0;
-	c->recording = c->recording != 0 && o->tape.rate;
+	flagLoaded(&c->toConsoleFull);
+	flagLoaded(&c->irq);
+	flagLoaded(&c->held);
+	flagLoaded(&c->recording);
+	c->recording = c->recording && o->tape.rate;
 	int64_t const limit = (int64_t) 1 << 40;
 	if (c->credit < -limit || c->credit > limit) {
 		c->credit = 0;

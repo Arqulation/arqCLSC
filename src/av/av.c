@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "av.h"
+#include "flags.h"
 #include "ramfill.h"
 
 #include <stdlib.h>
@@ -301,17 +302,12 @@ bool avLoadState(struct Av* o, const uint8_t* in, size_t size) {
 	}
 	memcpy(&o->m, in + sizeof(stateMagic), sizeof(o->m));
 	struct AvMachine* const m = &o->m;
+	mcs48FlagsLoaded(&m->cpu);
 	avCpuLoaded(&m->cpu);
 	avSoundLoaded(&m->cop);
-	// The bools read as bytes and made 0 or 1, since a crafted state's 2 to 255 isn't a bool
-	_Static_assert(sizeof(bool) == 1, "a bool is a byte");
-	unsigned char b;
-	memcpy(&b, &m->lit, 1);
-	m->lit = b != 0;
-	memcpy(&b, &m->strobe, 1);
-	m->strobe = b != 0;
-	memcpy(&b, &m->copHeld, 1);
-	m->copHeld = b != 0;
+	flagLoaded(&m->lit);
+	flagLoaded(&m->strobe);
+	flagLoaded(&m->copHeld);
 	// Times kept within the frame
 	if (m->tick < 0 || m->tick > AV_FRAME_TICKS) {
 		m->tick = 0;

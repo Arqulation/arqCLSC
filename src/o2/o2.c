@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "o2/o2.h"
+#include "flags.h"
 #include "ramfill.h"
 
 #include <stdlib.h>
@@ -1416,6 +1417,14 @@ bool o2LoadState(struct O2* o, const uint8_t* in, size_t size) {
 	if (o->plus) {
 		memcpy(&o->plusBusy, more, sizeof(o->plusBusy));
 	}
+	mcs48FlagsLoaded(&o->m.cpu);
+	flagLoaded(&o->m.vdc.soundDue);
+	flagLoaded(&o->m.vdc.soundWritten);
+	flagLoaded(&o->m.vdc.soundBit);
+	flagLoaded(&o->m.vdc.irq);
+	flagLoaded(&o->m.voice.reset);
+	flagLoaded(&o->m.plus.blink);
+	flagLoaded(&o->m.plus.lowerHalf);
 	o2CpuLoaded(&o->m.cpu);
 	o2VoiceLoaded(&o->m.voice.chip);
 	int32_t const frame = o2FrameDots(o);

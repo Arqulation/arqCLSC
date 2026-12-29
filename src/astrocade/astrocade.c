@@ -213,7 +213,7 @@ enum { BOX_STEPS = 4576, BOX_CYCLES = 211875 };
 
 // The box's count at a cycle (of the Z80's since power; before it for the lead in)
 static int64_t boxCount(int64_t cycle) {
-	int64_t const n = cycle * BOX_STEPS;
+	int64_t const n = (int64_t) ((uint64_t) cycle * BOX_STEPS);
 	return (n >= 0 ? n : n - (BOX_CYCLES - 1)) / BOX_CYCLES;
 }
 

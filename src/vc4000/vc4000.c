@@ -751,6 +751,10 @@ bool vcLoadState(struct Vc* o, const uint8_t* in, size_t size) {
 		elektorPsgLoaded(&o->e.psg[1]);
 		o->e.motor &= 1;
 		o->e.recording &= 1;
+		// Read as a byte: a damaged state's 2 to 255 isn't a bool
+		unsigned char gated;
+		memcpy(&gated, &o->e.soundGated, 1);
+		o->e.soundGated = gated != 0;
 		if (o->e.psgOwed < 0 || o->e.psgOwed >= VC_LINE_PCK) o->e.psgOwed = 0;
 	}
 	vcCpuLoaded(&m->cpu);

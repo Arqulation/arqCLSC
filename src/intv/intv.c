@@ -190,7 +190,7 @@ static void soundOut(struct Intv* v, int32_t sum, int32_t heard, unsigned run) {
 			int32_t const sample = m->soundSum / (INTV_SOUND_DIVIDER / 4);
 			m->soundSum = 0;
 			// The DC level follows the output slowly (a high-pass at about 20 Hz), and is taken away
-			m->dcLevel += ((sample << 8) - m->dcLevel) >> 9;
+			m->dcLevel += (sample * 256 - m->dcLevel) >> 9;
 			int32_t out = sample - (m->dcLevel >> 8);
 			if (v->muted & INTV_MUTE_PSGS) {
 				int32_t const quiet = v->heardSum / (INTV_SOUND_DIVIDER / 4);
