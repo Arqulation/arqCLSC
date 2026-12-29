@@ -1,0 +1,19 @@
+# What arqCLSC has by others, besides Arqulators' (arqulators/package/licenses/components.txt).
+
+component: MAME's software lists
+license: CC0-1.0
+upstream: https://github.com/mamedev/mame/tree/master/hash
+version: 0.289
+changes: tables of the cartridges' checksums and boards; the Intellivision's made by tools/intvsets.py
+text: LICENSES/CC0-1.0.txt
+files: src/intv/layouts.inc src/arcadia/arcadia.c src/astrocade/astrocade.c src/channelf/channelf.c
+ src/o2/o2.c src/pv1000/pv1000.c src/scv/scv.c src/studio2/studio2.c src/vc4000/vc4000.c
+ src/vectrex/vectrex.c
+
+component: jzIntv
+license: GPL-2.0-or-later
+upstream: http://spatula-city.org/~im14u2c/intv/
+version: 20200712
+changes: only the PAL Intellivision's 16 colours, from its src/gfx/palette.c
+text: LICENSE
+files: src/intv/intv.c
