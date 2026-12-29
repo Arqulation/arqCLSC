@@ -1929,6 +1929,7 @@ static bool followSaveFolder(char path[4096]) {
 // netplay's replays), by its number among all the bytes printed.
 static char printerPath[4096];
 static uint32_t printedKept;
+static bool printedText;
 
 static void keepPrintout(void) {
 	if (!intv.printoutLength || !printerPath[0]) {
@@ -1938,22 +1939,35 @@ static void keepPrintout(void) {
 	if (intv.m.printed <= printedKept) {
 		return;
 	}
-	followSaveFolder(printerPath);
-	FILE* f = fopen(printerPath, "ab");
-	for (int i = 0; f && i < intv.printoutLength; i++) {
-		if (first + (uint32_t) i >= printedKept) {
-			fputc(intv.printout[i], f);
+	char text[sizeof(intv.printout)];
+	size_t length = 0;
+	for (int i = 0; i < intv.printoutLength; i++) {
+		uint8_t const c = intv.printout[i];
+		// The Keyboard Component resets its printer (00 1E 0D) each time it starts: its control codes
+		// aren't text, and a file starts with something printed
+		bool const space = c == '\t' || c == '\n' || c == '\f' || c == '\r';
+		if (first + (uint32_t) i < printedKept || (intv.kc && c < ' ' && !(space && printedText))) {
+			continue;
 		}
-	}
-	if (f) {
-		fclose(f);
+		printedText = true;
+		text[length++] = (char) c;
 	}
 	printedKept = intv.m.printed;
+	if (!length) {
+		return;
+	}
+	followSaveFolder(printerPath);
+	FILE* f = fopen(printerPath, "ab");
+	if (f) {
+		fwrite(text, 1, length, f);
+		fclose(f);
+	}
 }
 
 static void choosePrinterPath(const char* game) {
 	printerPath[0] = 0;
 	printedKept = 0;
+	printedText = false;
 	const char* folder = NULL;
 	if (!game || !environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) || !folder || !folder[0]) {
 		return;
