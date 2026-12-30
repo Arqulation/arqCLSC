@@ -5,8 +5,8 @@ in detail what each console lacks; this file says what's to be done about it.
 
 ## Where it stands
 
-Version 1.0 was released on 2026-12-18, 1.1 on 2026-12-24 and 1.2 on 2026-12-26. Every console
-planned is in:
+Version 1.0 was released on 2026-12-18, 1.1 on 2026-12-24, 1.2 on 2026-12-26 and 1.2.1
+on 2026-12-29. Every console planned is in:
 
 - **Intellivision:** with the ECS, the Intellivoice, the JLP board, the Keyboard Component, the LTO
   Flash's mapper, the Intellivision II, Sears's Super Video Arcade and the TutorVision.
