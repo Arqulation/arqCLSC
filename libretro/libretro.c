@@ -810,13 +810,30 @@ static bool oskWasHolding(void) {
 	return (state[9] | state[10] << 8) & OSK_HOLDING;
 }
 
+// L2 and R2 are never pressed in quite the same frame, and each may be a key of the console's (the Odyssey²'s 3
+// and 4), so where the two together open the keyboard, the game gets either CHORD_FRAMES late: the other one
+// following by then opens the keyboard with neither having reached the game. A bit for each frame, the newest
+// lowest, L2's and R2's; in the save states, after the keyboard's own part.
+enum { CHORD_FRAMES = 5, CHORD_STATE_SIZE = 2 };
+static uint8_t chordHeld[CHORD_STATE_SIZE];
+
+static int16_t chordLate(unsigned port, unsigned device, unsigned index, unsigned id) {
+	if (port == 0 && device == RETRO_DEVICE_JOYPAD && (id == RETRO_DEVICE_ID_JOYPAD_L2 || id == RETRO_DEVICE_ID_JOYPAD_R2)) {
+		return chordHeld[id == RETRO_DEVICE_ID_JOYPAD_R2] >> CHORD_FRAMES & 1;
+	}
+	return frontendInput(port, device, index, id);
+}
+
 // The keyboard's buttons from pad 1, before the game reads its inputs: closed, only those that open it are read
 static void oskInput(void) {
 	input_state_cb = frontendInput;
+	int const toggle = oskToggle();
+	if (!oskHas() || toggle >= 0) {
+		memset(chordHeld, 0, sizeof(chordHeld));
+	}
 	if (!oskHas()) {
 		return;
 	}
-	int const toggle = oskToggle();
 	bool const first = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, toggle < 0 ? RETRO_DEVICE_ID_JOYPAD_L2 : (unsigned) toggle) != 0;
 	bool const second = toggle < 0 ? frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2) != 0 : first;
 	if (!oskOpen()) {
@@ -828,7 +845,12 @@ static void oskInput(void) {
 		oskUpdate(oskButtons(opening ? openerless : frontendInput, 0, closes) | (opening ? OSK_HOLDING : 0u));
 	}
 	if (oskTakesPad()) {
+		memset(chordHeld, 0, sizeof(chordHeld));
 		input_state_cb = padless;
+	} else if (toggle < 0) {
+		chordHeld[0] = (uint8_t) (chordHeld[0] << 1 | first);
+		chordHeld[1] = (uint8_t) (chordHeld[1] << 1 | second);
+		input_state_cb = chordLate;
 	}
 }
 
@@ -5688,6 +5710,7 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 
 void retro_unload_game(void) {
 	cheatsForget();
+	memset(chordHeld, 0, sizeof(chordHeld));
 	if (loaded && machine == MACHINE_O2) {
 		keepTape();
 		o2Unload(&o2);
@@ -5749,7 +5772,7 @@ static size_t machineStateSize(void) {
 // Every console's state ends with the on-screen keyboard's, of a fixed size, so a state without it (from an
 // earlier version) still loads, with the keyboard closed, and one with it loads in an earlier version
 size_t retro_serialize_size(void) {
-	return !loaded ? 0 : machineStateSize() + OSK_STATE_SIZE;
+	return !loaded ? 0 : machineStateSize() + OSK_STATE_SIZE + CHORD_STATE_SIZE;
 }
 
 bool retro_serialize(void* data, size_t size) {
@@ -5787,6 +5810,7 @@ bool retro_serialize(void* data, size_t size) {
 		intvMutedFrom(&intv);
 	}
 	oskSave((uint8_t*) data + machineStateSize());
+	memcpy((uint8_t*) data + machineStateSize() + OSK_STATE_SIZE, chordHeld, CHORD_STATE_SIZE);
 	return true;
 }
 
@@ -5798,6 +5822,11 @@ bool retro_unserialize(const void* data, size_t size) {
 	}
 	size_t const machineSize = machineStateSize();
 	oskLoad(size > machineSize ? (const uint8_t*) data + machineSize : NULL, size > machineSize ? size - machineSize : 0);
+	// (States made before this end with the keyboard's part)
+	memset(chordHeld, 0, sizeof(chordHeld));
+	if (size >= machineSize + OSK_STATE_SIZE + CHORD_STATE_SIZE) {
+		memcpy(chordHeld, (const uint8_t*) data + machineSize + OSK_STATE_SIZE, CHORD_STATE_SIZE);
+	}
 	return true;
 }
 

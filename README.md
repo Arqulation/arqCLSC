@@ -596,10 +596,10 @@ While it's open a light pen or gun is off the screen.
 
 While Shift is held, the keys show what they type with it.
 
-Closing it lets go of every key and gives the pad back to the game. Where L2 or R2 is also one of the
-console's buttons, pressing them together to open it presses that button briefly too. What's
-open, the page, the keys pressed and the cursor are in the save states, so run-ahead, rewind and
-netplay see the same.
+Closing it lets go of every key and gives the pad back to the game. Where L2 and R2 together open it,
+the game gets a press of either alone a twelfth of a second late, so that opening the keyboard presses
+neither. What's open, the page, the keys pressed and the cursor are in the save states, so run-ahead,
+rewind and netplay see the same.
 
 ## Options
 
