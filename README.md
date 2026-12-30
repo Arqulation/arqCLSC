@@ -775,7 +775,8 @@ it's `AAAA:VVVV`. `AAAA VV`, `AAAA=VV` and the six digits `AAAAVV` alone (eight,
 Intellivision) are read too, as arqMOS reads them, and several writes are joined by `+` (or put on
 lines of their own) in one code. A value wider than the RAM it goes to keeps its low bits (8 for the
 Intellivision's 8-bit RAM, as many as a cartridge's narrower RAM has). A code that isn't understood,
-or that writes where there's no RAM, is left out with a message saying so.
+or that writes where there's no RAM, is left out with a message saying so. A list can have 65,536
+codes, each as long as it needs to be.
 
 Cheats are written at the same point of every frame, before the console runs it, so run-ahead,
 rewind and replays see the same; they aren't kept in save states (the frontend sets them again),

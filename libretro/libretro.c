@@ -3185,13 +3185,17 @@ static void runPv(void) {
 // it. jzIntv's cheats (its doc/jzintv/cheat.txt) are pokes of an address and data bound to a key; here
 // a code holds its value every frame instead.
 
-enum { CHEATS_MOST = 256, CHEAT_WRITES = 256 };
-static char* cheatText[CHEATS_MOST];
-static bool cheatOn[CHEATS_MOST];
-static struct {
+// As many as Arqulators' app takes from a file. The lists grow as they're needed.
+enum { CHEATS_MOST = 65536 };
+static struct CheatCode {
+	char* text;
+	bool on;
+}* cheatCodes;
+static unsigned cheatCodeRoom, cheatsOnCount;
+static struct CheatWrite {
 	uint16_t address, value;
-} cheatWrites[CHEAT_WRITES];
-static int cheatWriteCount;
+}* cheatWrites;
+static size_t cheatWriteCount, cheatWriteRoom;
 // Whether any cheat is on (the frame's one test), and whether they've changed since last parsed
 static bool cheatsOn, cheatsChanged;
 
@@ -3380,10 +3384,16 @@ static bool cheatParse(const char* code, int* bad) {
 			*bad = 2;
 			return false;
 		}
-		if (cheatWriteCount < CHEAT_WRITES) {
-			cheatWrites[cheatWriteCount].address = (uint16_t) address;
-			cheatWrites[cheatWriteCount++].value = (uint16_t) value;
+		if (cheatWriteCount == cheatWriteRoom) {
+			size_t const room = cheatWriteRoom ? cheatWriteRoom * 2 : 64;
+			struct CheatWrite* const grown = realloc(cheatWrites, room * sizeof *grown);
+			if (!grown) {
+				return false;
+			}
+			cheatWrites = grown;
+			cheatWriteRoom = room;
 		}
+		cheatWrites[cheatWriteCount++] = (struct CheatWrite) { (uint16_t) address, (uint16_t) value };
 		code = end;
 		while (*code == ' ' || *code == '\t') {
 			code++;
@@ -3403,10 +3413,10 @@ static void cheatsApply(void) {
 		cheatsChanged = false;
 		cheatWriteCount = 0;
 		int bad = 0;
-		for (int i = 0; i < CHEATS_MOST; i++) {
-			if (cheatOn[i] && cheatText[i]) {
-				int const before = cheatWriteCount;
-				if (!cheatParse(cheatText[i], &bad)) {
+		for (unsigned i = 0; i < cheatCodeRoom; i++) {
+			if (cheatCodes[i].on) {
+				size_t const before = cheatWriteCount;
+				if (!cheatParse(cheatCodes[i].text, &bad)) {
 					// A code with a part that's wrong is left out whole
 					cheatWriteCount = before;
 				}
@@ -3419,7 +3429,7 @@ static void cheatsApply(void) {
 			environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 		}
 	}
-	for (int i = 0; i < cheatWriteCount; i++) {
+	for (size_t i = 0; i < cheatWriteCount; i++) {
 		struct CheatTarget t;
 		if (cheatTarget(cheatWrites[i].address, &t)) {
 			if (t.word) {
@@ -3432,12 +3442,15 @@ static void cheatsApply(void) {
 }
 
 static void cheatsForget(void) {
-	for (int i = 0; i < CHEATS_MOST; i++) {
-		free(cheatText[i]);
-		cheatText[i] = NULL;
-		cheatOn[i] = false;
+	for (unsigned i = 0; i < cheatCodeRoom; i++) {
+		free(cheatCodes[i].text);
 	}
-	cheatWriteCount = 0;
+	free(cheatCodes);
+	free(cheatWrites);
+	cheatCodes = NULL;
+	cheatWrites = NULL;
+	cheatCodeRoom = cheatsOnCount = 0;
+	cheatWriteCount = cheatWriteRoom = 0;
 	cheatsOn = cheatsChanged = false;
 }
 
@@ -3449,13 +3462,23 @@ void retro_cheat_set(unsigned index, bool enabled, const char* code) {
 	if (index >= CHEATS_MOST) {
 		return;
 	}
-	free(cheatText[index]);
-	cheatText[index] = code ? strdup(code) : NULL;
-	cheatOn[index] = enabled && cheatText[index] != NULL;
-	cheatsOn = false;
-	for (int i = 0; i < CHEATS_MOST; i++) {
-		cheatsOn |= cheatOn[i];
+	if (index >= cheatCodeRoom) {
+		unsigned const room = index + index / 2 + 16;
+		struct CheatCode* const grown = realloc(cheatCodes, room * sizeof *grown);
+		if (!grown) {
+			return;
+		}
+		memset(grown + cheatCodeRoom, 0, (room - cheatCodeRoom) * sizeof *grown);
+		cheatCodes = grown;
+		cheatCodeRoom = room;
 	}
+	struct CheatCode* const c = &cheatCodes[index];
+	cheatsOnCount -= c->on;
+	free(c->text);
+	c->text = code ? strdup(code) : NULL;
+	c->on = enabled && c->text;
+	cheatsOnCount += c->on;
+	cheatsOn = cheatsOnCount != 0;
 	cheatsChanged = true;
 }
 
