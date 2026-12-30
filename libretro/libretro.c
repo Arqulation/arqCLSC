@@ -4,7 +4,7 @@
 #include "libretro.h"
 #include "files.h"
 #include "options.h"
-#include "osk.h"
+#include "oskpages.h"
 #include "stickdpad.h"
 #include "intv/intv.h"
 #include "o2/o2.h"
@@ -316,12 +316,16 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"that needs its ROM in the system folder. Applies on Restart.",
 		NULL, "input", { { "auto", "Auto" }, { "controller", "Controller" }, { "pen", "Light Pen" },
 			{ "imager", "3D Imager" }, { "speech", "Speech (VecVoice)" }, { NULL, NULL } }, "auto" },
-	{ "arq_clsc_osk", "On-Screen Keypad", NULL,
-		"Draws the console's keypads or keyboard over the picture, opened by a button the console leaves free (L2 "
-		"and R2 together where none is, or on every console with On (L2 + R2)). The D-pad picks a key, B or A "
-		"presses it, Y keeps it pressed, and L and R turn the pages.",
+	{ "arq_clsc_osk", "On-Screen Keyboard", NULL,
+		"Opens the console's keypads or keyboard over the picture with a button the console leaves free, or L2 and R2 "
+		"together; Select closes it. Each stick moves over half of a keyboard and L2 and R2 type, or the D-pad and A. Y "
+		"holds a key down, X deletes, Start enters, and L and R change pages. On a touch screen, touch the keys.",
 		NULL, "input", { { "enabled", "On" }, { "chord", "On (L2 + R2)" }, { "disabled", "Off" }, { NULL, NULL } },
 		"enabled" },
+	{ "arq_clsc_osk_thumbs", "Two-Thumb Typing", NULL,
+		"How two thumbs type on the on-screen keyboard. Buttons, for a controller without sticks: the D-pad moves over the "
+		"left half and A, B, X and Y over the right, and L and R type.",
+		NULL, "input", { { "sticks", "Sticks" }, { "buttons", "Buttons" }, { NULL, NULL } }, "sticks" },
 	{ "arq_clsc_vx_pen", "Light Pen", NULL,
 		"Pointer: the mouse or touchscreen, the pen against the screen while the button is held or the screen "
 		"touched. Light Gun: the gun, against the screen while the trigger is held.",
@@ -385,7 +389,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The console's model and region, its add-ons and expansion RAM, and its memory at power on." },
 	{ "video", "Video", "Palettes, the VC 4000's background, and the Vectrex's resolution, lines, 3D imager pictures and overlays." },
-	{ "input", "Input", "Which controller plays first, the Intellivision's keypad, the Vectrex's controller ports and the on-screen keypad." },
+	{ "input", "Input", "Which controller plays first, the Intellivision's keypad, the Vectrex's controller ports and the on-screen keyboard." },
 	{ "input_guns", "Input: Light Guns and Mice", "The Vectrex's and the Astrocade's light pens and the Cassette Vision's light gun." },
 	{ "media", "Media and Saves", "The Intellivision's Emu-Link and the files it keeps." },
 	{ "advanced", "Advanced", "Switches to mute sound channels, for ripping music." },
@@ -432,8 +436,13 @@ static bool showOptions(void) {
 		if (loaded && !strcmp(d->key, "arq_clsc_left_stick_dpad") && stickOwnJob()) {
 			show = false;
 		}
-		// The on-screen keypad only on a console with keys beyond the pad's
+		// The on-screen keyboard only on a console with keys beyond the pad's
 		if (loaded && !strcmp(d->key, "arq_clsc_osk") && (machine == MACHINE_AV || machine == MACHINE_PV || machine == MACHINE_VX)) {
+			show = false;
+		}
+		// Two thumbs only on a keyboard, not on a keypad
+		if (!strcmp(d->key, "arq_clsc_osk_thumbs") && (optionIs(environ_cb, "arq_clsc_osk", "disabled") ||
+			(loaded && machine != MACHINE_INTV && machine != MACHINE_O2 && !(machine == MACHINE_VC && vc.elektor)))) {
 			show = false;
 		}
 		// Palette files only for a console with a palette (the Adventure Vision's LEDs and the Vectrex's
@@ -513,7 +522,7 @@ void retro_set_input_poll(retro_input_poll_t cb) {
 	input_poll_cb = cb;
 }
 
-// The frontend's input; input_state_cb is it, or padless while the on-screen keypad has pad 1
+// The frontend's input; input_state_cb is it, or padless while the on-screen keyboard has pad 1
 static retro_input_state_t frontendInput;
 
 void retro_set_input_state(retro_input_state_t cb) {
@@ -699,16 +708,16 @@ static unsigned vxControllers(void) {
 	return (vx.port1 == VX_CONTROLLER ? 1u : 0u) + (vx.port2 == VX_CONTROLLER ? 1u : 0u);
 }
 
-// --- The on-screen keypad (osk.c) ---
+// --- The on-screen keyboard (Arqulators' osk.c, with this core's pages in oskpages.c) ---
 //
 // It opens with a button the console leaves free: X on the Intellivision (R3 with Keypad on Right Stick
 // off, when X is the key 0), the Arcadia 2001 and the VC 4000; R2 on the Channel F and the two Cassette
 // Visions; R3 on the Astrocade; Select on the Studio II. The Odyssey² and the Palladium use every button,
 // so there L2 and R2 pressed together open it, as they do on every console with On (L2 + R2). The
-// Adventure Vision, the PV-1000 and the Vectrex have every control on the pad already, and no keypad.
-// While it's open pad 1 is the keypad's: the D-pad or the left stick moves, B or A presses the key (for
-// as long as it's held), Y latches it down (again to let go), L and R turn the pages. Closing it lets
-// latched keys go, and pad 1 is the game's again once its buttons are let go.
+// Adventure Vision, the PV-1000 and the Vectrex have every control on the pad already, and no keyboard.
+// While it's open pad 1 is the keyboard's, X, L2 and R2 among its buttons (they delete and type), so Select
+// closes it on every console, and R3 where that opens it. Closing it lets the keys held down go, and pad 1
+// is the game's again once its buttons are let go.
 
 // Off, On (the console's button), or L2 and R2 together on every console
 static enum { OSK_OFF, OSK_ON, OSK_CHORD } oskMode = OSK_ON;
@@ -725,7 +734,8 @@ static void oskSetUp(void) {
 			if (intv.ecs) list[n++] = intv.layout.synth ? &oskSynth : &oskEcsKeyboard;
 			break;
 		case MACHINE_O2:
-			list[n++] = o2.console == O2_CONSOLE_ODYSSEY3 ? &oskO3Keyboard : o2.plus ? &oskO2PlusKeyboard : &oskO2Keyboard;
+			list[n++] = o2.console == O2_CONSOLE_ODYSSEY3 ? &oskO3Keyboard : !o2.plus ? &oskO2Keyboard
+				: o2.computerRom ? &oskO2BasicKeyboard : &oskO2PlusKeyboard;
 			break;
 		case MACHINE_ARC:
 			list[n++] = arc.model == ARC_PALLADIUM ? &oskPalladiumPad1 : &oskArcPad1;
@@ -753,7 +763,7 @@ static void oskSetUp(void) {
 	oskUse(list, n);
 }
 
-// The button that opens and closes it, or -1 for L2 and R2 together
+// The button that opens it, or -1 for L2 and R2 together
 static int oskToggle(void) {
 	if (oskMode == OSK_CHORD) {
 		return -1;
@@ -769,53 +779,60 @@ static int oskToggle(void) {
 	}
 }
 
-// Pad 1 kept from the game while the keypad has it
+// Pad 1 kept from the game while the keyboard has it, and what's pointed at with it: a light pen or gun is
+// off the screen, as a touch on the keys isn't the game's
 static int16_t padless(unsigned port, unsigned device, unsigned index, unsigned id) {
-	if (port == 0 && (device == RETRO_DEVICE_JOYPAD || device == RETRO_DEVICE_ANALOG)) {
+	if (port == 0 && (device == RETRO_DEVICE_JOYPAD || device == RETRO_DEVICE_ANALOG || device == RETRO_DEVICE_POINTER)) {
 		return 0;
+	}
+	if (port == 0 && device == RETRO_DEVICE_LIGHTGUN) {
+		return id == RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN;
 	}
 	return frontendInput(port, device, index, id);
 }
 
-// The keypad's buttons from pad 1, before the game reads its inputs: closed, only the toggle's are read
+// Whether one of the buttons that open the keyboard is this
+static bool oskOpens(unsigned id) {
+	int const toggle = oskToggle();
+	return toggle < 0 ? id == RETRO_DEVICE_ID_JOYPAD_L2 || id == RETRO_DEVICE_ID_JOYPAD_R2 : id == (unsigned) toggle;
+}
+
+// Pad 1 as the keyboard sees it until the buttons that opened it are let go: without them, as they'd type
+static int16_t openerless(unsigned port, unsigned device, unsigned index, unsigned id) {
+	return device == RETRO_DEVICE_JOYPAD && oskOpens(id) ? 0 : frontendInput(port, device, index, id);
+}
+
+// Whether the keyboard's last frame had OSK_HOLDING, which is then in the save states with the rest of what it
+// keeps (its bytes 9 and 10 are the buttons)
+static bool oskWasHolding(void) {
+	uint8_t state[OSK_STATE_SIZE];
+	oskSave(state);
+	return (state[9] | state[10] << 8) & OSK_HOLDING;
+}
+
+// The keyboard's buttons from pad 1, before the game reads its inputs: closed, only those that open it are read
 static void oskInput(void) {
 	input_state_cb = frontendInput;
 	if (!oskHas()) {
 		return;
 	}
 	int const toggle = oskToggle();
-	unsigned buttons = 0;
-	if (toggle >= 0) {
-		buttons |= frontendInput(0, RETRO_DEVICE_JOYPAD, 0, (unsigned) toggle) ? OSK_TOGGLE | OSK_HOLDING : 0u;
+	bool const first = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, toggle < 0 ? RETRO_DEVICE_ID_JOYPAD_L2 : (unsigned) toggle) != 0;
+	bool const second = toggle < 0 ? frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2) != 0 : first;
+	if (!oskOpen()) {
+		oskUpdate(oskButtons(frontendInput, 0, first && second));
 	} else {
-		bool const l2 = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2) != 0;
-		bool const r2 = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2) != 0;
-		buttons |= (l2 && r2 ? OSK_TOGGLE : 0u) | (l2 || r2 ? OSK_HOLDING : 0u);
+		bool const opening = (first || second) && oskWasHolding();
+		bool const closes = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT) ||
+			(toggle == RETRO_DEVICE_ID_JOYPAD_R3 && first);
+		oskUpdate(oskButtons(opening ? openerless : frontendInput, 0, closes) | (opening ? OSK_HOLDING : 0u));
 	}
-	if (oskTakesPad()) {
-		static const struct {
-			unsigned id, bit;
-		} pad[] = {
-			{ RETRO_DEVICE_ID_JOYPAD_UP, OSK_UP }, { RETRO_DEVICE_ID_JOYPAD_DOWN, OSK_DOWN },
-			{ RETRO_DEVICE_ID_JOYPAD_LEFT, OSK_LEFT }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, OSK_RIGHT },
-			{ RETRO_DEVICE_ID_JOYPAD_B, OSK_PRESS }, { RETRO_DEVICE_ID_JOYPAD_A, OSK_PRESS },
-			{ RETRO_DEVICE_ID_JOYPAD_Y, OSK_LATCH }, { RETRO_DEVICE_ID_JOYPAD_L, OSK_PREVIOUS },
-			{ RETRO_DEVICE_ID_JOYPAD_R, OSK_NEXT },
-		};
-		for (size_t i = 0; i < sizeof(pad) / sizeof(*pad); i++) {
-			buttons |= frontendInput(0, RETRO_DEVICE_JOYPAD, 0, pad[i].id) ? pad[i].bit : 0u;
-		}
-		int const x = frontendInput(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X);
-		int const y = frontendInput(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y);
-		buttons |= (x < -0x4000 ? OSK_LEFT : x > 0x4000 ? OSK_RIGHT : 0u) | (y < -0x4000 ? OSK_UP : y > 0x4000 ? OSK_DOWN : 0u);
-	}
-	oskUpdate(buttons);
 	if (oskTakesPad()) {
 		input_state_cb = padless;
 	}
 }
 
-// A key the keypad holds down, on top of what the pads and the keyboard hold
+// A key the keyboard holds down, on top of what the pads and the keyboard hold
 static void oskPress(const struct OskKey* k) {
 	uint32_t const code = k->code;
 	switch (k->target) {
@@ -854,19 +871,20 @@ static void oskApply(void) {
 	}
 }
 
-// Names pad 1's button id, unless the console's names it already
-static void oskName(struct retro_input_descriptor* descriptors, unsigned* count, unsigned id, const char* name) {
+// Names pad 1's button or stick, unless the console's names it already
+static void oskName(struct retro_input_descriptor* descriptors, unsigned* count, unsigned device, unsigned index, unsigned id,
+		const char* name) {
 	for (unsigned i = 0; i < *count; i++) {
-		if (descriptors[i].port == 0 && descriptors[i].device == RETRO_DEVICE_JOYPAD && descriptors[i].id == id) {
+		if (descriptors[i].port == 0 && descriptors[i].device == device && descriptors[i].index == index && descriptors[i].id == id) {
 			return;
 		}
 	}
-	descriptors[(*count)++] = (struct retro_input_descriptor) { 0, RETRO_DEVICE_JOYPAD, 0, id, name };
+	descriptors[(*count)++] = (struct retro_input_descriptor) { 0, device, index, id, name };
 }
 
 // With Emu-Link on, a program may read any of controllers 1 and 2's buttons and sticks (emulink.c's call 8):
 // those the Intellivision's own controls leave unnamed are named for it, but for the button that opens
-// the on-screen keypad, which giveWith names
+// the on-screen keyboard, which giveWith names
 static void nameLinkInputs(struct retro_input_descriptor* descriptors, unsigned* count) {
 	static const char* const buttons[16] = { "Emu-Link: B", "Emu-Link: Y", "Emu-Link: Select", "Emu-Link: Start",
 		"Emu-Link: Up", "Emu-Link: Down", "Emu-Link: Left", "Emu-Link: Right", "Emu-Link: A", "Emu-Link: X",
@@ -888,28 +906,33 @@ static void nameLinkInputs(struct retro_input_descriptor* descriptors, unsigned*
 	}
 }
 
-// Gives the frontend the `count` descriptors, with the keypad's buttons where the console doesn't use them
+// Gives the frontend the `count` descriptors, with the keyboard's buttons where the console doesn't use them
 static void giveWith(struct retro_input_descriptor* descriptors, unsigned count) {
 	if (oskHas()) {
 		int const toggle = oskToggle();
 		if (toggle >= 0) {
-			oskName(descriptors, &count, (unsigned) toggle, "On-Screen Keypad");
+			oskName(descriptors, &count, RETRO_DEVICE_JOYPAD, 0, (unsigned) toggle, "On-Screen Keyboard");
 		} else {
-			oskName(descriptors, &count, RETRO_DEVICE_ID_JOYPAD_L2, "On-Screen Keypad (L2 + R2)");
-			oskName(descriptors, &count, RETRO_DEVICE_ID_JOYPAD_R2, "On-Screen Keypad (L2 + R2)");
+			oskName(descriptors, &count, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "On-Screen Keyboard (L2 + R2)");
+			oskName(descriptors, &count, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "On-Screen Keyboard (L2 + R2)");
 		}
 		static const struct {
 			unsigned id;
 			const char* name;
-		} keypad[] = {
-			{ RETRO_DEVICE_ID_JOYPAD_UP, "Keypad: Move" }, { RETRO_DEVICE_ID_JOYPAD_DOWN, "Keypad: Move" },
-			{ RETRO_DEVICE_ID_JOYPAD_LEFT, "Keypad: Move" }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, "Keypad: Move" },
-			{ RETRO_DEVICE_ID_JOYPAD_B, "Keypad: Press" }, { RETRO_DEVICE_ID_JOYPAD_A, "Keypad: Press" },
-			{ RETRO_DEVICE_ID_JOYPAD_Y, "Keypad: Latch" }, { RETRO_DEVICE_ID_JOYPAD_L, "Keypad: Page" },
-			{ RETRO_DEVICE_ID_JOYPAD_R, "Keypad: Page" },
+		} keyboard[] = {
+			{ RETRO_DEVICE_ID_JOYPAD_UP, "Keyboard: Move" }, { RETRO_DEVICE_ID_JOYPAD_DOWN, "Keyboard: Move" },
+			{ RETRO_DEVICE_ID_JOYPAD_LEFT, "Keyboard: Move" }, { RETRO_DEVICE_ID_JOYPAD_RIGHT, "Keyboard: Move" },
+			{ RETRO_DEVICE_ID_JOYPAD_B, "Keyboard: Type" }, { RETRO_DEVICE_ID_JOYPAD_A, "Keyboard: Type" },
+			{ RETRO_DEVICE_ID_JOYPAD_Y, "Keyboard: Hold Key" }, { RETRO_DEVICE_ID_JOYPAD_X, "Keyboard: Delete" },
+			{ RETRO_DEVICE_ID_JOYPAD_START, "Keyboard: Enter" }, { RETRO_DEVICE_ID_JOYPAD_SELECT, "Keyboard: Close" },
+			{ RETRO_DEVICE_ID_JOYPAD_L, "Keyboard: Page" }, { RETRO_DEVICE_ID_JOYPAD_R, "Keyboard: Page" },
+			{ RETRO_DEVICE_ID_JOYPAD_L2, "Keyboard: Type (Left)" }, { RETRO_DEVICE_ID_JOYPAD_R2, "Keyboard: Type (Right)" },
 		};
-		for (size_t i = 0; i < sizeof(keypad) / sizeof(*keypad); i++) {
-			oskName(descriptors, &count, keypad[i].id, keypad[i].name);
+		for (size_t i = 0; i < sizeof(keyboard) / sizeof(*keyboard); i++) {
+			oskName(descriptors, &count, RETRO_DEVICE_JOYPAD, 0, keyboard[i].id, keyboard[i].name);
+		}
+		for (unsigned i = 0; i < 4; i++) {
+			oskName(descriptors, &count, RETRO_DEVICE_ANALOG, i >> 1, i & 1, i >> 1 ? "Keyboard: Move (Right)" : "Keyboard: Move (Left)");
 		}
 	}
 	descriptors[count] = (struct retro_input_descriptor) { 0, 0, 0, 0, NULL };
@@ -1331,6 +1354,7 @@ static void readOptions(void) {
 	swapJoysticks = optionIs(environ_cb, "arq_clsc_o2_swap", "enabled");
 	int const osk = optionIs(environ_cb, "arq_clsc_osk", "disabled") ? OSK_OFF : optionIs(environ_cb, "arq_clsc_osk", "chord")
 		? OSK_CHORD : OSK_ON;
+	oskPadThumbs(optionIs(environ_cb, "arq_clsc_osk_thumbs", "buttons"));
 	if (osk != (int) oskMode) {
 		oskMode = osk;
 		if (loaded) {
@@ -2174,11 +2198,10 @@ static void readLinkPads(void) {
 static void keepTape(void);
 static bool tapeSetEject(bool ejected);
 
-// The on-screen keypad over the frame in video, when it's open
+// The on-screen keyboard over the frame in video, when it's open
 static void oskDrawOn(unsigned width, unsigned height) {
-	if (oskOpen()) {
-		oskDraw(video, width, height);
-	}
+	// (Told of the picture's size while it's closed too, as a finger's place depends on it)
+	oskDraw(video, width, width, height);
 }
 
 // A Service Test cartridge's LEDs, drawn in the picture's top right corner as the cartridge shows them:
@@ -5714,7 +5737,7 @@ unsigned retro_get_region(void) {
 	return pal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
-// The machine's state, before the on-screen keypad's
+// The machine's state, before the on-screen keyboard's
 static size_t machineStateSize(void) {
 	return !loaded ? 0 : machine == MACHINE_AV ? avStateSize(&av) : machine == MACHINE_ARC ? arcStateSize(&arc)
 		: machine == MACHINE_VC ? vcStateSize(&vc) : machine == MACHINE_PV ? pvStateSize()
@@ -5723,8 +5746,8 @@ static size_t machineStateSize(void) {
 		: machine == MACHINE_CV ? cvStateSize() + CV_KNOBS + 2 : machine == MACHINE_O2 ? o2StateSize(&o2) : intvStateSize(&intv);
 }
 
-// Every console's state ends with the on-screen keypad's, of a fixed size, so a state without it (from an
-// earlier version) still loads, with the keypad closed, and one with it loads in an earlier version
+// Every console's state ends with the on-screen keyboard's, of a fixed size, so a state without it (from an
+// earlier version) still loads, with the keyboard closed, and one with it loads in an earlier version
 size_t retro_serialize_size(void) {
 	return !loaded ? 0 : machineStateSize() + OSK_STATE_SIZE;
 }
