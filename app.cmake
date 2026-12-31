@@ -15,8 +15,12 @@ set(APP_COMMENT "Mattel Intellivision, Magnavox Odyssey2, Entex Adventure Vision
 set(APP_MIME application/zip)
 # The console's screen: the window is a multiple of it before a game says its own.
 set(APP_WINDOW 176 224)
-# The game list's files (archives too), and what's looked for inside an archive.
-set(APP_EXTENSIONS int bin rom luigi chf st2 vec gam tvc pgm zip 7z)
+# The game list's files (archives too), and what's looked for inside an archive. A Studio II cartridge of one
+# chip is a whole game in its .u1.
+set(APP_EXTENSIONS int bin rom luigi chf st2 vec gam tvc pgm u1 zip 7z)
+# What the core's .info has that the list leaves out: these are only ever parts of a cartridge's set, which
+# the core puts together from the set's archive.
+set(APP_UNLISTED u2 0 1 s01)
 set(APP_ARCHIVED int bin rom luigi chf st2 vec gam tvc pgm u1 u2 0 1)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case).

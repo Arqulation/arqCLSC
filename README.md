@@ -283,7 +283,8 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     (the box's idle tone, as its instructions have the tape run a little before the listing goes).
     A save state keeps where the tape is, not what's on it.
 - Studio II games (`.bin`, `.st2`, or MAME's sets of a cartridge's chips; known by the CRCs of MAME's
-  list, an `.st2` file's header, or a folder or name that says `studio2` or `studio ii`); its BIOS goes
+  list, an `.st2` file's header, or a folder or name that says `studio2` or `studio ii`; a two-chip
+  cartridge's in its archive, as one chip alone is half a game); its BIOS goes
   in the system folder: MAME's `studio2.zip`, or its four ROMs (`84932.ic11`, `84933.ic12`,
   `85456.ic13`, `85457.ic14`) loose:
   - The CDP1802 (written from RCA's user manual) at 1.76 MHz, and the CDP1861 putting the RAM's 64 by

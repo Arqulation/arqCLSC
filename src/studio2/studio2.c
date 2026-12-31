@@ -112,6 +112,17 @@ bool s2KnowsVisicom(const uint8_t* rom, size_t size) {
 	return inList(visicomRoms, sizeof visicomRoms / sizeof *visicomRoms, (uint32_t) crc32(0, rom, (uInt) size));
 }
 
+bool s2KnowsHalf(const uint8_t* rom, size_t size) {
+	// Each cartridge's .u1 and .u2, in the list's order
+	static const uint32_t halves[] = {
+		0x1731BD3E, 0xDAB57A30, 0x15A4BA12, 0xA62D38B2, 0x143B053B, 0xA4F6A46F, 0x04536FC0, 0x6110893F,
+		0x48A7FB02, 0xB2AA7578, 0x535877B7, 0xED40D6FF, 0xB1BB37ED, 0xFD363AE0, 0x82A2D29E, 0x8006A1E3,
+		0xE2B984F0, 0xF360668F, 0x32E1AF2F, 0x4C5A7EEB, 0x93C402DD, 0xDAAE27AB, 0x56F077A0, 0x4B26376B,
+	};
+	if (size != 0x200 && size != 0x400) return false;
+	return inList(halves, sizeof halves / sizeof *halves, (uint32_t) crc32(0, rom, (uInt) size));
+}
+
 // --- The sound
 
 // The time a square wave of modulus units a period (high for the first half) is high from phase 0 to x

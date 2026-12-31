@@ -5296,6 +5296,17 @@ bool retro_load_game(const struct retro_game_info* game) {
 		environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
 		return true;
 	}
+	// One chip of a two-chip Studio II cartridge, which would run as half a game
+	if (ok && !kcCart && s2KnowsHalf(data, size)) {
+		free(unpacked);
+		unpacked = NULL;
+		free(unpackedCfg);
+		unpackedCfg = NULL;
+		struct retro_message message = { "arqCLSC: this file is one of a Studio II cartridge's two chips: open the game's .zip, "
+			"which has both", 480 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+		return false;
+	}
 	// The Visicom's, by MAME's list or a path that names it; the Studio II's, by MAME's list, an .ST2 file's
 	// header, or a path that names it, on the Studio II or the MPT-02 as the option says
 	bool const visicom = ok && !kcCart && (s2KnowsVisicom(data, size) || (size <= 0x800 && visicomPath(game->path)));

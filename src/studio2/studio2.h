@@ -132,6 +132,8 @@ const uint32_t* s2Colors(const struct S2*);
 // Whether a cartridge (by its image) is one of MAME's Studio II list's, or of its Visicom list's
 bool s2Knows(const uint8_t* rom, size_t size);
 bool s2KnowsVisicom(const uint8_t* rom, size_t size);
+// Whether an image is only one chip of a cartridge that MAME's Studio II list has on two
+bool s2KnowsHalf(const uint8_t* rom, size_t size);
 // Takes a console (S2_STUDIO2 and so on), its ROMs, and a cartridge (NULL or empty for none, which
 // leaves the built-in games): both are copied. The ROMs: the Studio II's four in order (2K); the
 // MPT-02's 86676, 86677b and 87201 in order (3K), or 86676 alone (1K) for Hanimex's; the Visicom's 2K.
