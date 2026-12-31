@@ -860,6 +860,49 @@ static void oskInput(void) {
 	}
 }
 
+// Nothing on the picture says how the keyboard opens, so the first few games that have one do as they start. How
+// many have is kept in the save folder, for all the consoles together; without one, once a run of the frontend.
+enum { OSK_TOLD_MOST = 3 };
+static bool oskTelling;
+
+static void oskTell(void) {
+	int enabled = 0;
+	if (!oskTelling || (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && !(enabled & RETRO_AV_ENABLE_VIDEO))) {
+		return;   // (run-ahead's frames without a picture, and its second core's, wait for one with it)
+	}
+	oskTelling = false;
+	static int told;
+	if (!oskHas()) {
+		return;
+	}
+	const char* folder = NULL;
+	char path[4096] = "";
+	if (environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder) && folder && folder[0]) {
+		snprintf(path, sizeof(path), "%s/arq_clsc_keyboard_hint.txt", folder);
+	}
+	int kept = 0;
+	FILE* file = path[0] ? fopen(path, "r") : NULL;
+	if (file) {
+		if (fscanf(file, "%d", &kept) != 1) {
+			kept = 0;
+		}
+		fclose(file);
+	}
+	if (kept >= OSK_TOLD_MOST || told >= OSK_TOLD_MOST) {
+		return;
+	}
+	file = path[0] ? fopen(path, "w") : NULL;
+	if (file) {
+		fprintf(file, "%d\n", kept + 1);
+		fclose(file);
+		told++;
+	} else {
+		told = OSK_TOLD_MOST;
+	}
+	struct retro_message message = { "On-screen keyboard: press L2 + R2 (Select closes it)", 300 };
+	environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+}
+
 // A key the keyboard holds down, on top of what the pads and the keyboard hold
 static void oskPress(const struct OskKey* k) {
 	uint32_t const code = k->code;
@@ -3541,6 +3584,7 @@ void retro_run(void) {
 		readOptions();
 	}
 	oskInput();
+	oskTell();
 	if (cheatsOn) {
 		cheatsApply();
 	}
@@ -5137,6 +5181,7 @@ static bool pvPath(const char* path) {
 
 bool retro_load_game(const struct retro_game_info* game) {
 	loaded = false;
+	oskTelling = true;
 	machine = MACHINE_INTV;
 	// What every console's RAM holds at power on (ramfill.h)
 	bool const randomRam = optionIs(environ_cb, "arq_clsc_ram_init", "random");
