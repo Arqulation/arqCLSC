@@ -317,10 +317,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "input", { { "auto", "Auto" }, { "controller", "Controller" }, { "pen", "Light Pen" },
 			{ "imager", "3D Imager" }, { "speech", "Speech (VecVoice)" }, { NULL, NULL } }, "auto" },
 	{ "arq_clsc_osk", "On-Screen Keyboard", NULL,
-		"Opens the console's keypads or keyboard over the picture with a button the console leaves free, or L2 and R2 "
-		"together; Select closes it. Each stick moves over half of a keyboard and L2 and R2 type, or the D-pad and A. Y "
+		"Opens the console's keypads or keyboard over the picture with L2 and R2 pressed together, or a button the "
+		"console leaves free; Select closes it. Each stick moves over half of a keyboard and L2 and R2 type, or the D-pad and A. Y "
 		"holds a key down, X deletes, Start enters, and L and R change pages. On a touch screen, touch the keys.",
-		NULL, "input", { { "enabled", "On" }, { "chord", "On (L2 + R2)" }, { "disabled", "Off" }, { NULL, NULL } },
+		NULL, "input", { { "enabled", "On" }, { "chord", "On (Only L2 + R2)" }, { "disabled", "Off" }, { NULL, NULL } },
 		"enabled" },
 	{ "arq_clsc_osk_thumbs", "Two-Thumb Typing", NULL,
 		"How two thumbs type on the on-screen keyboard. Buttons, for a controller without sticks: the D-pad moves over the "
@@ -710,16 +710,16 @@ static unsigned vxControllers(void) {
 
 // --- The on-screen keyboard (Arqulators' osk.c, with this core's pages in oskpages.c) ---
 //
-// It opens with a button the console leaves free: X on the Intellivision (R3 with Keypad on Right Stick
+// It opens with L2 and R2 pressed together on every console, and with a button the console leaves free: X on the Intellivision (R3 with Keypad on Right Stick
 // off, when X is the key 0), the Arcadia 2001 and the VC 4000; R2 on the Channel F and the two Cassette
-// Visions; R3 on the Astrocade; Select on the Studio II. The Odyssey² and the Palladium use every button,
-// so there L2 and R2 pressed together open it, as they do on every console with On (L2 + R2). The
-// Adventure Vision, the PV-1000 and the Vectrex have every control on the pad already, and no keyboard.
+// Visions (alone, so the two together do too); R3 on the Astrocade; Select on the Studio II. The Odyssey²
+// and the Palladium use every button, so there only the two together open it, as on every console with On
+// (Only L2 + R2). The Adventure Vision, the PV-1000 and the Vectrex have every control on the pad already, and no keyboard.
 // While it's open pad 1 is the keyboard's, X, L2 and R2 among its buttons (they delete and type), so Select
 // closes it on every console, and R3 where that opens it. Closing it lets the keys held down go, and pad 1
 // is the game's again once its buttons are let go.
 
-// Off, On (the console's button), or L2 and R2 together on every console
+// Off, On (L2 and R2 together, or the console's button), or only L2 and R2 together
 static enum { OSK_OFF, OSK_ON, OSK_CHORD } oskMode = OSK_ON;
 
 static void oskSetUp(void) {
@@ -763,7 +763,7 @@ static void oskSetUp(void) {
 	oskUse(list, n);
 }
 
-// The button that opens it, or -1 for L2 and R2 together
+// The console's button that opens it, or -1 where only L2 and R2 together do
 static int oskToggle(void) {
 	if (oskMode == OSK_CHORD) {
 		return -1;
@@ -779,6 +779,11 @@ static int oskToggle(void) {
 	}
 }
 
+// Whether the game waits for L2 and R2 together: everywhere but where R2 opens it alone
+static bool oskChord(void) {
+	return oskToggle() != RETRO_DEVICE_ID_JOYPAD_R2;
+}
+
 // Pad 1 kept from the game while the keyboard has it, and what's pointed at with it: a light pen or gun is
 // off the screen, as a touch on the keys isn't the game's
 static int16_t padless(unsigned port, unsigned device, unsigned index, unsigned id) {
@@ -791,10 +796,9 @@ static int16_t padless(unsigned port, unsigned device, unsigned index, unsigned 
 	return frontendInput(port, device, index, id);
 }
 
-// Whether one of the buttons that open the keyboard is this
+// Whether one of the buttons that open the keyboard is this: L2 too where R2 does alone, as it may be pressed with it
 static bool oskOpens(unsigned id) {
-	int const toggle = oskToggle();
-	return toggle < 0 ? id == RETRO_DEVICE_ID_JOYPAD_L2 || id == RETRO_DEVICE_ID_JOYPAD_R2 : id == (unsigned) toggle;
+	return (int) id == oskToggle() || id == RETRO_DEVICE_ID_JOYPAD_L2 || id == RETRO_DEVICE_ID_JOYPAD_R2;
 }
 
 // Pad 1 as the keyboard sees it until the buttons that opened it are let go: without them, as they'd type
@@ -828,26 +832,28 @@ static int16_t chordLate(unsigned port, unsigned device, unsigned index, unsigne
 static void oskInput(void) {
 	input_state_cb = frontendInput;
 	int const toggle = oskToggle();
-	if (!oskHas() || toggle >= 0) {
+	bool const chord = oskChord();
+	if (!oskHas() || !chord) {
 		memset(chordHeld, 0, sizeof(chordHeld));
 	}
 	if (!oskHas()) {
 		return;
 	}
-	bool const first = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, toggle < 0 ? RETRO_DEVICE_ID_JOYPAD_L2 : (unsigned) toggle) != 0;
-	bool const second = toggle < 0 ? frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2) != 0 : first;
+	bool const button = toggle >= 0 && frontendInput(0, RETRO_DEVICE_JOYPAD, 0, (unsigned) toggle);
+	bool const first = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2) != 0;
+	bool const second = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2) != 0;
 	if (!oskOpen()) {
-		oskUpdate(oskButtons(frontendInput, 0, first && second));
+		oskUpdate(oskButtons(frontendInput, 0, button || (first && second)));
 	} else {
-		bool const opening = (first || second) && oskWasHolding();
+		bool const opening = (button || first || second) && oskWasHolding();
 		bool const closes = frontendInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT) ||
-			(toggle == RETRO_DEVICE_ID_JOYPAD_R3 && first);
+			(toggle == RETRO_DEVICE_ID_JOYPAD_R3 && button);
 		oskUpdate(oskButtons(opening ? openerless : frontendInput, 0, closes) | (opening ? OSK_HOLDING : 0u));
 	}
 	if (oskTakesPad()) {
 		memset(chordHeld, 0, sizeof(chordHeld));
 		input_state_cb = padless;
-	} else if (toggle < 0) {
+	} else if (chord) {
 		chordHeld[0] = (uint8_t) (chordHeld[0] << 1 | first);
 		chordHeld[1] = (uint8_t) (chordHeld[1] << 1 | second);
 		input_state_cb = chordLate;
@@ -934,7 +940,8 @@ static void giveWith(struct retro_input_descriptor* descriptors, unsigned count)
 		int const toggle = oskToggle();
 		if (toggle >= 0) {
 			oskName(descriptors, &count, RETRO_DEVICE_JOYPAD, 0, (unsigned) toggle, "On-Screen Keyboard");
-		} else {
+		}
+		if (oskChord()) {
 			oskName(descriptors, &count, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "On-Screen Keyboard (L2 + R2)");
 			oskName(descriptors, &count, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "On-Screen Keyboard (L2 + R2)");
 		}

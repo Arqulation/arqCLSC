@@ -559,16 +559,16 @@ On the Super Cassette Vision, controller 1 also has the console's keypad and Pau
 
 For playing on a handheld without a keyboard, each console's keypads, keyboard or front panel can be
 drawn over the bottom of the picture, laid out as the console has them, and played with controller 1.
-It opens with a button the console leaves free, or, where none is free, L2 and R2 pressed together
-(On-Screen Keyboard set to On (L2 + R2) uses L2 and R2 on every console), and Select closes it:
+L2 and R2 pressed together open it on every console, and so does a button of its own where the console
+leaves one free (On-Screen Keyboard set to On (Only L2 + R2) leaves that button out). Select closes it:
 
-| Console | Opens with | What it shows |
+| Console | Also opens with | What it shows |
 | --- | --- | --- |
 | Intellivision | X (R3 with Keypad on Right Stick off) | Both hand controllers' keypads, the ECS's keyboard or music keyboard, the Keyboard Component's keyboard |
-| Odyssey², Videopac+, Odyssey³ | L2 + R2 | The console's keyboard (with the Videopac+'s and the Odyssey³'s extra keys) |
+| Odyssey², Videopac+, Odyssey³ | | The console's keyboard (with the Videopac+'s and the Odyssey³'s extra keys) |
 | Arcadia 2001, VC 4000 | X | Both controllers' keypads |
 | Elektor TV Games Computer | X | Its keyboard |
-| Palladium | L2 + R2 | Both controllers' 16-key keypads |
+| Palladium | | Both controllers' 16-key keypads |
 | Channel F | R2 | The console's buttons |
 | Astrocade | R3 | The console's 24-key keypad |
 | Studio II and its clones | Select | Both keypads |
@@ -597,7 +597,7 @@ While it's open a light pen or gun is off the screen.
 
 While Shift is held, the keys show what they type with it.
 
-Closing it lets go of every key and gives the pad back to the game. Where L2 and R2 together open it,
+Closing it lets go of every key and gives the pad back to the game. Except where R2 alone opens it,
 the game gets a press of either alone a twelfth of a second late, so that opening the keyboard presses
 neither. What's open, the page, the keys pressed and the cursor are in the save states, so run-ahead,
 rewind and netplay see the same.
@@ -632,7 +632,7 @@ rewind and netplay see the same.
 | | Line Glow (Vectrex) | Off, 1 Pixel, 2 Pixels, 3 Pixels (a glow each side of the lines, fading out from half their brightness; each pixel of it costs about twice what a pixel of width does) |
 | Input | Swap Controllers (Intellivision) | Off, On |
 | | Keypad on Right Stick (Intellivision) | On, Off |
-| | On-Screen Keyboard | On, On (L2 + R2), Off (opened with the button each console leaves free, or L2 and R2 together on every console; not shown for the Adventure Vision, PV-1000 and Vectrex) |
+| | On-Screen Keyboard | On, On (Only L2 + R2), Off (opened with L2 and R2 together, or the button each console leaves free; not shown for the Adventure Vision, PV-1000 and Vectrex) |
 | | Two-Thumb Typing | Sticks, Buttons (how two thumbs type on the on-screen keyboard; shown for the Intellivision, the Odyssey² and its kin, and the Elektor) |
 | | Left Stick as D-Pad | On, Off (off, the game ignores the left stick; not shown for the consoles that use the stick itself: the Intellivision, Arcadia 2001, VC 4000, Elektor, Vectrex and Cassette Vision) |
 | | Swap Controllers (Odyssey²) | Off, On |
