@@ -589,15 +589,23 @@ have no keyboard here. While it's open, controller 1 works it and the game doesn
 | X | The key that deletes or clears, wherever the highlight is, on a page that has one |
 | Start | The key that enters, the same way |
 | L, R | The previous and next page (controller 1's keypad, controller 2's, the keyboard) |
+| R3 | Move the keyboard to the top or the bottom of the picture, where R3 isn't the button that closes it (on a touch screen, touch the arrow in its corner) |
 | Select | Close it (the Astrocade's R3, and the Intellivision's when it opens with it, close it too) |
 
 A keypad has one highlight, which the D-pad and either stick move and A, B, L2 and R2 press. For a
 controller without sticks, Two-Thumb Typing set to Buttons has the D-pad move the left half's highlight
 and A, B, X and Y the right half's, by where they are; L and R type, L2 deletes, R2 holds a key down and
-Start turns the page. On a touch screen, touch the keys, with two fingers for Shift and another key.
+Start turns the page. On a touch screen, touch the keys, with two fingers for Shift and another key;
+a finger drawn across the keys types only the first. Two taps on Shift or Control hold it down, as Y
+does, and a third lets it go.
 While it's open a light pen or gun is off the screen.
 
 While Shift is held, the keys show what they type with it.
+
+The picture shows through the keys; Keyboard Opacity sets how much. Keyboard Position has the keyboard
+open at the top, for a game that shows what matters at the bottom. In the standalone app the
+keyboard also opens from the menu (Game, On-Screen Keyboard) and, on a touch screen, with the button
+beside the top middle.
 
 Closing it lets go of every key and gives the pad back to the game. Except where R2 alone opens it,
 the game gets a press of either alone a twelfth of a second late, so that opening the keyboard presses
@@ -636,6 +644,9 @@ rewind and netplay see the same.
 | | Keypad on Right Stick (Intellivision) | On, Off |
 | | On-Screen Keyboard | On, On (Only L2 + R2), Off (opened with L2 and R2 together, or the button each console leaves free; not shown for the Adventure Vision, PV-1000 and Vectrex) |
 | | Two-Thumb Typing | Sticks, Buttons (how two thumbs type on the on-screen keyboard; shown for the Intellivision, the Odyssey² and its kin, and the Elektor) |
+| | Keyboard Typing Buttons | Auto, L and R, L2 and R2 (which buttons press the on-screen keyboard's highlighted keys: Auto is L2 and R2, or L and R with Two-Thumb Typing on Buttons; the other two then do what these did) |
+| | Keyboard Opacity | 10% to 100% in tens, 50% unless set (how much of the picture the on-screen keyboard's keys hide) |
+| | Keyboard Position | Bottom, Top (where on the picture the on-screen keyboard opens) |
 | | Left Stick as D-Pad | On, Off (off, the game ignores the left stick; not shown for the consoles that use the stick itself: the Intellivision, Arcadia 2001, VC 4000, Elektor, Vectrex and Cassette Vision) |
 | | Swap Controllers (Odyssey²) | Off, On |
 | | Controller Port 1 (Vectrex) | Controller, Light Pen (the pen here answers through FIRQ; no game of GCE's was made for it; applies on restart) |

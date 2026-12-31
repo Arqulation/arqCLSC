@@ -326,6 +326,17 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"How two thumbs type on the on-screen keyboard. Buttons, for a controller without sticks: the D-pad moves over the "
 		"left half and A, B, X and Y over the right, and L and R type.",
 		NULL, "input", { { "sticks", "Sticks" }, { "buttons", "Buttons" }, { NULL, NULL } }, "sticks" },
+	{ "arq_clsc_osk_type", "Keyboard Typing Buttons", NULL,
+		"Which buttons press the on-screen keyboard's highlighted keys; the other two then do what these did. Auto: L2 and "
+		"R2 with the sticks, L and R with Two-Thumb Typing on Buttons.",
+		NULL, "input", { { "auto", "Auto" }, { "l_r", "L and R" }, { "l2_r2", "L2 and R2" }, { NULL, NULL } }, "auto" },
+	{ "arq_clsc_osk_opacity", "Keyboard Opacity", NULL,
+		"How much of the picture the on-screen keyboard's keys hide: at 100% nothing shows through them.",
+		NULL, "input", { OSK_OPACITY_VALUES, { NULL, NULL } }, "50" },
+	{ "arq_clsc_osk_place", "Keyboard Position", NULL,
+		"Where the on-screen keyboard opens on the picture. Top is for games that show what matters at the bottom. "
+		"While it's open, R3 (where it doesn't close it) or a touch on the arrow in its corner moves it to the other end.",
+		NULL, "input", { { "bottom", "Bottom" }, { "top", "Top" }, { NULL, NULL } }, "bottom" },
 	{ "arq_clsc_vx_pen", "Light Pen", NULL,
 		"Pointer: the mouse or touchscreen, the pen against the screen while the button is held or the screen "
 		"touched. Light Gun: the gun, against the screen while the trigger is held.",
@@ -436,13 +447,17 @@ static bool showOptions(void) {
 		if (loaded && !strcmp(d->key, "arq_clsc_left_stick_dpad") && stickOwnJob()) {
 			show = false;
 		}
-		// The on-screen keyboard only on a console with keys beyond the pad's
-		if (loaded && !strcmp(d->key, "arq_clsc_osk") && (machine == MACHINE_AV || machine == MACHINE_PV || machine == MACHINE_VX)) {
+		// The on-screen keyboard only on a console with keys beyond the pad's, and how it looks only while it's on
+		if (loaded && !strncmp(d->key, "arq_clsc_osk", 12) && (machine == MACHINE_AV || machine == MACHINE_PV || machine == MACHINE_VX)) {
+			show = false;
+		}
+		if (!strncmp(d->key, "arq_clsc_osk_", 13) &&
+			optionIs(environ_cb, "arq_clsc_osk", "disabled")) {
 			show = false;
 		}
 		// Two thumbs only on a keyboard, not on a keypad
-		if (!strcmp(d->key, "arq_clsc_osk_thumbs") && (optionIs(environ_cb, "arq_clsc_osk", "disabled") ||
-			(loaded && machine != MACHINE_INTV && machine != MACHINE_O2 && !(machine == MACHINE_VC && vc.elektor)))) {
+		if (loaded && !strcmp(d->key, "arq_clsc_osk_thumbs") && machine != MACHINE_INTV && machine != MACHINE_O2 &&
+			!(machine == MACHINE_VC && vc.elektor)) {
 			show = false;
 		}
 		// Palette files only for a console with a palette (the Adventure Vision's LEDs and the Vectrex's
@@ -1427,6 +1442,11 @@ static void readOptions(void) {
 	int const osk = optionIs(environ_cb, "arq_clsc_osk", "disabled") ? OSK_OFF : optionIs(environ_cb, "arq_clsc_osk", "chord")
 		? OSK_CHORD : OSK_ON;
 	oskPadThumbs(optionIs(environ_cb, "arq_clsc_osk_thumbs", "buttons"));
+	oskTypeWith(optionIs(environ_cb, "arq_clsc_osk_type", "l_r") ? OSK_TYPE_L_R :
+		optionIs(environ_cb, "arq_clsc_osk_type", "l2_r2") ? OSK_TYPE_L2_R2 : OSK_TYPE_AUTO);
+	oskAtTop(optionIs(environ_cb, "arq_clsc_osk_place", "top"));
+	struct retro_variable opacity = { "arq_clsc_osk_opacity", NULL };
+	oskOpacity(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &opacity) && opacity.value ? (unsigned) atoi(opacity.value) : 50);
 	if (osk != (int) oskMode) {
 		oskMode = osk;
 		if (loaded) {
