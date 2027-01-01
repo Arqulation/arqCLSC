@@ -21,6 +21,8 @@ struct Bench {
 	// Memory reads and writes, and the reads of the address watched
 	int reads, writes, watched;
 	long watch;
+	// The cycles the instruction said its operand's bytes are on the bus in
+	int times[4], timed;
 };
 
 static uint8_t benchRead(struct Bench* m, uint16_t a) {
@@ -38,6 +40,7 @@ static void benchWrite(struct Bench* m, uint16_t a, uint8_t v) {
 #define M6809_BUS struct Bench
 #define M6809_READ(m, a) benchRead(m, a)
 #define M6809_WRITE(m, a, v) benchWrite(m, a, v)
+#define M6809_TIME(m, k) ((m)->times[(m)->timed++ & 3] = (k))
 #define M6809_IRQ(m) (m)->irq
 #define M6809_FIRQ(m) (m)->firq
 #include "m6809/m6809.inc"
@@ -417,7 +420,38 @@ static const struct {
 	{ 1, 4, 1 }, { 5, 8, 2 }, { -1, 2, 0 }, { 2, 5, 2 }, // n,PCR (8)  n,PCR (16)  (E)  [n] (non-indirect: notes)
 };
 
+// When an operand's bytes are on the bus: the first and second's cycles (0 for none), by the data book's
+// cycle-by-cycle table. A dead cycle follows the operand of a 16-bit add, subtract or compare; a
+// read-modify-write has one between its read and its write; TST has two after its read
+static void accessTimes(void) {
+	static const struct {
+		const char* name;
+		uint8_t code[4];
+		int cycles, first, second;
+	} t[] = {
+		{ "LDA <", { 0x96, 0x10 }, 4, 4, 0 }, { "STA <", { 0x97, 0x10 }, 4, 4, 0 }, { "STB >", { 0xF7, 0x20, 0x10 }, 5, 5, 0 },
+		{ "LDB ,X", { 0xE6, 0x84 }, 4, 4, 0 }, { "STA ,X+", { 0xA7, 0x80 }, 6, 6, 0 }, { "ADDA 5,X", { 0xAB, 0x05 }, 5, 5, 0 },
+		{ "LDD <", { 0xDC, 0x10 }, 5, 4, 5 }, { "STD <", { 0xDD, 0x10 }, 5, 4, 5 }, { "STX >", { 0xBF, 0x20, 0x10 }, 6, 5, 6 },
+		{ "STU ,X++", { 0xEF, 0x81 }, 8, 7, 8 }, { "STY <", { 0x10, 0x9F, 0x10 }, 6, 5, 6 }, { "LDS >", { 0x10, 0xFE, 0x20, 0x10 }, 7, 6, 7 },
+		{ "SUBD <", { 0x93, 0x10 }, 6, 4, 5 }, { "ADDD >", { 0xF3, 0x20, 0x10 }, 7, 5, 6 }, { "CMPX ,X", { 0xAC, 0x84 }, 6, 4, 5 },
+		{ "CMPY <", { 0x10, 0x9C, 0x10 }, 7, 5, 6 }, { "CMPU >", { 0x11, 0xB3, 0x20, 0x10 }, 8, 6, 7 },
+		{ "CLR <", { 0x0F, 0x10 }, 6, 4, 6 }, { "DEC <", { 0x0A, 0x10 }, 6, 4, 6 }, { "INC >", { 0x7C, 0x20, 0x10 }, 7, 5, 7 },
+		{ "COM ,X+", { 0x63, 0x80 }, 8, 6, 8 }, { "TST <", { 0x0D, 0x10 }, 6, 4, 0 }, { "TST >", { 0x7D, 0x20, 0x10 }, 7, 5, 0 },
+		{ "TST ,X", { 0x6D, 0x84 }, 6, 4, 0 }, { "LDA #", { 0x86, 0x10 }, 2, 0, 0 }, { "JSR <", { 0x9D, 0x10 }, 7, 0, 0 },
+	};
+	for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		load(0x1000, t[i].code, sizeof(t[i].code));
+		cpu.x = 0x3000;
+		cpu.s = 0x4000;
+		check(at(t[i].name, "cycles"), step(), t[i].cycles);
+		check(at(t[i].name, "accesses"), bench.timed, (t[i].first != 0) + (t[i].second != 0));
+		check(at(t[i].name, "first byte"), bench.times[0], t[i].first);
+		check(at(t[i].name, "second byte"), bench.times[1], t[i].second);
+	}
+}
+
 int main(void) {
+	accessTimes();
 	// The 8-bit arithmetic, logical and load instructions in their four forms, on A and on B. ADD and ADC
 	// set H from bit 3's carry, V when two inputs of one sign give the other, C from bit 7's carry.
 	alu8("ADD", 0x8B, 0x7C, 0x40, 0x00, 0xBC, N | V);

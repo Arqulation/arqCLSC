@@ -951,6 +951,18 @@ static inline uint8_t cartRead(const struct Vx* o, uint16_t a) {
 	return a < o->romSize ? o->rom[a] : 0xFF;
 }
 
+// The VIA run on to the cycle of the instruction the processor reads or writes it in. Most come in the
+// last, but a CLR's read two before its write, and a STD's bytes one after the other: the beam goes on
+// and off by those.
+static inline void viaTo(struct Vx* o) {
+	int const n = o->accessCycle - o->viaRan;
+	if (n > 0) {
+		vxViaRun(o, &o->m.via, n);
+		o->viaRan += n;
+		o->viaBase += n;
+	}
+}
+
 // The RAM at $C800-$CFFF (1K, twice), the VIA at $D000-$D7FF (its 16 registers over and over), both at
 // $D800-$DFFF (written together; read, the RAM's byte ANDed with the VIA's), the executive ROM at
 // $E000-$FFFF, and nothing (all ones) at $8000-$C7FF; a cartridge's RAM written where it has it
@@ -959,6 +971,7 @@ static inline uint8_t busRead(struct Vx* o, uint16_t a) {
 	if (a >= 0xE000) return o->bios[a - 0xE000];
 	if (a < 0xC800) return 0xFF;
 	if (a < 0xD000) return o->m.ram[a & 0x3FF];
+	viaTo(o);
 	uint8_t const v = vxViaRead(o, &o->m.via, a & 15);
 	return a < 0xD800 ? v : (uint8_t) (v & o->m.ram[a & 0x3FF]);
 }
@@ -970,13 +983,17 @@ static inline void busWrite(struct Vx* o, uint16_t a, uint8_t v) {
 	}
 	if (a < 0xC800 || a >= 0xE000) return;
 	if (a < 0xD000 || a >= 0xD800) o->m.ram[a & 0x3FF] = v;
-	if (a >= 0xD000) vxViaWrite(o, &o->m.via, a & 15, v);
+	if (a >= 0xD000) {
+		viaTo(o);
+		vxViaWrite(o, &o->m.via, a & 15, v);
+	}
 }
 
 #define M6809_NAME(x) vxCpu##x
 #define M6809_BUS struct Vx
 #define M6809_READ(m, a) busRead((m), (uint16_t) (a))
 #define M6809_WRITE(m, a, v) busWrite((m), (uint16_t) (a), (uint8_t) (v))
+#define M6809_TIME(m, k) ((m)->accessCycle = (k))
 #define M6809_IRQ(m) vxViaIrq(&(m)->m.via)
 #define M6809_FIRQ(m) ((m)->m.firq)
 #include "m6809/m6809.inc"
@@ -1060,8 +1077,9 @@ void vxRunFrame(struct Vx* o) {
 		o->followAlways;
 	while (m->cycle < VX_FRAME) {
 		o->viaBase = m->cycle;
+		o->accessCycle = o->viaRan = 0;
 		int const n = vxCpuStep(o, &m->cpu);
-		vxViaRun(o, &m->via, n);
+		vxViaRun(o, &m->via, n - o->viaRan);
 		m->cycle += n;
 		if (following) followStep(o, n);
 	}
@@ -1453,10 +1471,11 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 //     $FF; so read, the program takes a list from that RAM that never ends, copies it over its stack and
 //     runs off into the executive ROM's data once its title has gone. Here it has the 2K (cleared when
 //     loaded, kept in states; where else the board decodes it isn't known, so only there).
-// 14. The 6809 core doesn't say in which of an instruction's cycles it reads or writes, so the VIA takes
-//     each access at the instruction's first cycle and then runs through the instruction's cycles: its
-//     pins change up to a few cycles early, all by the same amount, so a line's length (timer 1 against
-//     RAMP) and its blanking (the shift register against RAMP) keep their timing.
+// 14. The VIA takes each access in the cycle of the instruction that the 6809 makes it in (M6809_TIME),
+//     having run on to there. Not all come equally late: a STA's is in its last cycle, a CLR reads two
+//     before it writes, a STD writes two registers a cycle apart. So a line's length and its blanking are
+//     to the cycle, and a DEC that turns the beam on finds the shift before it over. What an instruction
+//     pushes to the VIA, or an indirect address it reads from there, is taken with no more run.
 // 15. The light pen and the 3D imager plug into the second controller's outlet (GCE's owner's manuals:
 //     "the left outlet ... the same outlet used for a second control panel"); either one is chosen when
 //     the game loads (vxAccessoryFor by MAME's list: the three light pen cartridges and the four 3D ones)

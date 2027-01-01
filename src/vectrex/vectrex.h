@@ -156,6 +156,8 @@ struct Vx {
 	int soundFrames;
 	// The cycle the VIA's current run started at (not saved: set before each instruction)
 	int32_t viaBase;
+	// Within an instruction: the cycle of its next access to memory, and how many the VIA has run of it
+	int accessCycle, viaRan;
 	// What's in the first outlet (VX_CONTROLLER or VX_LIGHT_PEN) and the second (VX_CONTROLLER and the
 	// rest) and, for the imager, its disc (VX_DISC_*);
 	// whether the cartridge has a 1-Wire EEPROM on PB6, or RAM: over its whole 32K (MAME's "SRAM" header)

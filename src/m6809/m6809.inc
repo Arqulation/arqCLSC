@@ -11,6 +11,9 @@
 //   M6809_BUS                the type passed through to the bus (the machine)
 //   M6809_READ(m, a)         memory's byte at a (16 bits)
 //   M6809_WRITE(m, a, v)     memory's byte at a written
+//   M6809_TIME(m, k)         (optional) the byte an instruction reads or writes next is on the bus in its
+//                            k-th cycle (from 1). Said before each byte of an operand in memory; not for
+//                            the instruction's own bytes, the stacks, vectors or an indirect's pointer
 //   M6809_IRQ(m)             nonzero while IRQ is asserted (low)
 //   M6809_FIRQ(m)            nonzero while FIRQ is asserted (low)
 // and gets M6809_NAME(Step)(m, c), which runs one instruction, takes an interrupt or waits, and gives the
@@ -31,6 +34,10 @@
 // for the vector fetch (20 at the least). The free-running mode gives 1 a Step until a reset.
 
 #include <string.h>
+
+#ifndef M6809_TIME
+#define M6809_TIME(m, k) ((void) (k))
+#endif
 
 // The byte at the program counter, which then counts on
 static inline uint8_t M6809_NAME(Fetch)(M6809_BUS* m, struct M6809* c) {
@@ -57,6 +64,27 @@ static inline uint16_t M6809_NAME(Read16)(M6809_BUS* m, uint16_t a) {
 static inline void M6809_NAME(Write16)(M6809_BUS* m, uint16_t a, uint16_t v) {
 	M6809_WRITE(m, a, (uint8_t) (v >> 8));
 	M6809_WRITE(m, (uint16_t) (a + 1), (uint8_t) v);
+}
+
+// The same for an operand, its (first) byte in cycle k
+static inline uint8_t M6809_NAME(ReadAt)(M6809_BUS* m, uint16_t a, int k) {
+	M6809_TIME(m, k);
+	return M6809_NAME(Read)(m, a);
+}
+
+static inline uint16_t M6809_NAME(Read16At)(M6809_BUS* m, uint16_t a, int k) {
+	unsigned const high = M6809_NAME(ReadAt)(m, a, k);
+	return (uint16_t) (high << 8 | M6809_NAME(ReadAt)(m, (uint16_t) (a + 1), k + 1));
+}
+
+static inline void M6809_NAME(WriteAt)(M6809_BUS* m, uint16_t a, uint8_t v, int k) {
+	M6809_TIME(m, k);
+	M6809_WRITE(m, a, v);
+}
+
+static inline void M6809_NAME(Write16At)(M6809_BUS* m, uint16_t a, uint16_t v, int k) {
+	M6809_NAME(WriteAt)(m, a, (uint8_t) (v >> 8), k);
+	M6809_NAME(WriteAt)(m, (uint16_t) (a + 1), (uint8_t) v, k + 1);
 }
 
 static inline uint16_t M6809_NAME(D)(const struct M6809* c) {
@@ -566,54 +594,58 @@ static inline void M6809_NAME(SetRegister)(struct M6809* c, unsigned code, uint1
 		return 2; \
 	} \
 	case (base) + 0x10: { \
-		uint8_t const v = M6809_NAME(Read)(m, M6809_NAME(Direct)(m, c)); \
+		uint8_t const v = M6809_NAME(ReadAt)(m, M6809_NAME(Direct)(m, c), 4); \
 		statement; \
 		return 4; \
 	} \
 	case (base) + 0x20: { \
 		int cycles = 4; \
-		uint8_t const v = M6809_NAME(Read)(m, M6809_NAME(Indexed)(m, c, &cycles)); \
+		uint16_t const a = M6809_NAME(Indexed)(m, c, &cycles); \
+		uint8_t const v = M6809_NAME(ReadAt)(m, a, cycles); \
 		statement; \
 		return cycles; \
 	} \
 	case (base) + 0x30: { \
-		uint8_t const v = M6809_NAME(Read)(m, M6809_NAME(Fetch16)(m, c)); \
+		uint8_t const v = M6809_NAME(ReadAt)(m, M6809_NAME(Fetch16)(m, c), 5); \
 		statement; \
 		return 5; \
 	}
 
 // A 16-bit register instruction the same way, in n cycles immediate, n + 2 direct and indexed (plus the
-// postbyte's) and n + 3 extended
-#define M6809_FORMS16(base, n, statement) \
+// postbyte's) and n + 3 extended; the operand's bytes come last, but for dead cycles after them (1 to add,
+// subtract or compare, 0 to load)
+#define M6809_FORMS16(base, n, dead, statement) \
 	case (base): { \
 		uint16_t const v = M6809_NAME(Fetch16)(m, c); \
 		statement; \
 		return (n); \
 	} \
 	case (base) + 0x10: { \
-		uint16_t const v = M6809_NAME(Read16)(m, M6809_NAME(Direct)(m, c)); \
+		uint16_t const v = M6809_NAME(Read16At)(m, M6809_NAME(Direct)(m, c), (n) + 1 - (dead)); \
 		statement; \
 		return (n) + 2; \
 	} \
 	case (base) + 0x20: { \
 		int cycles = (n) + 2; \
-		uint16_t const v = M6809_NAME(Read16)(m, M6809_NAME(Indexed)(m, c, &cycles)); \
+		uint16_t const a = M6809_NAME(Indexed)(m, c, &cycles); \
+		uint16_t const v = M6809_NAME(Read16At)(m, a, cycles - 1 - (dead)); \
 		statement; \
 		return cycles; \
 	} \
 	case (base) + 0x30: { \
-		uint16_t const v = M6809_NAME(Read16)(m, M6809_NAME(Fetch16)(m, c)); \
+		uint16_t const v = M6809_NAME(Read16At)(m, M6809_NAME(Fetch16)(m, c), (n) + 2 - (dead)); \
 		statement; \
 		return (n) + 3; \
 	}
 
 // A store or JSR: direct, indexed and extended at base + 10, + 20 and + 30, in n, n (plus the postbyte's)
-// and n + 1 cycles; a is the address
+// and n + 1 cycles; a is the address, and cycles how many (a store's last is its last byte's)
 #define M6809_ADDRESSES(base, n, statement) \
 	case (base) + 0x10: { \
+		int const cycles = (n); \
 		uint16_t const a = M6809_NAME(Direct)(m, c); \
 		statement; \
-		return (n); \
+		return cycles; \
 	} \
 	case (base) + 0x20: { \
 		int cycles = (n); \
@@ -622,19 +654,20 @@ static inline void M6809_NAME(SetRegister)(struct M6809* c, unsigned code, uint1
 		return cycles; \
 	} \
 	case (base) + 0x30: { \
+		int const cycles = (n) + 1; \
 		uint16_t const a = M6809_NAME(Fetch16)(m, c); \
 		statement; \
-		return (n) + 1; \
+		return cycles; \
 	}
 
 // A read-modify-write instruction: memory at a direct (low), indexed (60 + low) and extended (70 + low)
-// address in 6, 6 (plus the postbyte's) and 7 cycles, read and then written; A (40 + low) and B (50 + low)
-// in 2
+// address in 6, 6 (plus the postbyte's) and 7 cycles, read two before the last and written in the last; A
+// (40 + low) and B (50 + low) in 2
 #define M6809_MODIFY(low, operation) \
 	case (low): { \
 		uint16_t const a = M6809_NAME(Direct)(m, c); \
-		uint8_t const v = operation(c, M6809_NAME(Read)(m, a)); \
-		M6809_WRITE(m, a, v); \
+		uint8_t const v = operation(c, M6809_NAME(ReadAt)(m, a, 4)); \
+		M6809_NAME(WriteAt)(m, a, v, 6); \
 		return 6; \
 	} \
 	case 0x40 + (low): \
@@ -646,14 +679,14 @@ static inline void M6809_NAME(SetRegister)(struct M6809* c, unsigned code, uint1
 	case 0x60 + (low): { \
 		int cycles = 6; \
 		uint16_t const a = M6809_NAME(Indexed)(m, c, &cycles); \
-		uint8_t const v = operation(c, M6809_NAME(Read)(m, a)); \
-		M6809_WRITE(m, a, v); \
+		uint8_t const v = operation(c, M6809_NAME(ReadAt)(m, a, cycles - 2)); \
+		M6809_NAME(WriteAt)(m, a, v, cycles); \
 		return cycles; \
 	} \
 	case 0x70 + (low): { \
 		uint16_t const a = M6809_NAME(Fetch16)(m, c); \
-		uint8_t const v = operation(c, M6809_NAME(Read)(m, a)); \
-		M6809_WRITE(m, a, v); \
+		uint8_t const v = operation(c, M6809_NAME(ReadAt)(m, a, 5)); \
+		M6809_NAME(WriteAt)(m, a, v, 7); \
 		return 7; \
 	}
 
@@ -705,15 +738,15 @@ static int M6809_NAME(Page2)(M6809_BUS* m, struct M6809* c, unsigned op) {
 		M6809_NAME(StackEntire)(m, c);
 		M6809_NAME(Vector)(m, c, 0xFFF4, 0);
 		return 20;
-	M6809_FORMS16(0x83, 5, M6809_NAME(Sub16)(c, M6809_NAME(D)(c), v)) // CMPD
-	M6809_FORMS16(0x8C, 5, M6809_NAME(Sub16)(c, c->y, v)) // CMPY
-	M6809_FORMS16(0x8E, 4, c->y = M6809_NAME(Logic16)(c, v)) // LDY
+	M6809_FORMS16(0x83, 5, 1, M6809_NAME(Sub16)(c, M6809_NAME(D)(c), v)) // CMPD
+	M6809_FORMS16(0x8C, 5, 1, M6809_NAME(Sub16)(c, c->y, v)) // CMPY
+	M6809_FORMS16(0x8E, 4, 0, c->y = M6809_NAME(Logic16)(c, v)) // LDY
 	case 0x8F: return 1 + M6809_NAME(StoreImmediate16)(m, c, c->y); // undocumented
-	M6809_ADDRESSES(0x8F, 6, M6809_NAME(Write16)(m, a, M6809_NAME(Logic16)(c, c->y))) // STY
-	M6809_FORMS16(0xC3, 5, M6809_NAME(Add16)(c, M6809_NAME(D)(c), v)) // undocumented: ADDD's flags only
-	M6809_FORMS16(0xCE, 4, c->s = M6809_NAME(Logic16)(c, v); c->nmiArmed = true) // LDS
+	M6809_ADDRESSES(0x8F, 6, M6809_NAME(Write16At)(m, a, M6809_NAME(Logic16)(c, c->y), cycles - 1)) // STY
+	M6809_FORMS16(0xC3, 5, 1, M6809_NAME(Add16)(c, M6809_NAME(D)(c), v)) // undocumented: ADDD's flags only
+	M6809_FORMS16(0xCE, 4, 0, c->s = M6809_NAME(Logic16)(c, v); c->nmiArmed = true) // LDS
 	case 0xCF: return 1 + M6809_NAME(StoreImmediate16)(m, c, c->s); // undocumented
-	M6809_ADDRESSES(0xCF, 6, M6809_NAME(Write16)(m, a, M6809_NAME(Logic16)(c, c->s))) // STS
+	M6809_ADDRESSES(0xCF, 6, M6809_NAME(Write16At)(m, a, M6809_NAME(Logic16)(c, c->s), cycles - 1)) // STS
 	default:
 		return -1 - (int) op;
 	}
@@ -733,9 +766,9 @@ static int M6809_NAME(Page3)(M6809_BUS* m, struct M6809* c, unsigned op) {
 		M6809_NAME(StackEntire)(m, c);
 		M6809_NAME(Vector)(m, c, 0xFFF2, 0);
 		return 20;
-	M6809_FORMS16(0x83, 5, M6809_NAME(Sub16)(c, c->u, v)) // CMPU
-	M6809_FORMS16(0x8C, 5, M6809_NAME(Sub16)(c, c->s, v)) // CMPS
-	M6809_FORMS16(0xC3, 5, M6809_NAME(Add16)(c, c->u, v)) // undocumented: U added, the flags only
+	M6809_FORMS16(0x83, 5, 1, M6809_NAME(Sub16)(c, c->u, v)) // CMPU
+	M6809_FORMS16(0x8C, 5, 1, M6809_NAME(Sub16)(c, c->s, v)) // CMPS
+	M6809_FORMS16(0xC3, 5, 1, M6809_NAME(Add16)(c, c->u, v)) // undocumented: U added, the flags only
 	default:
 		return -1 - (int) op;
 	}
@@ -760,7 +793,7 @@ static inline int M6809_NAME(Execute)(M6809_BUS* m, struct M6809* c, unsigned op
 	M6809_MODIFY(0x0C, M6809_NAME(Inc8)) // INC
 	M6809_MODIFY(0x0F, M6809_NAME(Clr8)) // CLR: memory read, then 0 written
 	case 0x0D: // TST: memory read, not written
-		M6809_NAME(Logic8)(c, M6809_NAME(Read)(m, M6809_NAME(Direct)(m, c)));
+		M6809_NAME(Logic8)(c, M6809_NAME(ReadAt)(m, M6809_NAME(Direct)(m, c), 4));
 		return 6;
 	case 0x4D:
 		M6809_NAME(Logic8)(c, c->a);
@@ -770,11 +803,12 @@ static inline int M6809_NAME(Execute)(M6809_BUS* m, struct M6809* c, unsigned op
 		return 2;
 	case 0x6D: {
 		int cycles = 6;
-		M6809_NAME(Logic8)(c, M6809_NAME(Read)(m, M6809_NAME(Indexed)(m, c, &cycles)));
+		uint16_t const a = M6809_NAME(Indexed)(m, c, &cycles);
+		M6809_NAME(Logic8)(c, M6809_NAME(ReadAt)(m, a, cycles - 2));
 		return cycles;
 	}
 	case 0x7D:
-		M6809_NAME(Logic8)(c, M6809_NAME(Read)(m, M6809_NAME(Fetch16)(m, c)));
+		M6809_NAME(Logic8)(c, M6809_NAME(ReadAt)(m, M6809_NAME(Fetch16)(m, c), 5));
 		return 7;
 	case 0x0E: // JMP
 		c->pc = M6809_NAME(Direct)(m, c);
@@ -947,44 +981,44 @@ static inline int M6809_NAME(Execute)(M6809_BUS* m, struct M6809* c, unsigned op
 	M6809_FORMS8(0x80, c->a = M6809_NAME(Sub8)(c, c->a, v, 0)) // SUBA
 	M6809_FORMS8(0x81, M6809_NAME(Sub8)(c, c->a, v, 0)) // CMPA
 	M6809_FORMS8(0x82, c->a = M6809_NAME(Sub8)(c, c->a, v, c->cc & M6809_C)) // SBCA
-	M6809_FORMS16(0x83, 4, M6809_NAME(SetD)(c, M6809_NAME(Sub16)(c, M6809_NAME(D)(c), v))) // SUBD
+	M6809_FORMS16(0x83, 4, 1, M6809_NAME(SetD)(c, M6809_NAME(Sub16)(c, M6809_NAME(D)(c), v))) // SUBD
 	M6809_FORMS8(0x84, c->a = M6809_NAME(Logic8)(c, c->a & v)) // ANDA
 	M6809_FORMS8(0x85, M6809_NAME(Logic8)(c, c->a & v)) // BITA
 	M6809_FORMS8(0x86, c->a = M6809_NAME(Logic8)(c, v)) // LDA
 	case 0x87: return M6809_NAME(StoreImmediate8)(m, c, c->a); // undocumented
-	M6809_ADDRESSES(0x87, 4, M6809_WRITE(m, a, M6809_NAME(Logic8)(c, c->a))) // STA
+	M6809_ADDRESSES(0x87, 4, M6809_NAME(WriteAt)(m, a, M6809_NAME(Logic8)(c, c->a), cycles)) // STA
 	M6809_FORMS8(0x88, c->a = M6809_NAME(Logic8)(c, c->a ^ v)) // EORA
 	M6809_FORMS8(0x89, c->a = M6809_NAME(Add8)(c, c->a, v, c->cc & M6809_C)) // ADCA
 	M6809_FORMS8(0x8A, c->a = M6809_NAME(Logic8)(c, c->a | v)) // ORA
 	M6809_FORMS8(0x8B, c->a = M6809_NAME(Add8)(c, c->a, v, 0)) // ADDA
-	M6809_FORMS16(0x8C, 4, M6809_NAME(Sub16)(c, c->x, v)) // CMPX
+	M6809_FORMS16(0x8C, 4, 1, M6809_NAME(Sub16)(c, c->x, v)) // CMPX
 	case 0x8D: { // BSR
 		uint8_t const offset = M6809_NAME(Fetch)(m, c);
 		M6809_NAME(Call)(m, c, (uint16_t) (c->pc + M6809_NAME(Signed)(offset)));
 		return 7;
 	}
 	M6809_ADDRESSES(0x8D, 7, M6809_NAME(Call)(m, c, a)) // JSR
-	M6809_FORMS16(0x8E, 3, c->x = M6809_NAME(Logic16)(c, v)) // LDX
+	M6809_FORMS16(0x8E, 3, 0, c->x = M6809_NAME(Logic16)(c, v)) // LDX
 	case 0x8F: return M6809_NAME(StoreImmediate16)(m, c, c->x); // undocumented
-	M6809_ADDRESSES(0x8F, 5, M6809_NAME(Write16)(m, a, M6809_NAME(Logic16)(c, c->x))) // STX
+	M6809_ADDRESSES(0x8F, 5, M6809_NAME(Write16At)(m, a, M6809_NAME(Logic16)(c, c->x), cycles - 1)) // STX
 	M6809_FORMS8(0xC0, c->b = M6809_NAME(Sub8)(c, c->b, v, 0)) // SUBB
 	M6809_FORMS8(0xC1, M6809_NAME(Sub8)(c, c->b, v, 0)) // CMPB
 	M6809_FORMS8(0xC2, c->b = M6809_NAME(Sub8)(c, c->b, v, c->cc & M6809_C)) // SBCB
-	M6809_FORMS16(0xC3, 4, M6809_NAME(SetD)(c, M6809_NAME(Add16)(c, M6809_NAME(D)(c), v))) // ADDD
+	M6809_FORMS16(0xC3, 4, 1, M6809_NAME(SetD)(c, M6809_NAME(Add16)(c, M6809_NAME(D)(c), v))) // ADDD
 	M6809_FORMS8(0xC4, c->b = M6809_NAME(Logic8)(c, c->b & v)) // ANDB
 	M6809_FORMS8(0xC5, M6809_NAME(Logic8)(c, c->b & v)) // BITB
 	M6809_FORMS8(0xC6, c->b = M6809_NAME(Logic8)(c, v)) // LDB
 	case 0xC7: return M6809_NAME(StoreImmediate8)(m, c, c->b); // undocumented
-	M6809_ADDRESSES(0xC7, 4, M6809_WRITE(m, a, M6809_NAME(Logic8)(c, c->b))) // STB
+	M6809_ADDRESSES(0xC7, 4, M6809_NAME(WriteAt)(m, a, M6809_NAME(Logic8)(c, c->b), cycles)) // STB
 	M6809_FORMS8(0xC8, c->b = M6809_NAME(Logic8)(c, c->b ^ v)) // EORB
 	M6809_FORMS8(0xC9, c->b = M6809_NAME(Add8)(c, c->b, v, c->cc & M6809_C)) // ADCB
 	M6809_FORMS8(0xCA, c->b = M6809_NAME(Logic8)(c, c->b | v)) // ORB
 	M6809_FORMS8(0xCB, c->b = M6809_NAME(Add8)(c, c->b, v, 0)) // ADDB
-	M6809_FORMS16(0xCC, 3, M6809_NAME(SetD)(c, M6809_NAME(Logic16)(c, v))) // LDD
-	M6809_ADDRESSES(0xCD, 5, M6809_NAME(Write16)(m, a, M6809_NAME(Logic16)(c, M6809_NAME(D)(c)))) // STD
-	M6809_FORMS16(0xCE, 3, c->u = M6809_NAME(Logic16)(c, v)) // LDU
+	M6809_FORMS16(0xCC, 3, 0, M6809_NAME(SetD)(c, M6809_NAME(Logic16)(c, v))) // LDD
+	M6809_ADDRESSES(0xCD, 5, M6809_NAME(Write16At)(m, a, M6809_NAME(Logic16)(c, M6809_NAME(D)(c)), cycles - 1)) // STD
+	M6809_FORMS16(0xCE, 3, 0, c->u = M6809_NAME(Logic16)(c, v)) // LDU
 	case 0xCF: return M6809_NAME(StoreImmediate16)(m, c, c->u); // undocumented
-	M6809_ADDRESSES(0xCF, 5, M6809_NAME(Write16)(m, a, M6809_NAME(Logic16)(c, c->u))) // STU
+	M6809_ADDRESSES(0xCF, 5, M6809_NAME(Write16At)(m, a, M6809_NAME(Logic16)(c, c->u), cycles - 1)) // STU
 	default:
 		break;
 	}
