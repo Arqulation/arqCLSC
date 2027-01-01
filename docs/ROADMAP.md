@@ -5,8 +5,8 @@ in detail what each console lacks; this file says what's to be done about it.
 
 ## Where it stands
 
-Version 1.0 was released on 2026-12-18, 1.1 on 2026-12-24, 1.2 on 2026-12-26 and 1.2.1
-on 2026-12-29. Every console planned is in:
+Version 1.0 was released on 2026-12-18, 1.1 on 2026-12-24, 1.2 on 2026-12-26, 1.2.1 on
+2026-12-29 and 1.2.2 on 2027-01-01. Every console planned is in:
 
 - **Intellivision:** with the ECS, the Intellivoice, the JLP board, the Keyboard Component, the LTO
   Flash's mapper, the Intellivision II, Sears's Super Video Arcade and the TutorVision.
@@ -32,14 +32,15 @@ ran 3000 frames each on x86-64, 64-bit ARM and under the sanitizers:
 - the sanitizers found nothing.
 
 Before 1.1 and 1.2 the same games gave the release before's picture and sound on x86-64 and 64-bit ARM.
+Before 1.2.2 they did too, but for 34 Vectrex games, which its timing correction changed.
 
 ## 1. Before the next release
 
-- The Android cores and the Android app tried on a device. 1.0's to 1.2's were built, and the
-  app's package checked, but not run.
+- The Android cores tried on a device, in RetroArch. The app has been, on an Anbernic RG477M, but
+  with its buttons pressed by a program and not by hand.
 - An achievement unlocked in the app with a real account. The core's own have been, in RetroArch, with
   an Elektor program.
-- The same library sweep, on every build, against 1.2.1's pictures and sound (the kit and its
+- The same library sweep, on every build, against 1.2.2's pictures and sound (the kit and its
   scripts are kept outside the repository).
 
 ## 2. Waiting on a dump
