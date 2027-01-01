@@ -914,7 +914,11 @@ static void oskTell(void) {
 	} else {
 		told = OSK_TOLD_MOST;
 	}
-	struct retro_message message = { "On-screen keyboard: press L2 + R2 (Select closes it)", 300 };
+	// Our own app, which alone has a cache folder to give, opens it from its menu too, and may have no pad at all
+	const char* cache = NULL;
+	bool const app = environ_cb(ARQ_ENVIRONMENT_GET_CACHE_DIRECTORY, &cache) && cache && cache[0];
+	struct retro_message message = { app ? "Menu: On-Screen Keyboard"
+		: "On-screen keyboard: press L2 + R2 (Select closes it)", 300 };
 	environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
 }
 

@@ -561,8 +561,8 @@ For playing on a handheld without a keyboard, each console's keypads, keyboard o
 drawn over the bottom of the picture, laid out as the console has them, and played with controller 1.
 L2 and R2 pressed together open it on every console, and so does a button of its own where the console
 leaves one free (On-Screen Keyboard set to On (Only L2 + R2) leaves that button out). Select closes it.
-The first three games started that have one say so (counted in the save folder's
-`arq_clsc_keyboard_hint.txt`; delete it to be told again):
+In the standalone app, Menu: On-Screen Keyboard opens it too. The first three games started that have
+one say how (counted in the save folder's `arq_clsc_keyboard_hint.txt`; delete it to be told again):
 
 | Console | Also opens with | What it shows |
 | --- | --- | --- |
