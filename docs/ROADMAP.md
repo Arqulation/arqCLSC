@@ -39,7 +39,7 @@ Before 1.1 and 1.2 the same games gave the release before's picture and sound on
   app's package checked, but not run.
 - An achievement unlocked in the app with a real account. The core's own have been, in RetroArch, with
   an Elektor program.
-- The same library sweep, on every build, against 1.2's pictures and sound (the kit and its
+- The same library sweep, on every build, against 1.2.1's pictures and sound (the kit and its
   scripts are kept outside the repository).
 
 ## 2. Waiting on a dump

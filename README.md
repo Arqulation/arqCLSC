@@ -324,9 +324,10 @@ Cassette Vision (with its European version); more consoles of its time are to fo
     (the one with a narrow red for the 3D version of the built-in game). The picture is one eye's, a
     red-cyan anaglyph or both side by side (3D Imager View).
   - The light pen, plugged in for the three games made for it (known by their CRCs), on the mouse,
-    the touchscreen or a light gun: it sees the beam pass under it as the real one does. It can go in the
-    first controller port instead (Controller Port 1), where it pulls the line the schematic wires to
-    the 6809's FIRQ, as MAME has it.
+    the touchscreen or a light gun: it sees the beam pass under it as the real one does. It goes in the
+    first controller port for GCE's prototype that reads it there (MAME's `enginean`), or by choice
+    (Controller Port 1), and pulls the line the schematic wires to the 6809's FIRQ. The first
+    controller's fourth button pulls the same line.
   - Cartridges with RAM: MAME's `vec_sram` (a cartridge whose header says `SRAM` where the year goes),
     and the 2K at $2000 that GCE's animation cartridge for the light pen keeps its drawings in (MAME's
     list has it as ROM alone, and it then crashes once its title has gone); homebrew cartridges with a
@@ -650,7 +651,7 @@ rewind and netplay see the same.
 | | Keyboard Position | Bottom, Top (where on the picture the on-screen keyboard opens) |
 | | Left Stick as D-Pad | On, Off (off, the game ignores the left stick; not shown for the consoles that use the stick itself: the Intellivision, Arcadia 2001, VC 4000, Elektor, Vectrex and Cassette Vision) |
 | | Swap Controllers (Odyssey²) | Off, On |
-| | Controller Port 1 (Vectrex) | Controller, Light Pen (the pen here answers through FIRQ; no game of GCE's was made for it; applies on restart) |
+| | Controller Port 1 (Vectrex) | Auto, Controller, Light Pen (Auto: the light pen for the cartridge made for one here, else a controller; applies on restart) |
 | | Controller Port 2 (Vectrex) | Auto, Controller, Light Pen, 3D Imager, Speech (VecVoice) (Auto: the light pen, the 3D Imager or the speech add-on for the games made for them, else a controller; applies on restart) |
 | Input: Light Guns and Mice | Light Pen (Vectrex) | Pointer, Light Gun |
 | | Light Pen Crosshair (Vectrex) | On, Off |
@@ -1074,11 +1075,8 @@ says which files the table knows.
 - Vectrex: GCE documented neither the 3D Imager's motor nor which line drives it. IO6 drives it here,
   as in MAME (a maker of replica imagers wires IO5, which the games drive the same way), and how fast
   it spins up is a guess that lets the games bring it into step within three seconds. The light pen's
-  reach (3 pixels) and how long it keeps seeing the beam after it passes (10 µs) are guesses too. No
-  game is known that wants the pen in the first port, so it was checked only with a test program. A
-  controller's fourth button in the first port doesn't drive FIRQ, though the schematic wires it there,
-  as no game here unmasks FIRQ but a prototype test cartridge. Whether a RAM cartridge
-  kept its RAM with a battery isn't known, so it doesn't. No overlays come with the core: the picture
+  reach (3 pixels) and how long it keeps seeing the beam after it passes (10 µs) are guesses too. Whether
+  a RAM cartridge kept its RAM with a battery isn't known, so it doesn't. No overlays come with the core: the picture
   is white on black until one is given. The screen has no frame of its own: the console runs on without
   a break, each game pacing its refresh with the VIA's timer 2 at the period it sets (some set 45,000
   or 49,152 cycles rather than the executive's 30,000, and run at that speed), and a frame here is the

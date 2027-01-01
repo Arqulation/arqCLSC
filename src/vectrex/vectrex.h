@@ -89,7 +89,8 @@ struct VxMachine {
 	// The beam's changes still to come, in time order
 	struct VxEvent events[VX_EVENTS];
 	uint8_t eventHead, eventCount;
-	// The 6809's FIRQ, held while the PSG's IO3 is low with the light pen in the first outlet
+	// The 6809's FIRQ, held while the PSG's IO3 is low: by the first controller's fourth button, or the
+	// light pen in its outlet
 	uint8_t firq;
 	uint8_t pad;
 	// The sound: the time the PSG has run to (cycles), the steps in the sample being made and their sum,
@@ -198,6 +199,8 @@ bool vxKnows(const uint8_t* rom, size_t size);
 // What a game wants in the second outlet (VX_CONTROLLER for most; VX_SPEECH for the two known to speak
 // through the speech add-on), and the imager's disc for it
 unsigned vxAccessoryFor(const uint8_t* rom, size_t size);
+// The same for the first outlet: VX_LIGHT_PEN for the one cartridge that reads it there
+unsigned vxFirstFor(const uint8_t* rom, size_t size);
 unsigned vxDiscFor(const uint8_t* rom, size_t size);
 // False for an executive ROM that isn't 8K or a cartridge over 64K; both are copied. No cartridge (size
 // 0) leaves the executive's own game.

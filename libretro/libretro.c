@@ -306,10 +306,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"games played with it.",
 		NULL, "input", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 	{ "arq_clsc_vx_port1", "Controller Port 1", NULL,
-		"What's plugged into the first controller port: a controller, or a light pen for homebrew made for one "
-		"there (GCE's own pen games use port 2). With the pen here, port 2 can't have a pen too, and "
+		"What's plugged into the first controller port. Auto: the light pen for the cartridge made for one there, "
+		"else a controller (most pen games use port 2). With the pen here, port 2 can't have a pen too, and "
 		"controller 1 plays port 2's controller. Applies on Restart.",
-		NULL, "input", { { "controller", "Controller" }, { "pen", "Light Pen" }, { NULL, NULL } }, "controller" },
+		NULL, "input", { { "auto", "Auto" }, { "controller", "Controller" }, { "pen", "Light Pen" }, { NULL, NULL } },
+		"auto" },
 	{ "arq_clsc_vx_port2", "Controller Port 2", NULL,
 		"What's plugged into the second controller's port. Auto: the light pen, the 3D imager or the speech "
 		"add-on for the games made for them, else a controller. Speech: homebrew's VecVoice, an SP0256-AL2 "
@@ -5516,6 +5517,10 @@ bool retro_load_game(const struct retro_game_info* game) {
 			: optionIs(environ_cb, "arq_clsc_vx_port2", "pen") ? VX_LIGHT_PEN
 			: optionIs(environ_cb, "arq_clsc_vx_port2", "imager") ? VX_IMAGER
 			: optionIs(environ_cb, "arq_clsc_vx_port2", "speech") ? VX_SPEECH : vxAccessoryFor(data, size);
+		// The first port's: a pen chosen for the second stays there
+		unsigned const port1 = optionIs(environ_cb, "arq_clsc_vx_port1", "pen") ? VX_LIGHT_PEN
+			: optionIs(environ_cb, "arq_clsc_vx_port1", "controller") || port2 == VX_LIGHT_PEN ? VX_CONTROLLER
+			: vxFirstFor(data, size);
 		unsigned const disc = vxDiscFor(data, size);
 		free(unpacked);
 		unpacked = NULL;
@@ -5543,7 +5548,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 			}
 			free(speechRom);
 		}
-		vxPlugFirst(&vx, optionIs(environ_cb, "arq_clsc_vx_port1", "pen") ? VX_LIGHT_PEN : VX_CONTROLLER);
+		vxPlugFirst(&vx, port1);
 		free(vxGamePath);
 		vxGamePath = game->path ? strdup(game->path) : NULL;
 		vxScale = vxOptionNumber("arq_clsc_vx_resolution", 1);

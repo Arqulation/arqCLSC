@@ -119,6 +119,11 @@ unsigned vxAccessoryFor(const uint8_t* rom, size_t size) {
 	return VX_CONTROLLER;
 }
 
+unsigned vxFirstFor(const uint8_t* rom, size_t size) {
+	// MAME's enginean, GCE's prototype: its menu is picked from with the pen, through FIRQ
+	return size && (uint32_t) crc32(0, rom, (uInt) size) == 0xFE9A501A ? VX_LIGHT_PEN : VX_CONTROLLER;
+}
+
 unsigned vxDiscFor(const uint8_t* rom, size_t size) {
 	if (!size) return VX_DISC_EVEN;
 	uint32_t const crc = (uint32_t) crc32(0, rom, (uInt) size);
@@ -1066,6 +1071,8 @@ void vxRunFrame(struct Vx* o) {
 	o->soundFrames = 0;
 	fade(o);
 	o->viaBase = m->cycle;
+	// The disc's colour now: a state doesn't hold the last one followed, which the first instruction draws in
+	if (o->port2 == VX_IMAGER) o->ink = discInk(o);
 	if (o->port2 == VX_CONTROLLER) {
 		// CA1 follows the PSG's IO7, the second controller's fourth button
 		vxViaInCa1(o, &m->via, (o->buttons[1] & VX_BUTTON4) ? 0 : 1);
@@ -1073,6 +1080,8 @@ void vxRunFrame(struct Vx* o) {
 		m->penLit = 0;
 	}
 	if (o->port1 == VX_LIGHT_PEN && !o->penDown) m->penLit = 0;
+	// The PSG's IO3, the first controller's fourth button, is FIRQ (the pen's is followed in followStep)
+	if (o->port1 == VX_CONTROLLER) m->firq = (o->buttons[0] & VX_BUTTON4) != 0;
 	bool const following = o->port2 == VX_LIGHT_PEN || o->port2 == VX_IMAGER || o->port1 != VX_CONTROLLER ||
 		o->followAlways;
 	while (m->cycle < VX_FRAME) {
@@ -1450,9 +1459,8 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 //    ones), so runs repeat.
 // 10. CA1 is the PSG's IO7 line (GCE's logic board schematic: VIA pin 40 to IO7, with a 3.3K pull-up),
 //     which the second controller's fourth button pulls low; with a controller there, CA1 is set from
-//     the button once a frame. The schematic also wires IO3 (the first controller's fourth button) to the
-//     6809's FIRQ; that's followed only with the light pen in the first outlet (note 16), not for the
-//     button, as no game here unmasks FIRQ but a prototype test cartridge.
+//     the button once a frame. The schematic wires IO3, the first controller's fourth button, to the
+//     6809's FIRQ the same way, set once a frame too (or by the light pen there, note 16).
 // 11. The picture: lines and spots drawn into 360 by 480 grey levels, each pixel the brighter of what it
 //     held and what the beam gives it: the brightness (Z) times the time the beam spends on the pixel,
 //     saturating and through a square root (brightness()); each frame the picture fades by a quarter, a
@@ -1489,10 +1497,11 @@ bool vxLoadState(struct Vx* o, const uint8_t* in, size_t size) {
 //     only as it passes: a lit line or spot within 3 pixels of where the pen is held, IO7 staying low
 //     10 us after (a guess at the phosphor's glow and the pen's response; GCE gives neither). The pen
 //     sees the beam whatever its brightness. MAME pulses CA1 when the beam comes near (or FIRQ for a pen
-//     in the first outlet). The pen in the first outlet (an option; GCE made no game for it, its manuals
-//     putting the pen in the second) pulls IO3 low the same way, with IO0-IO2 pulled up: IO3, as the PSG
-//     drives it and the pen pulls it, is FIRQ, a level as the schematic wires it (MAME pulses it once as
-//     the beam reaches the pen). Checked with a test program of a few lines that counts its FIRQs.
+//     in the first outlet). The pen in the first outlet (an option, and plugged in there for the one
+//     cartridge that wants it, a prototype of GCE's: vxFirstFor; GCE's manuals put the pen in the second)
+//     pulls IO3 low the same way, with IO0-IO2 pulled up: IO3, as the PSG drives it and the pen pulls it,
+//     is FIRQ, a level as the schematic wires it (MAME pulses it once as the beam reaches the pen).
+//     Checked with that cartridge's menu, and a test program of a few lines that counts its FIRQs.
 // 17. The 3D imager: a disc, half black and half three colours, spun by a motor in front of the eyes, which
 //     are on opposite sides of the hub, so the coloured half passes one eye while the black covers the
 //     other. An index mark holds IO7 low as it passes. The games measure each turn with timer 2 against
