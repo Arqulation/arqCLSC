@@ -36,8 +36,9 @@ Before 1.2.2 they did too, but for 34 Vectrex games, which its timing correction
 
 ## 1. Before the next release
 
-- The Android cores tried on a device, in RetroArch. The app has been, on an Anbernic RG477M, but
-  with its buttons pressed by a program and not by hand.
+- The Android app's buttons pressed by hand. The app and the 64-bit ARM core, in RetroArch, have
+  been tried on an Anbernic RG477M, with a program pressing the buttons. The other two Android cores
+  haven't been run on a device.
 - An achievement unlocked in the app with a real account. The core's own have been, in RetroArch, with
   an Elektor program.
 - The same library sweep, on every build, against 1.2.2's pictures and sound (the kit and its
