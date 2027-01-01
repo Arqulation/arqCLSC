@@ -940,7 +940,7 @@ static uint8_t portBIn(const struct Vx* o) {
 #define M6522_PORT_B_OUT(m, v, at) portBOut((m), (v), (at))
 #define M6522_CA2_OUT(m, l, at) ca2Out((m), (l), (at))
 #define M6522_CB2_OUT(m, l, at) cb2Out((m), (l), (at))
-#include "m6522/m6522.inc"
+#include "m6522.inc"
 
 // --- The bus
 

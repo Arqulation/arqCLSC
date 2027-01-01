@@ -54,7 +54,7 @@ add_subdirectory(arqulators)
 
 add_library(arq_clsc STATIC ${CORE_SOURCES})
 target_include_directories(arq_clsc PUBLIC src)
-target_link_libraries(arq_clsc PUBLIC arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 arqulators-z80 arqulators-m6502 ZLIB::ZLIB m)
+target_link_libraries(arq_clsc PUBLIC arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 arqulators-z80 arqulators-m6502 arqulators-m6522 ZLIB::ZLIB m)
 target_compile_options(arq_clsc PRIVATE -O3 -falign-functions=64)
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo)
@@ -112,7 +112,7 @@ target_link_libraries(intvtest arq_clsc m)
 add_executable(clsctrace tests/clscrun.c ${CORE_SOURCES})
 target_include_directories(clsctrace PRIVATE src)
 target_compile_definitions(clsctrace PRIVATE INTV_TRACE=intvTrace INTV_GROM_HIGH=0xFF00 CP1610_SWD_LOW)
-target_link_libraries(clsctrace arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 arqulators-z80 arqulators-m6502 ZLIB::ZLIB m)
+target_link_libraries(clsctrace arqulators-ay8910 arqulators-sp0256 arqulators-mcs48 arqulators-z80 arqulators-m6502 arqulators-m6522 ZLIB::ZLIB m)
 target_compile_options(clsctrace PRIVATE -O2)
 
 # The libretro core, with Arqulators' libretro pieces (core options) and RetroArch's archive reading for

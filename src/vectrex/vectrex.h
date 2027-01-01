@@ -5,7 +5,7 @@
 #define ARQCLSC_VECTREX_H
 
 #include "ay8910.h"
-#include "m6522/m6522.h"
+#include "m6522.h"
 #include "m6809/m6809.h"
 #include "sp0256.h"
 #include <stdbool.h>

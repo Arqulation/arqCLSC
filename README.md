@@ -306,9 +306,10 @@ Cassette Vision (with its European version); more consoles of its time are to fo
 - Vectrex games (`.vec`, `.bin`, `.gam`; known by the CRCs of MAME's list, the `g GCE` every cartridge
   starts with, or a folder or name that says `vectrex`); its executive ROM goes in the system folder:
   MAME's `vectrex.zip`, or `exec_rom.bin` loose:
-  - The 6809 (written from Motorola's data sheets) at 1.5 MHz; the 6522 VIA (from Rockwell's data
-    sheet) with its two timers, its shift register's eight modes, its ports' latches and its control
-    lines' handshakes; the AY-3-8912 (Arqulators' shared `snd/ay8910`) reading the buttons.
+  - The 6809 (written from Motorola's data sheets) at 1.5 MHz; the 6522 VIA (Arqulators' shared
+    `io/m6522`, from Rockwell's data sheet and a real chip's measured timing) with its two timers, its
+    shift register's eight modes, its ports' latches and its control lines' handshakes; the AY-3-8912
+    (Arqulators' shared `snd/ay8910`) reading the buttons.
   - The analog side: the DAC, its multiplexer and sample-and-holds, and the integrators sweeping the
     beam, with the 8.5 µs the analog signals lag the VIA by; the beam's brightness by how long it stays
     lit, and the phosphor's glow fading. The DAC's sound with the AY's.
